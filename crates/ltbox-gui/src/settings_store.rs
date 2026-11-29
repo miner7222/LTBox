@@ -203,8 +203,8 @@ fn default_language() -> String {
 
 /// Map an OS locale tag (e.g. `ko-KR`, `zh-Hant-TW`, `en-US`) to a UI
 /// language code LTBox ships. Every Chinese variant maps to `zh`; Korean,
-/// Russian, Japanese, and French map to their matching UI language. Anything else
-/// falls back to English.
+/// Russian, Japanese, French, and Vietnamese map to their matching UI
+/// language. Anything else falls back to English.
 fn ui_lang_for_locale(locale: &str) -> &'static str {
     // Compare only the BCP-47 / POSIX primary language subtag (`ko-KR`,
     // `ko_KR.UTF-8`, `zh-Hant-TW`), so neighbours like Konkani (`kok`) or
@@ -220,6 +220,7 @@ fn ui_lang_for_locale(locale: &str) -> &'static str {
         "ru" => "ru",
         "ja" => "ja",
         "fr" => "fr",
+        "vi" => "vi",
         _ => "en",
     }
 }
@@ -551,9 +552,13 @@ mod tests {
         for l in ["fr-FR", "fr-CA", "fr-BE", "fr", "fr_FR.UTF-8", "FR"] {
             assert_eq!(ui_lang_for_locale(l), "fr", "{l}");
         }
+        // Vietnamese.
+        for l in ["vi-VN", "vi", "vi_VN.UTF-8", "VI"] {
+            assert_eq!(ui_lang_for_locale(l), "vi", "{l}");
+        }
         // Everything else → English — including neighbours that merely share a
         // prefix (Konkani `kok`, Zhuang `zha`).
-        for l in ["en-US", "de", "fur-IT", "kok-IN", "zha-CN", ""] {
+        for l in ["en-US", "de", "fur-IT", "kok-IN", "zha-CN", "vic-US", ""] {
             assert_eq!(ui_lang_for_locale(l), "en", "{l}");
         }
     }

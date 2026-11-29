@@ -62,6 +62,20 @@ def ui_glyphs() -> str:
         walk(json.loads(path.read_text(encoding="utf-8")))
 
     chars |= set(latin_glyphs())
+    chars |= set(vietnamese_glyphs())
+    return "".join(sorted(chars))
+
+
+def vietnamese_glyphs() -> str:
+    """Every precomposed Vietnamese letter, upper and lower case.
+
+    Vietnamese stacks a tone mark on top of (or under) a base vowel, so the UI
+    copy alone covers only the combinations that happen to appear in vi.json.
+    Carrying the full set keeps device names and file paths in Vietnamese
+    legible too, at a cost of about 7 KB per face.
+    """
+    chars = set("ĂăĐđĨĩŨũƠơƯư")                         # base letters outside Latin-1
+    chars |= {chr(c) for c in range(0x1EA0, 0x1EFA)}  # Latin Extended Additional: tones
     return "".join(sorted(chars))
 
 

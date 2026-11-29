@@ -1676,6 +1676,7 @@ fn timeout_and_capacity_units_follow_the_selected_locale() {
         ("zh", "30 秒", "16 GB"),
         ("ru", "30 с", "16 ГБ"),
         ("fr", "30\u{a0}s", "16\u{a0}Go"),
+        ("vi", "30 giây", "16 GB"),
     ];
     for locale in locale_codes() {
         assert!(
