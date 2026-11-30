@@ -1218,6 +1218,28 @@ fn root_wizard_skroot_lite_skips_provider_version() {
     assert_eq!(w.step, 1);
 }
 
+/// Only a tool that writes to the device ends on "Flash"; file tools and the
+/// read-only rollback check end on "Execute".
+#[test]
+fn advanced_wizard_names_its_last_step_flash_only_for_device_writes() {
+    for action in [
+        AdvAction::RegionConvert,
+        AdvAction::PatchDevinfo,
+        AdvAction::DetectArb,
+        AdvAction::PatchArb,
+        AdvAction::RebuildVbmeta,
+    ] {
+        let mut w = AdvWizard::default();
+        w.open(action);
+        let expected = if action.writes_to_device() {
+            "flash_step_flash"
+        } else {
+            "sysupdate_step_execute"
+        };
+        assert_eq!(w.steps().last(), Some(&expected), "{action:?}");
+    }
+}
+
 #[test]
 fn image_info_wizard_runs_after_multi_image_selection() {
     let mut w = AdvWizard::default();

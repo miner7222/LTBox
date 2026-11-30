@@ -899,12 +899,22 @@ pub(crate) fn adv_grid_btn<'a>(
             color: Some(if writes { p.error } else { p.on_surface }),
         }
     };
+    let title = text(label.to_string())
+        .size(12.0)
+        .width(Length::Fill)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .style(foreground);
+    // The alert glyph marks a device write without relying on the red alone.
+    let title: Element<'a, Message> = if writes {
+        row![title, icon::banner_error().size(14).style(foreground)]
+            .spacing(6)
+            .align_y(iced::Alignment::Start)
+            .into()
+    } else {
+        title.into()
+    };
     let body = column![
-        text(label.to_string())
-            .size(12.0)
-            .width(Length::Fill)
-            .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            .style(foreground),
+        title,
         text(desc.to_string())
             .size(theme::text_size::LABEL_SMALL)
             .line_height(15.0 / 11.0)

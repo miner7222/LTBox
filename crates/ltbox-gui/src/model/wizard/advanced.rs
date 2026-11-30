@@ -46,20 +46,27 @@ impl AdvWizard {
             // The country is chosen in a popup before this wizard opens.
             &["edl_loader_label", "flash_step_confirm", "flash_step_flash"]
         } else if self.needs_region_target() {
+            // Converts local files; nothing is flashed.
             &[
                 "adv_step_source",
                 "adv_step_region_target",
                 "flash_step_confirm",
-                "flash_step_flash",
+                "sysupdate_step_execute",
             ]
-        } else if matches!(self.action, Some(AdvAction::PatchArb)) {
-            &["adv_step_source", "flash_step_confirm", "flash_step_flash"]
         } else if matches!(self.action, Some(AdvAction::DetectArb)) {
             // The model and transport decide whether a loader is needed; Start
-            // on the source step runs directly.
-            &["adv_step_source", "flash_step_flash"]
-        } else {
+            // on the source step runs directly. It only reads.
+            &["adv_step_source", "sysupdate_step_execute"]
+        } else if self.action.is_some_and(|action| action.writes_to_device()) {
             &["adv_step_source", "flash_step_confirm", "flash_step_flash"]
+        } else {
+            // Local file tools: calling the last step "Flash" would promise a
+            // device write that never happens.
+            &[
+                "adv_step_source",
+                "flash_step_confirm",
+                "sysupdate_step_execute",
+            ]
         }
     }
     pub(crate) fn exec_step(&self) -> usize {
