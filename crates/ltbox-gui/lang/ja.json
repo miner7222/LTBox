@@ -434,7 +434,7 @@
   "flash_key_unknown": "不明",
   "flash_loader_missing_body": "rawprogram XML ファイルと EDL ローダーが入っているファームウェアの image フォルダーを選択してください。",
   "flash_loader_missing_title": "このファームウェアフォルダーに EDL ローダーがありません。",
-  "flash_model_match": "{model} と一致",
+  "flash_model_match": "同じモデル",
   "flash_model_mismatch": "異なるモデル",
   "flash_model_unchecked": "モデル未確認",
   "flash_parts_action_write": "書き込み",

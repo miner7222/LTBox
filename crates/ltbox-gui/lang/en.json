@@ -434,7 +434,7 @@
   "flash_key_unknown": "Unknown",
   "flash_loader_missing_body": "Select the firmware's image folder, which holds the rawprogram XML files and the EDL loader.",
   "flash_loader_missing_title": "This firmware folder has no EDL loader.",
-  "flash_model_match": "Matches {model}",
+  "flash_model_match": "Same model",
   "flash_model_mismatch": "Different model",
   "flash_model_unchecked": "Model not checked",
   "flash_parts_action_write": "Write",

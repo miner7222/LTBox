@@ -434,7 +434,7 @@
   "flash_key_unknown": "Inconnu",
   "flash_loader_missing_body": "Sélectionnez le dossier image du firmware, qui contient les fichiers XML rawprogram et le chargeur EDL.",
   "flash_loader_missing_title": "Ce dossier de firmware ne contient pas de loader EDL.",
-  "flash_model_match": "Correspond à {model}",
+  "flash_model_match": "Même modèle",
   "flash_model_mismatch": "Modèle différent",
   "flash_model_unchecked": "Modèle non vérifié",
   "flash_parts_action_write": "Écrire",

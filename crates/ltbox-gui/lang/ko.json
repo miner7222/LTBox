@@ -434,7 +434,7 @@
   "flash_key_unknown": "알 수 없음",
   "flash_loader_missing_body": "rawprogram XML 파일과 EDL 로더가 들어 있는 펌웨어의 image 폴더를 선택하세요.",
   "flash_loader_missing_title": "이 펌웨어 폴더에 EDL 로더가 없습니다.",
-  "flash_model_match": "{model} 모델과 일치",
+  "flash_model_match": "모델 일치",
   "flash_model_mismatch": "다른 모델",
   "flash_model_unchecked": "모델 미확인",
   "flash_parts_action_write": "기록",

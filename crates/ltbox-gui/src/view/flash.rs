@@ -803,11 +803,6 @@ impl App {
         let caution = self.t("flash_confirm_override_warning").to_string();
         let open = |f: ConfirmField| Message::Flash(FlashMsg::FlashConfirmOpen(f));
 
-        let device_model = if self.device.model.is_empty() {
-            dash.as_str()
-        } else {
-            self.device.model.as_str()
-        };
         let device_row = self.confirm_device_row();
 
         // What is being written, from the folder inspection. The chip is the
@@ -819,7 +814,7 @@ impl App {
             .to_string();
         let precheck = self.flash_model_precheck();
         let chip_label = if precheck.is_match() {
-            tr_args!("flash_model_match", model = device_model)
+            self.t("flash_model_match").to_string()
         } else if precheck.is_mismatch() {
             self.t("flash_model_mismatch").to_string()
         } else {

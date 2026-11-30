@@ -434,7 +434,7 @@
   "flash_key_unknown": "Неизвестно",
   "flash_loader_missing_body": "Выберите папку image прошивки, в которой находятся файлы rawprogram XML и загрузчик EDL.",
   "flash_loader_missing_title": "В этой папке прошивки нет программатора EDL.",
-  "flash_model_match": "Совпадает: {model}",
+  "flash_model_match": "Та же модель",
   "flash_model_mismatch": "Другая модель",
   "flash_model_unchecked": "Модель не проверена",
   "flash_parts_action_write": "Запись",

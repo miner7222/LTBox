@@ -434,7 +434,7 @@
   "flash_key_unknown": "Không rõ",
   "flash_loader_missing_body": "Hãy chọn thư mục image của firmware, nơi chứa các file rawprogram XML và loader EDL.",
   "flash_loader_missing_title": "Thư mục firmware này không có loader EDL.",
-  "flash_model_match": "Khớp {model}",
+  "flash_model_match": "Cùng model",
   "flash_model_mismatch": "Khác model",
   "flash_model_unchecked": "Chưa kiểm tra model",
   "flash_parts_action_write": "Ghi",

@@ -434,7 +434,7 @@
   "flash_key_unknown": "未知",
   "flash_loader_missing_body": "请选择包含 rawprogram XML 文件和 EDL 加载器的固件 image 文件夹。",
   "flash_loader_missing_title": "此固件文件夹中没有 EDL 加载器。",
-  "flash_model_match": "与 {model} 匹配",
+  "flash_model_match": "型号一致",
   "flash_model_mismatch": "型号不同",
   "flash_model_unchecked": "型号未检查",
   "flash_parts_action_write": "写入",
