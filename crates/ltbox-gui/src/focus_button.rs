@@ -77,6 +77,19 @@ pub fn scope(inner: Element<'_, Message>, enabled: bool) -> Element<'_, Message>
     })
 }
 
+thread_local! {
+    /// How many inert [`scope`]s enclose the widget being drawn. Draw runs on
+    /// one thread and nests, so a counter reaches descendants that have no
+    /// other way to learn their layer is obscured.
+    static OBSCURED_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether the focus ring is drawn: only on a focused, actionable control
+/// whose layer is not under a dialog.
+fn ring_shown(obscured: bool, actionable: bool, focused: bool) -> bool {
+    !obscured && actionable && focused
+}
+
 #[derive(Default)]
 struct State {
     focused: bool,
@@ -453,6 +466,12 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
+        // A control under a dialog keeps its focus so it returns when the
+        // dialog closes, but its ring must not show through the scrim.
+        let obscured = OBSCURED_DEPTH.get();
+        if self.inert {
+            OBSCURED_DEPTH.set(obscured + 1);
+        }
         self.inner.as_widget().draw(
             &tree.children[0],
             renderer,
@@ -462,7 +481,12 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
             cursor,
             viewport,
         );
-        if !self.inert && self.action.is_some() && tree.state.downcast_ref::<State>().focused {
+        OBSCURED_DEPTH.set(obscured);
+        if ring_shown(
+            self.inert || obscured > 0,
+            self.action.is_some(),
+            tree.state.downcast_ref::<State>().focused,
+        ) {
             use iced::advanced::Renderer as _;
             let mut bounds = layout.bounds();
             bounds.x += 2.0;
@@ -536,6 +560,28 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_ring_is_hidden_under_a_dialog_but_the_focus_is_kept() {
+        assert!(ring_shown(false, true, true));
+        assert!(!ring_shown(true, true, true));
+        assert!(!ring_shown(false, false, true));
+        assert!(!ring_shown(false, true, false));
+        // An inert scope clears only its own state: the control below keeps
+        // focus for when the dialog closes.
+        let mut tree = Tree::new(actionable(
+            iced::widget::Space::new(),
+            Some(Message::Navigate(crate::View::Root)),
+        ));
+        tree.state.downcast_mut::<State>().focus();
+        let mut same = actionable(
+            iced::widget::Space::new(),
+            Some(Message::Navigate(crate::View::Root)),
+        );
+        same.as_widget_mut().diff(&mut tree);
+        assert!(tree.state.downcast_ref::<State>().is_focused());
+    }
+
     #[test]
     fn replacing_or_disabling_an_action_clears_keyboard_focus() {
         let original = actionable(
