@@ -1448,7 +1448,18 @@ impl App {
     /// Device row shared by every device-writing confirm step:
     /// `{market_name} · {model} · {connection} · {slot}`. An empty name or
     /// model reads as a dash; the slot part is left out while it is unknown.
+    /// With nothing connected the row is the connection label alone.
     pub(crate) fn confirm_device_row<'a>(&self) -> Element<'a, Message> {
+        // Nothing connected: two dashes would only pad "not connected".
+        if self.device.connection == ConnectionStatus::None
+            && self.device.market_name.is_empty()
+            && self.device.model.is_empty()
+        {
+            return confirm_definition_row(
+                self.t("dash_device"),
+                self.t(self.connection_label_key()),
+            );
+        }
         let or_dash = |value: &str| {
             if value.is_empty() {
                 "—".to_string()
