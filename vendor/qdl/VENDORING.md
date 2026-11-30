@@ -22,14 +22,15 @@ carrying the minimal patches we need.
 
 ## Source
 
-- Upstream: `qualcomm/qdlrs` `main` at `75fe2f7`. Everything under `src/`
-  matches that revision except the local patches listed below.
+- Upstream: `qualcomm/qdlrs` `main` at `6f9d0e2` (release `v0.1.1`).
+  Everything under `src/` matches that revision except the local patches
+  listed below.
 - Only the `qdl` library crate files under `qdl/src/` and the crate
   `Cargo.toml` were vendored. Upstream CLI files under `cli/` were not
   copied into this vendor tree.
 - The standalone vendored `Cargo.toml` omits upstream's `README.md`
-  pointer and placeholder description comment because that README is not
-  copied, and keeps `publish = false` without the upstream TODO comment.
+  pointer because that one-line README is not copied, and keeps
+  `publish = false`, which upstream dropped in `v0.1.1`.
 - Intervening repository-only files outside the library crate (for
   example workflows and agent docs) were not copied.
 
@@ -40,7 +41,10 @@ carrying the minimal patches we need.
   `SaharaMode::MemoryDebug`; LTBox only uploads programmers, so a device could
   otherwise make the host write files it names. `sahara_dump_regions` also
   refuses a table entry whose file name has a separator, drive prefix, control
-  character or is `.`/`..`. Tests: `ramdump_names_must_stay_inside_the_output_directory`
+  character or is `.`/`..`. Upstream `v0.1.1` added `get_path_from_device`
+  for the same purpose; it is merged and builds the path, but it accepts
+  control characters and, off Windows, `:`, so the stricter local check stays
+  in front of it. Tests: `ramdump_names_must_stay_inside_the_output_directory`
   and `crates/ltbox-device/tests/qdl_hostile_device.rs`.
 - **Bound `firehose_reset` re-entry** (`src/lib.rs`). A NAK or `AttemptRestart`
   answering the reset itself called `firehose_reset` again; a device that kept

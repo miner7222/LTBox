@@ -1,11 +1,12 @@
-# Vendored from qualcomm/qdlrs main @75fe2f7, BSD-3-Clause.
+# Vendored from qualcomm/qdlrs main @6f9d0e2 (v0.1.1), BSD-3-Clause.
 # See VENDORING.md for provenance + local patches.
 [package]
 name = "qdl"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 authors = ["Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>"]
 license = "BSD-3-Clause"
+description = "Qualcomm Sahara / Firehose library"
 repository = "https://github.com/qualcomm/qdlrs"
 categories = ["embedded"]
 publish = false
