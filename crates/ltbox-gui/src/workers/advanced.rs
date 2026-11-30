@@ -484,23 +484,48 @@ pub(crate) fn advanced_file_worker(
                 }
             }
             ltbox_core::live!(log, "[AVB] {}", phases.marker(2));
+            let stem = input.file_stem().ok_or_else(|| {
+                tr_args!(
+                    "err_vbmeta_rebuild_failed",
+                    error = "input image has no filename"
+                )
+            })?;
+            let mut filename = stem.to_os_string();
+            filename.push(".rebuilt.img");
+            let output = output_dir.join(filename);
             if partition_images.is_empty() {
                 ltbox_core::live!(
                     log,
                     "[AVB] {}",
                     ltbox_core::i18n::tr("live_avb_no_partition_images_fallback")
                 );
-                if let Err(e) = ltbox_patch::avb::resign_image(
-                    input,
-                    key_spec,
-                    alg.unwrap_or("SHA256_RSA4096"),
-                    Some(info.rollback_index),
-                ) {
+                // Re-sign a copy: the picked vbmeta is the user's only original.
+                let resigned = std::fs::copy(input, &output)
+                    .map_err(|e| e.to_string())
+                    .and_then(|_| {
+                        ltbox_patch::avb::resign_image(
+                            &output,
+                            key_spec,
+                            alg.unwrap_or("SHA256_RSA4096"),
+                            Some(info.rollback_index),
+                        )
+                        .map_err(|e| e.to_string())
+                    });
+                if let Err(error) = resigned {
+                    let _ = std::fs::remove_file(&output);
                     return Err(tr_args!(
                         "err_vbmeta_rebuild_fallback_failed",
-                        error = e.to_string()
+                        error = error
                     ));
                 }
+                ltbox_core::live!(
+                    log,
+                    "[AVB] {}",
+                    tr_args!(
+                        "live_avb_rebuilt_written",
+                        path = output.display().to_string()
+                    )
+                );
             } else {
                 if partition_images.iter().any(|p| {
                     p.file_name()
@@ -514,15 +539,6 @@ pub(crate) fn advanced_file_worker(
                         ltbox_core::i18n::tr("live_avb_rebuild_warning")
                     );
                 }
-                let stem = input.file_stem().ok_or_else(|| {
-                    tr_args!(
-                        "err_vbmeta_rebuild_failed",
-                        error = "input image has no filename"
-                    )
-                })?;
-                let mut filename = stem.to_os_string();
-                filename.push(".rebuilt.img");
-                let output = output_dir.join(filename);
                 let partition_image_refs: Vec<&std::path::Path> =
                     partition_images.iter().map(|p| p.as_path()).collect();
                 let partition_image_names = partition_images
