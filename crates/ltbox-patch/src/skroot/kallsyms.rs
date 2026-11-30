@@ -355,7 +355,10 @@ impl Decoder<'_> {
 
         // Re-align the offsets list to `num` entries ending at off_end, backing up
         // while the first entry is non-zero (mirrors upstream).
-        off_start = off_end - (num as usize) * 4;
+        off_start = (num as usize)
+            .checked_mul(4)
+            .and_then(|len| off_end.checked_sub(len))
+            .ok_or(KallsymsError::NoOffsetsList)?;
         while off_start >= 4 && rd32(buf, off_start) != 0 {
             off_start -= 4;
         }
@@ -430,7 +433,8 @@ impl Decoder<'_> {
         let buf = self.buf;
         let n = buf.len();
         let mut x = 0usize;
-        while x + 4 < n {
+        // Each step reads two words, so both must lie inside the image.
+        while x + 8 <= n {
             let val1 = rd32(buf, x);
             let val2 = rd32(buf, x + 4);
             if val1 != 0 || val1 >= val2 {
@@ -439,7 +443,7 @@ impl Decoder<'_> {
             }
             let mut cnt = 0usize;
             let mut j = x + 4;
-            while j + 4 < n {
+            while j + 8 <= n {
                 let a = rd32(buf, j);
                 let b = rd32(buf, j + 4);
                 if a > b || b == 0 || b.wrapping_sub(a) > 0x0100_0000 {
@@ -542,7 +546,8 @@ impl Decoder<'_> {
             off += sym_len as usize;
             parsed += 1;
         }
-        if parsed == 0 {
+        // The last entry's payload is not covered by the loop's own check.
+        if parsed == 0 || off > buf.len() {
             return None;
         }
         if !self.names_entropy_ok(start, off, parsed) {
@@ -583,13 +588,13 @@ impl Decoder<'_> {
         let buf = self.buf;
         let n = buf.len();
         let start = align_up8(names_end);
-        let mut markers_start = 0usize;
+        let mut markers_start = None;
         let mut x = start;
-        while x + 4 < n {
+        while x + 8 <= n {
             let val1 = rd32(buf, x);
             let val2 = rd32(buf, x + 4);
             if val1 == 0 && val2 > 0 {
-                markers_start = x;
+                markers_start = Some(x);
                 break;
             } else if val1 == 0 && val2 == 0 {
                 x += 4;
@@ -597,13 +602,14 @@ impl Decoder<'_> {
             }
             return None;
         }
+        let mut markers_start = markers_start?;
 
         // Detect 8-byte alignment: the high word of each 8-byte slot repeats.
         let mut is_align8 = false;
         let mut cnt = 5;
         let mut last_hi = 0u32;
         let mut y = markers_start + 4;
-        while y + 4 < n {
+        while y + 8 <= n {
             let hi = rd32(buf, y + 4);
             if hi != last_hi {
                 break;
@@ -620,7 +626,7 @@ impl Decoder<'_> {
         let entries = ((num as usize + 255) >> 8) * 4;
         let markers_end = if is_align8 {
             let back = align_up8(markers_start) - markers_start;
-            markers_start -= if back == 0 { 8 } else { back };
+            markers_start = markers_start.checked_sub(if back == 0 { 8 } else { back })?;
             markers_start + entries * 2
         } else {
             markers_start + entries
@@ -677,7 +683,7 @@ impl Decoder<'_> {
         let n = buf.len();
         let start = align_up8(token_table_end);
         let mut x = start;
-        while x + 2 < n {
+        while x + 4 <= n {
             let val1 = rd16(buf, x);
             let val2 = rd16(buf, x + 2);
             if val1 == 0 && val2 > 0 {
@@ -860,5 +866,56 @@ mod tests {
         let (name, next) = dec.expand_symbol(&tables, 0);
         assert_eq!(name, "main");
         assert_eq!(next, 3); // 1 length byte + 2 token bytes
+    }
+
+    fn decoder(buf: &[u8]) -> Decoder<'_> {
+        Decoder {
+            buf,
+            profile: Profile::for_version((5, 10, 233)),
+        }
+    }
+
+    #[test]
+    fn table_scans_stop_inside_an_unaligned_image() {
+        // A decompressed kernel is not a multiple of 4 or 8 bytes long. Every
+        // scan reads a pair of words, so the trailing bytes must end the scan.
+        for len in 0..24 {
+            let zeros = vec![0u8; len];
+            let dec = decoder(&zeros);
+            assert!(dec.scan_offsets_list(1).is_none());
+            assert!(dec.find_markers(1, 0).is_none());
+            assert!(dec.find_token_index(0).is_none());
+            assert!(dec.run().is_err());
+        }
+        // A rising run that reaches the last whole word of an odd-sized image.
+        let mut rising = Vec::new();
+        for value in 0u32..8 {
+            rising.extend_from_slice(&value.to_le_bytes());
+        }
+        rising.extend_from_slice(&[0xAA; 3]);
+        assert!(decoder(&rising).scan_offsets_list(4).is_some());
+    }
+
+    #[test]
+    fn names_list_cut_off_in_its_last_entry_is_rejected() {
+        // 100 entries of length 3 pass the size plausibility check, so the
+        // entropy scan would slice past the end if the last one is truncated.
+        let mut buf = vec![0u8; 8];
+        for i in 0..100u32 {
+            buf.extend_from_slice(&[3, i as u8 | 1, 0x41, 0x42]);
+        }
+        let whole = buf.len();
+        assert!(decoder(&buf[..whole - 2]).find_names(100, 4).is_none());
+    }
+
+    #[test]
+    fn markers_at_the_image_start_do_not_underflow() {
+        // (0, >0) at offset 0 with zero pad words selects the 8-byte layout,
+        // whose start would otherwise be moved before the image.
+        let mut buf = Vec::new();
+        for value in [0u32, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7] {
+            buf.extend_from_slice(&value.to_le_bytes());
+        }
+        assert!(decoder(&buf).find_markers(1, 0).is_none());
     }
 }
