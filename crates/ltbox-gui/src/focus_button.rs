@@ -10,6 +10,49 @@ pub(crate) struct Button<'a, M = Message> {
     action: Option<M>,
 }
 
+/// Where the focus ring is drawn relative to the control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ring {
+    /// Inside the bounds: buttons, whose padding keeps the ring off the label.
+    Inset,
+    /// Around the bounds: native checkboxes and switches have no padding, so
+    /// an inset ring would run through their label.
+    Outset,
+}
+
+const RING_INSET: f32 = 2.0;
+const RING_OUTSET: f32 = 4.0;
+/// Below this height the inset ring and its backing would cover the label.
+const RING_INSET_MIN_HEIGHT: f32 = 28.0;
+/// Concentric with the shared 12 px button radius at the 2 px inset.
+const RING_RADIUS: f32 = 10.0;
+
+/// Ring rectangle and corner radius for a control's bounds. A square control
+/// is an icon button with a round state layer, so its ring is a circle.
+fn ring_geometry(bounds: Rectangle, ring: Ring) -> (Rectangle, f32) {
+    // A short button (a table header, a text link) has no padding to hold an
+    // inset ring either, so it gets the outset one.
+    let ring = if bounds.height < RING_INSET_MIN_HEIGHT {
+        Ring::Outset
+    } else {
+        ring
+    };
+    let grow = match ring {
+        Ring::Inset => -RING_INSET,
+        Ring::Outset => RING_OUTSET,
+    };
+    let ring_bounds = Rectangle {
+        x: bounds.x - grow,
+        y: bounds.y - grow,
+        width: (bounds.width + 2.0 * grow).max(0.0),
+        height: (bounds.height + 2.0 * grow).max(0.0),
+    };
+    let half = ring_bounds.width.min(ring_bounds.height) / 2.0;
+    let round = ring == Ring::Inset && (bounds.width - bounds.height).abs() < 1.0;
+    let radius = if round { half } else { RING_RADIUS.min(half) };
+    (ring_bounds, radius)
+}
+
 pub fn button<'a>(content: impl Into<Element<'a, Message>>) -> Button<'a> {
     Button {
         inner: iced::widget::button(content),
@@ -48,7 +91,14 @@ impl<'a> Button<'a> {
 
 impl<'a> From<Button<'a>> for Element<'a, Message> {
     fn from(button: Button<'a>) -> Self {
-        actionable(button.inner, button.action)
+        Element::new(Interaction {
+            inner: button.inner.into(),
+            action: button.action,
+            inert: false,
+            read_only: false,
+            cycle: None,
+            ring: Ring::Inset,
+        })
     }
 }
 
@@ -63,6 +113,7 @@ pub fn actionable<'a>(
         inert: false,
         read_only: false,
         cycle: None,
+        ring: Ring::Outset,
     })
 }
 
@@ -74,6 +125,7 @@ pub fn scope(inner: Element<'_, Message>, enabled: bool) -> Element<'_, Message>
         inert: !enabled,
         read_only: false,
         cycle: None,
+        ring: Ring::Inset,
     })
 }
 
@@ -125,6 +177,7 @@ struct Interaction<'a> {
     inert: bool,
     read_only: bool,
     cycle: Option<(String, Message)>,
+    ring: Ring,
 }
 
 /// Keep native cursor, drag selection and copy while rejecting edit events.
@@ -135,6 +188,7 @@ pub fn read_only<'a>(inner: impl Into<Element<'a, Message>>) -> Element<'a, Mess
         inert: false,
         read_only: true,
         cycle: None,
+        ring: Ring::Inset,
     })
 }
 
@@ -189,6 +243,7 @@ pub fn cycle<'a, T: PartialEq + Clone>(
         inert: false,
         read_only: false,
         cycle: Some((id, previous)),
+        ring: Ring::Inset,
     })
 }
 
@@ -488,11 +543,7 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
             tree.state.downcast_ref::<State>().focused,
         ) {
             use iced::advanced::Renderer as _;
-            let mut bounds = layout.bounds();
-            bounds.x += 2.0;
-            bounds.y += 2.0;
-            bounds.width = (bounds.width - 4.0).max(0.0);
-            bounds.height = (bounds.height - 4.0).max(0.0);
+            let (bounds, radius) = ring_geometry(layout.bounds(), self.ring);
             // Contrasting backing keeps the ring visible on filled actions too.
             renderer.fill_quad(
                 renderer::Quad {
@@ -500,7 +551,7 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
                     border: iced::Border {
                         color: pal_of(theme).surface,
                         width: 5.0,
-                        radius: 4.0.into(),
+                        radius: radius.into(),
                     },
                     ..Default::default()
                 },
@@ -512,7 +563,7 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
                     border: iced::Border {
                         color: pal_of(theme).primary,
                         width: 3.0,
-                        radius: 4.0.into(),
+                        radius: radius.into(),
                     },
                     ..Default::default()
                 },
@@ -560,6 +611,33 @@ impl Widget<Message, Theme, Renderer> for Interaction<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ring_follows_the_control_shape_and_clears_unpadded_labels() {
+        let rect = |width, height| Rectangle {
+            x: 10.0,
+            y: 10.0,
+            width,
+            height,
+        };
+        // Rectangular button: inset, concentric with its 12 px corners.
+        let (bounds, radius) = ring_geometry(rect(120.0, 40.0), Ring::Inset);
+        assert_eq!((bounds.x, bounds.width, bounds.height), (12.0, 116.0, 36.0));
+        assert_eq!(radius, 10.0);
+        // Icon button: a circle, not a square over a round state layer.
+        let (bounds, radius) = ring_geometry(rect(48.0, 48.0), Ring::Inset);
+        assert_eq!(radius, bounds.width / 2.0);
+        // Pill: never a radius larger than the ring itself.
+        assert_eq!(ring_geometry(rect(56.0, 32.0), Ring::Inset).1, 10.0);
+        assert_eq!(ring_geometry(rect(56.0, 28.0), Ring::Inset).1, 10.0);
+        // Unpadded header button: too short for an inset ring.
+        let (bounds, _) = ring_geometry(rect(96.0, 16.0), Ring::Inset);
+        assert!(bounds.y < 10.0 && bounds.height > 16.0);
+        // Checkbox with its label: the ring goes around, not through, the text.
+        let (bounds, _) = ring_geometry(rect(300.0, 20.0), Ring::Outset);
+        assert!(bounds.y < 10.0 && bounds.y + bounds.height > 30.0);
+        assert!(bounds.x < 10.0);
+    }
 
     #[test]
     fn focus_ring_is_hidden_under_a_dialog_but_the_focus_is_kept() {
