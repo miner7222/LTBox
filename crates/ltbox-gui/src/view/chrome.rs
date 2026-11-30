@@ -765,17 +765,22 @@ impl App {
         } else {
             &self.device.model
         };
-        let mut connection = row![
-            text(format!("●  {status_label}"))
-                .size(12)
-                .color(status_color),
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center);
+        // Polling pauses while an operation runs, and the operation itself
+        // moves the tablet between ADB, Fastboot and EDL. The mode read before
+        // it started would be stale, so only the model stays.
+        let mut connection = row![].spacing(6).align_y(iced::Alignment::Center);
+        if !self.operation.is_running() {
+            connection = connection.push(
+                text(format!("●  {status_label}"))
+                    .size(12)
+                    .color(status_color),
+            );
+            if !model_text.is_empty() {
+                connection = connection.push(text("-").size(12).style(muted_style));
+            }
+        }
         if !model_text.is_empty() {
-            connection = connection
-                .push(text("-").size(12).style(muted_style))
-                .push(text(model_text).size(12).style(muted_style));
+            connection = connection.push(text(model_text).size(12).style(muted_style));
         }
         let mut status_row = row![connection]
             .spacing(12)
