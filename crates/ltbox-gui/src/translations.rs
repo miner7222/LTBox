@@ -10,6 +10,7 @@ pub(crate) enum Language {
     Ru,
     Ja,
     Fr,
+    Vi,
 }
 impl Language {
     /// Name in its own script — locale-neutral.
@@ -21,6 +22,7 @@ impl Language {
             Self::Ru => "Русский",
             Self::Ja => "日本語",
             Self::Fr => "Français",
+            Self::Vi => "Tiếng Việt",
         }
     }
     pub(crate) fn code(&self) -> &'static str {
@@ -31,6 +33,7 @@ impl Language {
             Self::Ru => "ru",
             Self::Ja => "ja",
             Self::Fr => "fr",
+            Self::Vi => "vi",
         }
     }
     pub(crate) fn from_code(c: &str) -> Option<Self> {
@@ -41,6 +44,7 @@ impl Language {
             "ru" => Some(Self::Ru),
             "ja" => Some(Self::Ja),
             "fr" => Some(Self::Fr),
+            "vi" => Some(Self::Vi),
             _ => None,
         }
     }
@@ -52,6 +56,7 @@ pub(crate) const LANGUAGES: &[Language] = &[
     Language::Ru,
     Language::Ja,
     Language::Fr,
+    Language::Vi,
 ];
 
 const EN_JSON: &str = include_str!("../lang/en.json");
@@ -60,6 +65,7 @@ const ZH_JSON: &str = include_str!("../lang/zh.json");
 const RU_JSON: &str = include_str!("../lang/ru.json");
 const JA_JSON: &str = include_str!("../lang/ja.json");
 const FR_JSON: &str = include_str!("../lang/fr.json");
+const VI_JSON: &str = include_str!("../lang/vi.json");
 
 // Parsed once on first access, so switching language never reparses.
 static EN_TABLE: std::sync::LazyLock<HashMap<String, String>> =
@@ -74,6 +80,8 @@ static JA_TABLE: std::sync::LazyLock<HashMap<String, String>> =
     std::sync::LazyLock::new(|| serde_json::from_str(JA_JSON).expect("ja.json must parse"));
 static FR_TABLE: std::sync::LazyLock<HashMap<String, String>> =
     std::sync::LazyLock::new(|| serde_json::from_str(FR_JSON).expect("fr.json must parse"));
+static VI_TABLE: std::sync::LazyLock<HashMap<String, String>> =
+    std::sync::LazyLock::new(|| serde_json::from_str(VI_JSON).expect("vi.json must parse"));
 
 /// Active translation table plus the English fallback, as `&'static` refs into
 /// the `LazyLock` tables.
@@ -93,6 +101,7 @@ impl Translations {
             Language::Ru => &RU_TABLE,
             Language::Ja => &JA_TABLE,
             Language::Fr => &FR_TABLE,
+            Language::Vi => &VI_TABLE,
         };
         Self { primary, fallback }
     }
