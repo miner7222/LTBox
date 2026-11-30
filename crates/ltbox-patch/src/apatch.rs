@@ -59,6 +59,31 @@ pub fn patch_folkpatch_boot(
     patch_boot_impl(work_dir, kpm_paths, "", true, log)
 }
 
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// The kernel's own `.config` (`CONFIG_IKCONFIG`): a gzip stream between the
+/// `IKCFG_ST` and `IKCFG_ED` markers. `None` when absent or undecodable.
+fn embedded_kernel_config(kernel: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const START: &[u8] = b"IKCFG_ST";
+    const END: &[u8] = b"IKCFG_ED";
+    // A real .config is a few hundred KiB; this only bounds a hostile stream.
+    const MAX_CONFIG_BYTES: u64 = 16 << 20;
+
+    let start = find_bytes(kernel, START)? + START.len();
+    let end = start + find_bytes(&kernel[start..], END)?;
+    let mut config = Vec::new();
+    flate2::read::GzDecoder::new(&kernel[start..end])
+        .take(MAX_CONFIG_BYTES)
+        .read_to_end(&mut config)
+        .ok()?;
+    (!config.is_empty()).then_some(config)
+}
+
 fn patch_boot_impl(
     work_dir: &Path,
     kpm_paths: &[PathBuf],
@@ -115,17 +140,15 @@ fn patch_boot_impl(
         }
 
         // CONFIG_KALLSYMS gate: kptools needs symbol resolution, and patching
-        // without it bricks. Detected by byte search in the IKCONFIG payload;
-        // absent IKCONFIG is inconclusive (warn, don't block).
-        let has_kallsyms = kimg_bytes
-            .windows(b"CONFIG_KALLSYMS=y".len())
-            .any(|w| w == b"CONFIG_KALLSYMS=y");
-        let has_kallsyms_all = kimg_bytes
-            .windows(b"CONFIG_KALLSYMS_ALL=y".len())
-            .any(|w| w == b"CONFIG_KALLSYMS_ALL=y");
-        let has_ikconfig_marker = kimg_bytes
-            .windows(b"CONFIG_IKCONFIG".len())
-            .any(|w| w == b"CONFIG_IKCONFIG");
+        // without it bricks. Read from the embedded IKCONFIG, which the kernel
+        // stores gzip-compressed; the raw image is searched only when that
+        // cannot be decoded. Absent IKCONFIG is inconclusive (warn, don't block).
+        let config = embedded_kernel_config(&kimg_bytes);
+        let haystack = config.as_deref().unwrap_or(&kimg_bytes);
+        let has_kallsyms = find_bytes(haystack, b"CONFIG_KALLSYMS=y").is_some();
+        let has_kallsyms_all = find_bytes(haystack, b"CONFIG_KALLSYMS_ALL=y").is_some();
+        let has_ikconfig_marker =
+            config.is_some() || find_bytes(&kimg_bytes, b"CONFIG_IKCONFIG").is_some();
         if !has_kallsyms && has_ikconfig_marker {
             return Err(LtboxError::Patch(
                 "kernel missing CONFIG_KALLSYMS=y — kptools cannot resolve patch points. Flashing would brick the device. Aborting.".into(),
@@ -203,6 +226,32 @@ fn patch_boot_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kallsyms_config_is_read_from_the_compressed_ikconfig() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"CONFIG_IKCONFIG=y\nCONFIG_KALLSYMS=y\nCONFIG_KALLSYMS_ALL=y\n")
+            .unwrap();
+        let stream = gz.finish().unwrap();
+        let mut kernel = vec![0xA5u8; 64];
+        kernel.extend_from_slice(b"IKCFG_ST");
+        kernel.extend_from_slice(&stream);
+        kernel.extend_from_slice(b"IKCFG_ED");
+        kernel.extend_from_slice(&[0x5A; 64]);
+
+        // The setting is invisible to a search of the image itself.
+        assert!(find_bytes(&kernel, b"CONFIG_KALLSYMS=y").is_none());
+        let config = embedded_kernel_config(&kernel).unwrap();
+        assert!(find_bytes(&config, b"CONFIG_KALLSYMS=y").is_some());
+
+        // No markers, or a damaged stream, falls back to the raw search.
+        assert!(embedded_kernel_config(&[0u8; 64]).is_none());
+        let cut = kernel.len() - 64 - 8 - stream.len() / 2;
+        let mut damaged = kernel[..cut].to_vec();
+        damaged.extend_from_slice(b"IKCFG_ED");
+        assert!(embedded_kernel_config(&damaged).is_none());
+    }
 
     #[test]
     fn superkey_too_short() {
