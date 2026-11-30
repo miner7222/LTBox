@@ -758,6 +758,11 @@ pub(crate) fn info_kv_center<'a>(label: &str, value: &str) -> Element<'a, Messag
     .into()
 }
 
+/// Inset of every confirm row, read-only or editable, so the two kinds line
+/// up. The side inset keeps the hover fill and the focus ring of an editable
+/// row off its text; the vertical one keeps the full-flash review short.
+pub(crate) const CONFIRM_ROW_PADDING: [f32; 2] = [7.0, 8.0];
+
 /// Read-only row used by wizard confirmation screens. It shares the
 /// definition-list hierarchy of the editable full-flash review.
 pub(crate) fn confirm_definition_row<'a>(label: &str, value: &str) -> Element<'a, Message> {
@@ -836,7 +841,7 @@ pub(crate) fn confirm_definition_content<'a>(
         .spacing(16)
         .align_y(iced::Alignment::Start)
         .width(Length::Fill)
-        .padding([9, 0]),
+        .padding(CONFIRM_ROW_PADDING),
         widget::rule::horizontal(1).style(shell_rule_style),
     ]
     .spacing(0)

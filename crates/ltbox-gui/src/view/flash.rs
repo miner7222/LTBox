@@ -145,6 +145,17 @@ fn flash_confirm_definition_row(
         )
         .width(Length::Fixed(FLASH_CONFIRM_LABEL_WIDTH)),
         value_column,
+        // Tells an editable row from the read-only ones above it at rest,
+        // not only on hover.
+        container(
+            icon::row_edit()
+                .size(16)
+                .style(|t: &Theme| iced::widget::text::Style {
+                    color: Some(pal_of(t).on_surface_variant),
+                }),
+        )
+        .height(20)
+        .align_y(iced::alignment::Vertical::Center),
     ]
     .spacing(16)
     .align_y(iced::Alignment::Start)
@@ -152,7 +163,7 @@ fn flash_confirm_definition_row(
 
     let action = button(content)
         .on_press(on_open)
-        .padding([9, 0])
+        .padding(view::components::CONFIRM_ROW_PADDING)
         .width(Length::Fill)
         .style(move |t: &Theme, status| {
             let p = pal_of(t);
