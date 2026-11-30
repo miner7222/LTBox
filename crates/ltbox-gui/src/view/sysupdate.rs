@@ -113,7 +113,9 @@ impl App {
         } else {
             empty_wizard_nav()
         };
-        let core: Element<'_, Message> = column![
+        // The rescue region dialog is a root layer in `chrome.rs`, like every
+        // other dialog: stacked here it left the sidebar clickable and focusable.
+        column![
             wizard_action_bar(
                 self.window_size_class(),
                 self.t("nav_sysupdate").to_string(),
@@ -125,12 +127,7 @@ impl App {
         ]
         .width(Length::Fill)
         .height(Length::Fill)
-        .into();
-        if self.sysupdate.rescue_region_popup_open {
-            iced::widget::Stack::with_children(vec![core, self.rescue_region_popup_view()]).into()
-        } else {
-            core
-        }
+        .into()
     }
 
     fn sysupdate_step_copy(&self) -> (String, Option<String>) {

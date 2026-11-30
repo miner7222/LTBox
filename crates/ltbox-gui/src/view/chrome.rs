@@ -89,6 +89,9 @@ impl App {
         if self.konabess.target_popup_open {
             layers.push(self.konabess_target_popup_view());
         }
+        if self.sysupdate.rescue_region_popup_open {
+            layers.push(self.rescue_region_popup_view());
+        }
         if let Some(field) = self.confirm_edit_field {
             layers.push(self.flash_confirm_edit_popup(field));
         }
