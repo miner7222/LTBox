@@ -3215,6 +3215,7 @@ version = "3.3.6"
 dependencies = [
  "adb_client",
  "anyhow",
+ "fs4",
  "gptman",
  "ltbox-core",
  "nusb",

@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 tempfile = "3"
+fs4 = { workspace = true }
 ltbox-core = { path = "../ltbox-core" }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
