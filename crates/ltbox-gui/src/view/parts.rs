@@ -105,6 +105,12 @@ const FLASH_PARTS_SIZE_COLUMN_WIDTH: f32 = 96.0;
 /// Fits the longest Write/Erase label at 12 px in every locale plus the
 /// erase icon.
 const FLASH_PARTS_ACTION_COLUMN_WIDTH: f32 = 88.0;
+/// Extra room between the right-aligned size and the left-aligned action, so
+/// the two headers do not read as one.
+const FLASH_PARTS_SIZE_ACTION_GAP: f32 = 12.0;
+/// Right inset of the Dump table's header and rows: it clears the scrollbar,
+/// which otherwise covers the unit of the right-aligned size.
+const DUMP_PARTS_SCROLLBAR_INSET: f32 = 22.0;
 const FLASH_PARTS_FILE_ACTION_SIZE: f32 = 28.0;
 /// One row height for the Flash and Dump partition tables. It must hold the
 /// 28 px file button and the 16 px tri-state marker.
@@ -539,6 +545,7 @@ impl App {
                 Length::Fixed(FLASH_PARTS_SIZE_COLUMN_WIDTH),
                 mk_msg(PartsSortColumn::Size),
             ),
+            Space::new().width(FLASH_PARTS_SIZE_ACTION_GAP),
             // Not sortable: the sort columns stay as they were.
             text(self.t("flash_parts_col_action").to_string())
                 .size(11)
@@ -681,6 +688,7 @@ impl App {
                     .size(12.0)
                     .width(Length::Fixed(FLASH_PARTS_SIZE_COLUMN_WIDTH))
                     .align_x(iced::alignment::Horizontal::Right),
+                Space::new().width(FLASH_PARTS_SIZE_ACTION_GAP),
                 container(action_cell)
                     .width(Length::Fixed(FLASH_PARTS_ACTION_COLUMN_WIDTH))
                     .clip(true),
@@ -1056,7 +1064,12 @@ impl App {
             ),
         ]
         .spacing(8.0)
-        .padding([6.0, 10.0])
+        .padding(iced::Padding {
+            top: 6.0,
+            right: DUMP_PARTS_SCROLLBAR_INSET,
+            bottom: 6.0,
+            left: 10.0,
+        })
         .align_y(iced::Alignment::Center);
 
         let mut list =
@@ -1088,7 +1101,12 @@ impl App {
                     .align_x(iced::alignment::Horizontal::Right),
             ]
             .spacing(8.0)
-            .padding([0.0, 10.0])
+            .padding(iced::Padding {
+                top: 0.0,
+                right: DUMP_PARTS_SCROLLBAR_INSET,
+                bottom: 0.0,
+                left: 10.0,
+            })
             .height(Length::Fixed(FLASH_PARTS_ROW_HEIGHT))
             .align_y(iced::Alignment::Center);
             // Tint selected rows so the dump set is visible at a glance.
