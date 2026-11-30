@@ -382,7 +382,21 @@ impl App {
             .width(Length::Fill)
             .height(Length::Fill);
 
+        let nothing_read = [
+            &self.device.model,
+            &self.device.ram,
+            &self.device.storage,
+            &self.device.slot,
+            &self.device.firmware,
+        ]
+        .iter()
+        .all(|value| value.is_empty());
         let needs_choice = self.device_choice.state == device_choice::MultiDeviceState::NeedsChoice;
+        // Several tablets that cannot be told apart: the banner says to unplug
+        // the others, so the card must not ask for one to be connected.
+        let unreadable_group = !needs_choice
+            && self.device.connection == ConnectionStatus::None
+            && self.device_choice.is_multiple();
         // Reserve the portrait's height even before a model is known.
         let mut identity = row![]
             .height(64.0)
@@ -411,6 +425,14 @@ impl App {
             (
                 self.t("device_choice_title").to_string(),
                 self.t("device_choice_body").to_string(),
+            )
+        } else if unreadable_group
+            || (nothing_read && self.device.connection != ConnectionStatus::None)
+        {
+            // No identity was read: the state stands in for the usual dash.
+            (
+                self.t("dash_device").to_string(),
+                self.t(self.connection_label_key()).to_string(),
             )
         } else if self.device.market_name.is_empty() {
             (
@@ -516,8 +538,14 @@ impl App {
         // No tablet: the table would be four rows of dashes, so say what to do.
         let details: Element<'_, Message> = if needs_choice {
             self.device_choice_card_list()
+        } else if unreadable_group {
+            Space::new().into()
         } else if self.device.connection == ConnectionStatus::None {
             self.dashboard_no_device_steps()
+        } else if nothing_read {
+            // Connected but unreadable (unauthorized, sideload, a foreign ADB
+            // server): the banner says why, and four rows of dashes say nothing.
+            Space::new().into()
         } else {
             column![
                 dashboard_definition_row(
