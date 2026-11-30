@@ -237,6 +237,8 @@ pub(crate) fn unroot_worker(
 
     live!(log, "[Unroot] {}", phases.marker(6));
     session.reset_tolerant(&mut log);
+    // The comparison dumps are scratch; a failed run keeps them for inspection.
+    let _ = std::fs::remove_dir_all(ltbox_core::app_paths::work_dir_for("unroot_verify"));
     live!(
         log,
         "[Unroot] {}",
