@@ -77,8 +77,8 @@ jobs:
         # cargo-xwin needs clang-cl + lld-link to drive the cross
         # MSVC compile that clippy delegates to.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm nasm
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
@@ -203,8 +203,8 @@ jobs:
         # `winresource` build.rs counterpart to MSVC's `rc.exe`.
         # `nasm` keeps `ring`'s aarch64 cross-build happy.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             clang lld llvm nasm
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
@@ -369,8 +369,8 @@ jobs:
         # Wayland + xkbcommon + fontconfig stack at link time. Keep the
         # README's Linux build dependencies in sync with this list.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             pkg-config \
             libusb-1.0-0-dev \
             libudev-dev \
@@ -740,8 +740,8 @@ jobs:
 
       - name: Install native deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             pkg-config \
             libusb-1.0-0-dev \
             libudev-dev \
