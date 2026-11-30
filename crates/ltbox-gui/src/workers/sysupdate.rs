@@ -224,10 +224,6 @@ pub(crate) fn sysupdate_worker(
                     path = loader.display().to_string()
                 ));
             }
-            let loader_dir = loader
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| std::path::PathBuf::from("."));
             ltbox_core::live!(
                 log,
                 "[Rescue] {}",
@@ -245,13 +241,10 @@ pub(crate) fn sysupdate_worker(
                 )
             );
 
-            // Stage dumps + patched outputs in a timestamped temp dir next to the loader, so the loader
-            // directory isn't cluttered with rescue intermediates.
-            let ts = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let work_dir = loader_dir.join(format!("rescue_{ts}"));
+            // Stage dumps + patched outputs in the app's scratch area: the loader may sit in a
+            // read-only folder, and the dumps are removed again once the repair succeeds.
+            let work_dir = ltbox_core::app_paths::work_dir_for("rescue");
+            let _ = std::fs::remove_dir_all(&work_dir);
             if let Err(e) = std::fs::create_dir_all(&work_dir) {
                 return Err(tr_args!(
                     "err_rescue_work_dir_failed",
@@ -640,6 +633,8 @@ pub(crate) fn sysupdate_worker(
                 ltbox_core::i18n::tr("live_rescue_resetting")
             );
             session.reset_tolerant(&mut log);
+            // A failed run keeps its dumps for inspection.
+            let _ = std::fs::remove_dir_all(&work_dir);
             ltbox_core::live!(
                 log,
                 "[Rescue] {}",
