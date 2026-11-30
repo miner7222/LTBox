@@ -268,6 +268,7 @@ pub(crate) fn sysupdate_worker(
             );
             // The shared `transition_to_edl` handles every source mode (ADB / Fastboot / EDL), as for
             // Flash / Root / Unroot.
+            let edl_start = matches!(conn, ConnectionStatus::Edl);
             transition_to_edl(conn, &mut log)?;
 
             ltbox_core::live!(log, "[Rescue] {}", phases.marker(3));
@@ -320,6 +321,7 @@ pub(crate) fn sysupdate_worker(
             // GPT, the device lacks the layout Boot Recovery assumes. Abort before any write; nothing was
             // flashed.
             if dumped.is_empty() {
+                leave_unwritten_session(&mut session, edl_start, &mut log);
                 return Err(ltbox_core::i18n::tr("err_rescue_unsupported_layout"));
             }
 
@@ -343,7 +345,7 @@ pub(crate) fn sysupdate_worker(
                                 }
                             })
                         {
-                            session.reset_tolerant(&mut log);
+                            leave_unwritten_session(&mut session, edl_start, &mut log);
                             return Err(error);
                         }
                         use ltbox_patch::region::{ModelValidation, validate_device_model};
@@ -389,7 +391,7 @@ pub(crate) fn sysupdate_worker(
                                         fingerprint = fingerprint
                                     )
                                 );
-                                session.reset_tolerant(&mut log);
+                                leave_unwritten_session(&mut session, edl_start, &mut log);
                                 return Err(ltbox_core::i18n::tr("err_rescue_model_mismatch"));
                             }
                         }
@@ -504,9 +506,20 @@ pub(crate) fn sysupdate_worker(
                         continue;
                     }
                 };
-                // Only the two stock test keys embedded in avbtool-rs are supported.
-                let vb_key_spec =
-                    ltbox_patch::key_map::key_spec_for_pubkey(vb_info.public_key_sha1.as_deref());
+                // Only the two stock test keys embedded in avbtool-rs are supported. An image signed
+                // with any other key stops the repair: re-signing it would not boot.
+                let vb_key_spec = match ltbox_patch::key_map::key_spec_for_signed_pubkey(
+                    vb_info.public_key_sha1.as_deref(),
+                ) {
+                    Ok(spec) => spec,
+                    Err(key) => {
+                        leave_unwritten_session(&mut session, edl_start, &mut log);
+                        return Err(ltbox_patch::key_map::unresolved_signing_key_error(
+                            &format!("vendor_boot_{slot}"),
+                            &key,
+                        ));
+                    }
+                };
                 if let Err(e) =
                     ltbox_patch::avb::add_hash_footer(&vb_patched, &vb_info, vb_key_spec, None)
                 {
@@ -539,15 +552,26 @@ pub(crate) fn sysupdate_worker(
                         continue;
                     }
                 };
-                let Some(vbm_key) =
-                    ltbox_patch::key_map::key_spec_for_pubkey(vbm_info.public_key_sha1.as_deref())
-                else {
-                    ltbox_core::live!(
-                        log,
-                        "[Rescue] {}",
-                        tr_args!("live_rescue_no_testkey", slot = slot)
-                    );
-                    continue;
+                let vbm_key = match ltbox_patch::key_map::key_spec_for_signed_pubkey(
+                    vbm_info.public_key_sha1.as_deref(),
+                ) {
+                    Ok(Some(key)) => key,
+                    // Unsigned: there is no signature to refresh on this slot.
+                    Ok(None) => {
+                        ltbox_core::live!(
+                            log,
+                            "[Rescue] {}",
+                            tr_args!("live_rescue_no_testkey", slot = slot)
+                        );
+                        continue;
+                    }
+                    Err(key) => {
+                        leave_unwritten_session(&mut session, edl_start, &mut log);
+                        return Err(ltbox_patch::key_map::unresolved_signing_key_error(
+                            &format!("vbmeta_{slot}"),
+                            &key,
+                        ));
+                    }
                 };
                 let vbm_rebuilt = work_dir.join(format!("vbmeta_{slot}.rebuilt.img"));
                 let partition_images: [&std::path::Path; 1] = [vb_patched.as_path()];
@@ -575,6 +599,7 @@ pub(crate) fn sysupdate_worker(
             }
 
             if flash_plan.is_empty() {
+                leave_unwritten_session(&mut session, edl_start, &mut log);
                 return Err(ltbox_core::i18n::tr("err_rescue_nothing_to_flash"));
             }
 
@@ -642,6 +667,20 @@ pub(crate) fn sysupdate_worker(
             );
             Ok(log)
         }
+    }
+}
+
+/// End a Rescue session that has written nothing. A device that arrived in EDL stays there for the
+/// next attempt; one that LTBox moved into EDL is booted back, not left on a black screen.
+fn leave_unwritten_session(
+    session: &mut ltbox_device::edl::EdlSession,
+    edl_start: bool,
+    log: &mut Vec<String>,
+) {
+    if edl_start {
+        let _ = session.reset_to_edl(log);
+    } else {
+        session.reset_tolerant(log);
     }
 }
 
