@@ -310,7 +310,8 @@ impl App {
             }
         });
 
-        let dont_show = m3_outlined_button(self.t("driver_dont_show_again").to_string())
+        // Secondary to Close: a text button, so the footer has one outlined action.
+        let dont_show = m3_text_button(self.t("driver_dont_show_again").to_string())
             .on_press(Message::DismissDualUsbAdvisory(model.clone()));
         let close = m3_outlined_button(self.t("btn_close").to_string())
             .on_press(Message::CloseDualUsbAdvisory(model));

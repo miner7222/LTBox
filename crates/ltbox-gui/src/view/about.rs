@@ -141,7 +141,7 @@ fn about_link_button(
         button::Style {
             background: Some(bg.into()),
             border: iced::Border {
-                radius: theme::shape::SM.into(),
+                radius: theme::shape::FULL.into(),
                 ..Default::default()
             },
             ..Default::default()
