@@ -87,6 +87,8 @@ tile_rescue       = "life-buoy"
 
 # Recents label (12 px)
 history           = "history"
+# Recent file rows; folder rows keep `fab_open_folder`.
+recent_file       = "file"
 
 # Settings default-loader inline icon buttons (18 px)
 settings_browse   = "square-pen"

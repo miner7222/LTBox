@@ -1632,8 +1632,7 @@ impl App {
             };
             let foreground = |t: &Theme| pal_of(t).on_surface_variant;
             let message = exists.then(|| on_pick(path.clone()));
-            let (name, parent) = split_recent_path(path);
-            let (name, parent) = (name.to_string(), parent.to_string());
+            let (name, parent) = (entry.name.to_string(), entry.parent.to_string());
             let path_text = iced::widget::responsive(move |size| {
                 let width = (size.width - 8.0).max(0.0);
                 let mut lines = column![
@@ -1668,7 +1667,15 @@ impl App {
                     .into()
             });
             let mut content = row![
-                lucide_icon(icon::fab_open_folder(), 17.0, foreground),
+                lucide_icon(
+                    if is_file_picker {
+                        icon::recent_file()
+                    } else {
+                        icon::fab_open_folder()
+                    },
+                    17.0,
+                    foreground
+                ),
                 path_text,
             ]
             .spacing(11)
@@ -1765,7 +1772,12 @@ const RECENT_ROW_HEIGHT: f32 = 52.0;
 /// One recent path with the model token found in its name, if any.
 struct RecentEntry<'a> {
     path: &'a String,
-    /// First supported model named by the last path component.
+    /// Row title: the last component, widened to start at the folder that
+    /// names the model when that is an ancestor (`TB520FU_…\image`).
+    name: &'a str,
+    /// The rest of the path, shown under the title.
+    parent: &'a str,
+    /// First supported model named by the nearest path component naming one.
     model: Option<&'static str>,
     /// `Some` only when both a token and the connected model are known; an
     /// absent token or an unknown device is never a match.
@@ -1774,16 +1786,100 @@ struct RecentEntry<'a> {
 
 impl<'a> RecentEntry<'a> {
     fn new(path: &'a String, device_model: Option<&'static str>) -> Self {
-        let (name, _) = split_recent_path(path);
-        let model = ltbox_core::model::fingerprint_models(name).next();
-        let model_match = model
-            .zip(device_model)
-            .map(|(_, device)| ltbox_core::model::fingerprint_model_match(name, device));
+        // Firmware folders end in a generic `image` and loaders carry no model
+        // in their file name, so the token is looked for up the path, nearest
+        // component first.
+        let mut rest = path.as_str();
+        let named = loop {
+            let (component, above) = split_recent_path(rest);
+            if let Some(model) = ltbox_core::model::fingerprint_models(component).next() {
+                break Some((component, above, model));
+            }
+            if above.is_empty() || above.len() >= rest.len() {
+                break None;
+            }
+            rest = above;
+        };
+        let Some((component, above, model)) = named else {
+            let (name, parent) = split_recent_path(path);
+            return Self {
+                path,
+                name,
+                parent,
+                model: None,
+                model_match: None,
+            };
+        };
+        let model_match = device_model
+            .map(|device| ltbox_core::model::fingerprint_model_match(component, device));
         Self {
             path,
-            model,
+            name: &path[rest.len() - component.len()..],
+            parent: above,
+            model: Some(model),
             model_match,
         }
+    }
+}
+
+#[cfg(test)]
+mod recent_entry_tests {
+    use super::RecentEntry;
+
+    type Parts = (String, String, Option<&'static str>, Option<bool>);
+
+    fn entry(path: &str, device: Option<&'static str>) -> Parts {
+        let path = path.to_string();
+        let entry = RecentEntry::new(&path, device);
+        (
+            entry.name.to_string(),
+            entry.parent.to_string(),
+            entry.model,
+            entry.model_match,
+        )
+    }
+
+    #[test]
+    fn model_is_read_from_the_folder_above_a_generic_leaf() {
+        let (name, parent, model, matches) = entry(
+            r"D:\Firmware\TB323FU_ZUXOS_1.5.10.183\image",
+            Some("TB520FU"),
+        );
+        assert_eq!(name, r"TB323FU_ZUXOS_1.5.10.183\image");
+        assert_eq!(parent, r"D:\Firmware");
+        assert_eq!(model, Some("TB323FU"));
+        assert_eq!(matches, Some(false));
+    }
+
+    #[test]
+    fn loader_file_takes_the_model_of_its_firmware_folder() {
+        let (name, parent, model, matches) = entry(
+            "/home/u/TB520FU_ROW/image/xbl_s_devprg_ns.melf",
+            Some("TB520FU"),
+        );
+        assert_eq!(name, "TB520FU_ROW/image/xbl_s_devprg_ns.melf");
+        assert_eq!(parent, "/home/u");
+        assert_eq!(model, Some("TB520FU"));
+        assert_eq!(matches, Some(true));
+    }
+
+    #[test]
+    fn nearest_component_wins_and_a_named_leaf_is_unchanged() {
+        let (name, parent, model, _) = entry(r"D:\TB520FU\TB323FU_fw", None);
+        assert_eq!(name, "TB323FU_fw");
+        assert_eq!(parent, r"D:\TB520FU");
+        assert_eq!(model, Some("TB323FU"));
+    }
+
+    #[test]
+    fn path_without_a_model_keeps_its_last_component_and_no_verdict() {
+        let (name, parent, model, matches) = entry(r"C:\Users\u\image", Some("TB520FU"));
+        assert_eq!(name, "image");
+        assert_eq!(parent, r"C:\Users\u");
+        assert_eq!(model, None);
+        assert_eq!(matches, None);
+        assert_eq!(entry(r"C:\", Some("TB520FU")).0, r"C:\");
+        assert_eq!(entry("/", None).0, "/");
     }
 }
 
