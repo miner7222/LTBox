@@ -25,6 +25,9 @@ fn dashboard_definition_row<'a>(
     row.into()
 }
 
+/// Page inset of the dashboard, applied here rather than by the shell.
+const DASHBOARD_PADDING: f32 = 24.0;
+
 fn device_identity_detail(model: &str, android_version: &str) -> String {
     if android_version.is_empty() {
         model.to_string()
@@ -704,15 +707,21 @@ impl App {
         }
         content = content.push(log_card);
         if banners.is_empty() {
-            content.into()
+            container(content)
+                .padding(DASHBOARD_PADDING)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
         } else {
-            // Banners extend the page instead of squeezing the cards.
+            // Banners extend the page instead of squeezing the cards. The
+            // padding is inside the scrollable so its bar clears the cards.
             iced::widget::scrollable(
                 column![
                     iced::widget::Column::with_children(banners).spacing(14.0),
-                    content.height(viewport_height),
+                    content.height((viewport_height - 2.0 * DASHBOARD_PADDING).max(0.0)),
                 ]
                 .spacing(14.0)
+                .padding(DASHBOARD_PADDING)
                 .width(Length::Fill),
             )
             .height(Length::Fill)

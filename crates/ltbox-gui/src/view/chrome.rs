@@ -655,10 +655,10 @@ impl App {
         // Dashboard skips the scrollable wrapper: a `scrollable` gives its child
         // unbounded height, collapsing every `Length::Fill` inside to zero, and the
         // log card must fill the leftover height. Other views keep the wrapper since
-        // their content can grow past the viewport.
+        // their content can grow past the viewport. It pads itself, so its own
+        // banner scrollbar sits at the window edge instead of over the cards.
         let body: Element<'_, Message> = if self.current_view == View::Dashboard {
             container(inner)
-                .padding(24)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .into()
