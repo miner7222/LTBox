@@ -86,6 +86,18 @@ impl RecentPaths {
         paths
     }
 
+    /// Forget `paths` in every kind. Returns `true` iff something was removed.
+    pub fn remove(&mut self, paths: &[String]) -> bool {
+        let mut changed = false;
+        for list in self.by_kind.values_mut() {
+            let before = list.len();
+            list.retain(|path| !paths.contains(path));
+            changed |= list.len() != before;
+        }
+        self.selected_at_ms.retain(|path, _| !paths.contains(path));
+        changed
+    }
+
     /// MRU list for `kind`, or empty slice if none.
     pub fn recent(&self, kind: &str) -> &[String] {
         self.by_kind.get(kind).map(Vec::as_slice).unwrap_or(&[])
@@ -498,6 +510,21 @@ mod tests {
         // Re-selecting the first entry must still update its persisted time.
         assert!(loaded.push_at("file", "kernel.zip", 700));
         assert_eq!(loaded.selected_at_ms["kernel.zip"], 700);
+    }
+
+    #[test]
+    fn removing_recents_forgets_only_the_named_paths_in_every_kind() {
+        let mut recents = RecentPaths::default();
+        recents.push_at("loader_folder", "/gone", 100);
+        recents.push_at("loader_folder", "/kept", 200);
+        recents.push_at("qfil_firmware", "/gone", 300);
+        assert!(recents.remove(&["/gone".to_string()]));
+        assert_eq!(recents.recent("loader_folder"), &["/kept".to_string()]);
+        assert!(recents.recent("qfil_firmware").is_empty());
+        assert!(!recents.selected_at_ms.contains_key("/gone"));
+        assert!(recents.selected_at_ms.contains_key("/kept"));
+        // Nothing left to remove: no settings write is needed.
+        assert!(!recents.remove(&["/gone".to_string()]));
     }
 
     #[test]

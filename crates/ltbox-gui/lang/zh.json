@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "如果未检测到，请长按音量减键 + 电源键。",
   "reboot_wait_status": "等待中 · {elapsed}",
   "reboot_wait_title": "正在重启到 EDL",
+  "recent_clear_all": "全部删除",
+  "recent_clear_missing": "删除不存在的项",
   "recent_missing_file": "该文件不再存在。",
   "recent_missing_folder": "该文件夹不再存在。",
   "recent_model_mismatch": "型号不同",

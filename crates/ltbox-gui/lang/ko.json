@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "감지되지 않으면 볼륨 다운 + 전원을 길게 누르세요.",
   "reboot_wait_status": "대기 중 · {elapsed}",
   "reboot_wait_title": "EDL 모드로 재부팅 중",
+  "recent_clear_all": "모두 지우기",
+  "recent_clear_missing": "없는 항목 지우기",
   "recent_missing_file": "파일이 더 이상 없습니다.",
   "recent_missing_folder": "폴더가 더 이상 없습니다.",
   "recent_model_mismatch": "다른 모델",

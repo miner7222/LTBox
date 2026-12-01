@@ -1617,6 +1617,55 @@ impl App {
             .collect();
         // Stable: entries for the connected model first, recency order otherwise.
         entries.sort_by_key(|entry| entry.model_match != Some(true));
+        let exists = |path: &String| {
+            if is_file_picker {
+                std::path::Path::new(path).is_file()
+            } else {
+                std::path::Path::new(path).is_dir()
+            }
+        };
+        // The menu forgets list entries only; nothing on disk is touched.
+        let all_paths = items.to_vec();
+        let missing_paths: Vec<String> =
+            items.iter().filter(|path| !exists(path)).cloned().collect();
+        let clear_menu = iced::widget::pick_list(
+            [RecentClear::Missing, RecentClear::All],
+            None::<RecentClear>,
+            move |choice| {
+                Message::RecentClear(match choice {
+                    RecentClear::Missing => missing_paths.clone(),
+                    RecentClear::All => all_paths.clone(),
+                })
+            },
+        )
+        // No label: the path field's own "Clear" sits right above. The trash
+        // handle is the whole control at rest, with the name in its tooltip.
+        .placeholder(String::new())
+        .handle(iced::widget::pick_list::Handle::Static(
+            iced::widget::pick_list::Icon {
+                font: iced::Font::with_name("lucide"),
+                code_point: recent_clear_glyph(),
+                size: Some(16.0.into()),
+                line_height: iced::widget::text::LineHeight::default(),
+                shaping: iced::widget::text::Shaping::Basic,
+            },
+        ))
+        .text_size(theme::text_size::BODY_SMALL)
+        .padding(iced::Padding {
+            top: 4.0,
+            right: 2.0,
+            bottom: 4.0,
+            left: 8.0,
+        })
+        .style(recent_clear_style)
+        .menu_style(m3_pick_list_menu_style);
+        let clear_menu = iced::widget::tooltip(
+            clear_menu,
+            container(text(self.t("btn_clear").to_string()).size(11.0))
+                .padding([6, 10])
+                .style(|t: &Theme| theme::tooltip_style(t, theme::shape::SM)),
+            iced::widget::tooltip::Position::Top,
+        );
         let mut rows = column![].spacing(0).width(Length::Fill);
         for (index, entry) in entries.into_iter().enumerate() {
             let path = entry.path;
@@ -1630,11 +1679,7 @@ impl App {
                     }
                 }));
             }
-            let exists = if is_file_picker {
-                std::path::Path::new(path).is_file()
-            } else {
-                std::path::Path::new(path).is_dir()
-            };
+            let exists = exists(path);
             let foreground = |t: &Theme| pal_of(t).on_surface_variant;
             let message = exists.then(|| on_pick(path.clone()));
             let (name, parent) = (entry.name.to_string(), entry.parent.to_string());
@@ -1686,7 +1731,8 @@ impl App {
             .spacing(11)
             .align_y(iced::Alignment::Center)
             .width(Length::Fill);
-            if let Some(model) = entry.model {
+            // A missing entry cannot be picked, so its model says nothing useful.
+            if exists && let Some(model) = entry.model {
                 let tone = if entry.model_match == Some(true) {
                     RecentChipTone::Match
                 } else {
@@ -1694,7 +1740,7 @@ impl App {
                 };
                 content = content.push(recent_row_chip(model.to_string(), tone));
             }
-            if entry.model_match == Some(false) {
+            if exists && entry.model_match == Some(false) {
                 content = content.push(recent_row_chip(
                     self.t("recent_model_mismatch").to_string(),
                     RecentChipTone::Mismatch,
@@ -1745,6 +1791,8 @@ impl App {
                     .size(theme::text_size::LABEL_SMALL)
                     .font(theme::emphasis::medium())
                     .style(muted_style),
+                Space::new().width(Length::Fill),
+                clear_menu,
             ]
             .spacing(6)
             .align_y(iced::Alignment::Center),
@@ -1770,6 +1818,63 @@ impl App {
     }
 }
 const PICKER_PATH_HEIGHT: f32 = 36.0;
+
+/// What the recent list's Clear menu forgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecentClear {
+    /// Entries whose file or folder is gone.
+    Missing,
+    All,
+}
+
+impl std::fmt::Display for RecentClear {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}",
+            ltbox_core::i18n::tr(match self {
+                Self::Missing => "recent_clear_missing",
+                Self::All => "recent_clear_all",
+            })
+        )
+    }
+}
+
+/// Code point of the menu's trash handle, read from the generated icon table
+/// so it follows `fonts/lucide.toml`.
+fn recent_clear_glyph() -> char {
+    icon::ALL_ICONS
+        .iter()
+        .find(|(name, _)| *name == "recent_clear")
+        .and_then(|(_, code)| code.chars().next())
+        .unwrap_or('\u{E18E}')
+}
+
+/// The Clear menu at rest is a compact supplementary action: only its trash
+/// handle shows, in the accent while hovered or open. The control is as wide
+/// as its menu, so a state layer would paint an empty slab beside the icon.
+fn recent_clear_style(
+    t: &Theme,
+    status: iced::widget::pick_list::Status,
+) -> iced::widget::pick_list::Style {
+    let p = pal_of(t);
+    let resting = matches!(status, iced::widget::pick_list::Status::Active);
+    iced::widget::pick_list::Style {
+        text_color: p.on_surface_variant,
+        placeholder_color: p.on_surface_variant,
+        handle_color: if resting {
+            p.on_surface_variant
+        } else {
+            p.primary
+        },
+        background: iced::Color::TRANSPARENT.into(),
+        border: iced::Border {
+            color: iced::Color::TRANSPARENT,
+            width: 0.0,
+            radius: theme::shape::SM.into(),
+        },
+    }
+}
 
 /// Two text lines (the entry's name, then its parent folder) plus breathing room.
 const RECENT_ROW_HEIGHT: f32 = 52.0;

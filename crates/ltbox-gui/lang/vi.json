@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "Nếu không nhận được, hãy nhấn giữ Giảm âm lượng + Nguồn.",
   "reboot_wait_status": "Đang chờ · {elapsed}",
   "reboot_wait_title": "Đang khởi động lại vào EDL",
+  "recent_clear_all": "Xóa tất cả",
+  "recent_clear_missing": "Xóa mục không còn tồn tại",
   "recent_missing_file": "File đó không còn tồn tại.",
   "recent_missing_folder": "Thư mục đó không còn tồn tại.",
   "recent_model_mismatch": "Khác model",

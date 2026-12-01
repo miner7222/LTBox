@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "検出されない場合は、音量下 + 電源を長押ししてください。",
   "reboot_wait_status": "待機中 · {elapsed}",
   "reboot_wait_title": "EDL に再起動中",
+  "recent_clear_all": "すべて削除",
+  "recent_clear_missing": "存在しない項目を削除",
   "recent_missing_file": "そのファイルはもう存在しません。",
   "recent_missing_folder": "そのフォルダーはもう存在しません。",
   "recent_model_mismatch": "異なるモデル",

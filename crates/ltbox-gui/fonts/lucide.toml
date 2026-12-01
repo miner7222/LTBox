@@ -89,6 +89,8 @@ tile_rescue       = "life-buoy"
 history           = "history"
 # Recent file rows; folder rows keep `fab_open_folder`.
 recent_file       = "file"
+# Recents Clear menu handle (16 px)
+recent_clear      = "trash-2"
 # Trailing mark of a review row that opens an editor (16 px)
 row_edit          = "chevron-right"
 

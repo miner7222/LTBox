@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "S’il n’est pas détecté, maintenez Volume bas + Marche/Arrêt.",
   "reboot_wait_status": "Attente · {elapsed}",
   "reboot_wait_title": "Redémarrage en EDL",
+  "recent_clear_all": "Tout supprimer",
+  "recent_clear_missing": "Supprimer les éléments introuvables",
   "recent_missing_file": "Ce fichier n’existe plus.",
   "recent_missing_folder": "Ce dossier n’existe plus.",
   "recent_model_mismatch": "Modèle différent",

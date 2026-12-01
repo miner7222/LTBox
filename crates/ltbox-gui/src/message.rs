@@ -174,6 +174,8 @@ pub(crate) enum Message {
     LogEditorAction(iced::widget::text_editor::Action),
     ImageInfoLogEditorAction(iced::widget::text_editor::Action),
     ClearLog,
+    /// Forget these recent paths (the picker's Clear menu).
+    RecentClear(Vec<String>),
     SaveLog,
     SaveLogPath(Option<std::path::PathBuf>),
     LogSaved(crate::LogSaveSource, std::path::PathBuf, Result<(), String>),

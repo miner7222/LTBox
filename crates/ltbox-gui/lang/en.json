@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "If it is not detected, press and hold Volume Down + Power.",
   "reboot_wait_status": "Waiting · {elapsed}",
   "reboot_wait_title": "Rebooting to EDL",
+  "recent_clear_all": "Remove all",
+  "recent_clear_missing": "Remove missing",
   "recent_missing_file": "That file no longer exists.",
   "recent_missing_folder": "That folder no longer exists.",
   "recent_model_mismatch": "Different model",

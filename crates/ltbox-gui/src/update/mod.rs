@@ -804,6 +804,11 @@ impl App {
                     self.image_info_log_editor.perform(action);
                 }
             }
+            Message::RecentClear(paths) => {
+                if self.recent_paths.remove(&paths) {
+                    self.persist_settings();
+                }
+            }
             Message::ClearLog => {
                 self.log_lines.clear();
                 self.log_history = self.log_history.cleared();

@@ -1102,6 +1102,8 @@
   "reboot_wait_hint": "Если устройство не обнаружено, удерживайте громкость вниз + питание.",
   "reboot_wait_status": "Ожидание · {elapsed}",
   "reboot_wait_title": "Перезагрузка в EDL",
+  "recent_clear_all": "Удалить все",
+  "recent_clear_missing": "Удалить отсутствующие",
   "recent_missing_file": "Этот файл больше не существует.",
   "recent_missing_folder": "Эта папка больше не существует.",
   "recent_model_mismatch": "Другая модель",
