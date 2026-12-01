@@ -397,9 +397,16 @@ impl DeviceChoiceState {
                 }
             }
             DeviceChoiceMsg::Cancel => self.dialog = None,
-            DeviceChoiceMsg::PickNow(id) => return self.choose(id),
         }
         TargetAction::Keep
+    }
+
+    /// The whole dialog route in one call: open, stage `id`, confirm.
+    #[cfg(any(test, feature = "demo"))]
+    pub(crate) fn choose_in_dialog(&mut self, id: ChoiceId) -> TargetAction {
+        self.handle(DeviceChoiceMsg::Open);
+        self.handle(DeviceChoiceMsg::Pick(id));
+        self.handle(DeviceChoiceMsg::Confirm)
     }
 }
 
@@ -490,7 +497,7 @@ mod tests {
         let mut state = DeviceChoiceState::default();
         state.apply_with(inventory, false, true);
         assert_eq!(state.state, MultiDeviceState::NeedsChoice);
-        state.handle(DeviceChoiceMsg::PickNow(serial(picked)));
+        state.choose_in_dialog(serial(picked));
         assert_eq!(state.state, MultiDeviceState::Chosen);
         state
     }
@@ -682,7 +689,7 @@ mod tests {
         let mut state = DeviceChoiceState::default();
         state.apply_with(vec![edl(1), adb("B", 2)], false, true);
         let port = edl(1).id;
-        state.handle(DeviceChoiceMsg::PickNow(port));
+        state.choose_in_dialog(port);
         assert_eq!(state.state, MultiDeviceState::Chosen);
         state.apply_with(vec![adb("B", 2)], false, true);
         assert_eq!(state.state, MultiDeviceState::NeedsChoice);
@@ -755,7 +762,7 @@ mod tests {
     fn picking_a_duplicate_serial_is_refused() {
         let mut state = DeviceChoiceState::default();
         state.apply_with(vec![adb("A", 1), adb("A", 2)], false, true);
-        let action = state.handle(DeviceChoiceMsg::PickNow(serial("A")));
+        let action = state.choose_in_dialog(serial("A"));
         assert_eq!(action, TargetAction::Keep);
         assert!(state.chosen.is_none());
     }
@@ -764,7 +771,7 @@ mod tests {
     fn device_choice_names_a_serial_target_or_an_edl_port() {
         let mut state = DeviceChoiceState::default();
         state.apply(vec![adb("A", 1), edl(2)], false);
-        let action = state.handle(DeviceChoiceMsg::PickNow(serial("A")));
+        let action = state.choose_in_dialog(serial("A"));
         assert_eq!(
             action,
             TargetAction::Set(TargetIdentity::Serial {
@@ -799,7 +806,6 @@ mod tests {
             DeviceChoiceMsg::Open,
             DeviceChoiceMsg::Pick(serial("A")),
             DeviceChoiceMsg::Confirm,
-            DeviceChoiceMsg::PickNow(serial("A")),
             DeviceChoiceMsg::Cancel,
         ] {
             assert_eq!(state.handle(message), TargetAction::Keep);
@@ -812,10 +818,7 @@ mod tests {
             ..DeviceChoiceState::default()
         };
         let port = choice(DeviceMode::Other, None, 1).id;
-        assert_eq!(
-            state.handle(DeviceChoiceMsg::PickNow(port)),
-            TargetAction::Keep
-        );
+        assert_eq!(state.choose_in_dialog(port), TargetAction::Keep);
         assert!(state.chosen.is_none());
     }
 

@@ -386,7 +386,7 @@ fn apply_multi_device_scene(app: &mut App, scene: Scene) {
         }
         Scene::MultiDeviceChosen => {
             if let Some(id) = first {
-                let _ = app.device_choice.handle(DeviceChoiceMsg::PickNow(id));
+                let _ = app.device_choice.choose_in_dialog(id);
             }
         }
         _ => {}
@@ -1285,9 +1285,14 @@ mod tests {
             }
             // Picking in a demo scene changes app state only.
             if let Some(device) = app.device_choice.inventory.last().cloned() {
-                drop(app.update(Message::DeviceChoice(
-                    crate::message::DeviceChoiceMsg::PickNow(device.id),
-                )));
+                use crate::message::DeviceChoiceMsg;
+                for message in [
+                    DeviceChoiceMsg::Open,
+                    DeviceChoiceMsg::Pick(device.id),
+                    DeviceChoiceMsg::Confirm,
+                ] {
+                    drop(app.update(Message::DeviceChoice(message)));
+                }
             }
             assert!(test_target::calls().is_empty(), "{scene:?}");
         }

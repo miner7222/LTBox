@@ -84,8 +84,12 @@ impl App {
     /// Label key for the live connection: [`ConnectionStatus::label_key`],
     /// except a Fastboot endpoint reporting `is-userspace` reads as fastbootd.
     pub(crate) fn connection_label_key(&self) -> &'static str {
-        if self.device_choice.is_multiple() {
-            "conn_multi_device"
+        if self.device_choice.state == crate::device_choice::MultiDeviceState::NeedsChoice {
+            // Says what is asked of the user; the other multi-device states
+            // cannot be resolved by choosing.
+            "conn_device_choice"
+        } else if self.device_choice.is_multiple() {
+            "conn_device_unselectable"
         } else if self.device.connection == ConnectionStatus::Fastboot
             && self.device.fastboot_userspace
         {
@@ -365,7 +369,7 @@ mod start_reason_tests {
             assert!(!app.device_reachable(), "{conn:?}");
             assert_eq!(app.device_block_reason(), Some(reason.clone()), "{conn:?}");
             assert_eq!(app.wizard_device_note(), Some(reason), "{conn:?}");
-            assert_eq!(app.connection_label_key(), "conn_multi_device", "{conn:?}");
+            assert_eq!(app.connection_label_key(), "conn_device_choice", "{conn:?}");
         }
     }
 

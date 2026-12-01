@@ -203,27 +203,6 @@ impl App {
         ))
     }
 
-    /// The card body while the user must choose: one connected choice row per
-    /// device, scrolling inside the card past three rows. A row chooses at once.
-    fn device_choice_card_list(&self) -> Element<'_, Message> {
-        let mut rows = column![].spacing(2.0).width(Length::Fill);
-        for (index, device) in self.device_choice.inventory.iter().enumerate() {
-            let (label, detail) = self.device_choice_row_copy(index, device);
-            rows = rows.push(dialog_choice(
-                label,
-                Some(detail),
-                false,
-                Some(Message::DeviceChoice(DeviceChoiceMsg::PickNow(
-                    device.id.clone(),
-                ))),
-            ));
-        }
-        container(iced::widget::scrollable(rows).style(m3_scrollable_style))
-            .max_height(super::popups::DEVICE_CHOICE_LIST_MAX_HEIGHT)
-            .width(Length::Fill)
-            .into()
-    }
-
     /// The device card body while nothing is connected: a title and the three
     /// steps that get a tablet detected.
     fn dashboard_no_device_steps(&self) -> Element<'_, Message> {
@@ -425,13 +404,15 @@ impl App {
         }
         // With a choice pending no device was read, so the card names the choice.
         let (device_name, identity_detail) = if needs_choice {
+            // The banner explains the choice; the card only names the state.
+            (self.t("conn_device_choice").to_string(), String::new())
+        } else if unreadable_group {
+            // Same shape as the pending choice: the banner says what to do.
             (
-                self.t("device_choice_title").to_string(),
-                self.t("device_choice_body").to_string(),
+                self.t("conn_device_unselectable").to_string(),
+                String::new(),
             )
-        } else if unreadable_group
-            || (nothing_read && self.device.connection != ConnectionStatus::None)
-        {
+        } else if nothing_read && self.device.connection != ConnectionStatus::None {
             // No identity was read: the state stands in for the usual dash.
             (
                 self.t("dash_device").to_string(),
@@ -539,9 +520,9 @@ impl App {
         .spacing(8.0)
         .align_y(iced::Alignment::Center);
         // No tablet: the table would be four rows of dashes, so say what to do.
-        let details: Element<'_, Message> = if needs_choice {
-            self.device_choice_card_list()
-        } else if unreadable_group {
+        // A pending choice is made in the banner's dialog; a second list here
+        // would duplicate it with a different number of clicks.
+        let details: Element<'_, Message> = if needs_choice || unreadable_group {
             Space::new().into()
         } else if self.device.connection == ConnectionStatus::None {
             self.dashboard_no_device_steps()

@@ -498,7 +498,7 @@ pub(crate) enum SimpleFlashMsg {
     SimpleFlashExecDone(Vec<String>),
 }
 
-/// Dashboard device-choice dialog and list rows. No-ops while an operation runs.
+/// Dashboard device-choice dialog. No-ops while an operation runs.
 #[derive(Debug, Clone)]
 pub(crate) enum DeviceChoiceMsg {
     /// Open the dialog with no row staged.
@@ -508,8 +508,6 @@ pub(crate) enum DeviceChoiceMsg {
     /// Commit the staged row.
     Confirm,
     Cancel,
-    /// Choose a device straight from a card-list row.
-    PickNow(crate::device_choice::ChoiceId),
 }
 
 #[derive(Debug, Clone)]

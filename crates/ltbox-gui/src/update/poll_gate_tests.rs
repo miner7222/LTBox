@@ -296,10 +296,15 @@ mod device_choice_activation {
         })
     }
 
-    fn pick(serial: &str) -> Message {
-        Message::DeviceChoice(DeviceChoiceMsg::PickNow(ChoiceId::Serial(
-            serial.to_string(),
-        )))
+    /// Choose through the dialog, the only route: open, stage, confirm.
+    fn pick(app: &mut App, serial: &str) -> iced::Task<Message> {
+        pick_id(app, ChoiceId::Serial(serial.to_string()))
+    }
+
+    fn pick_id(app: &mut App, id: ChoiceId) -> iced::Task<Message> {
+        let _ = app.update(Message::DeviceChoice(DeviceChoiceMsg::Open));
+        let _ = app.update(Message::DeviceChoice(DeviceChoiceMsg::Pick(id)));
+        app.update(Message::DeviceChoice(DeviceChoiceMsg::Confirm))
     }
 
     fn serial_target(serial: &str) -> TargetIdentity {
@@ -313,12 +318,12 @@ mod device_choice_activation {
         let mut app = App::default();
         let _ = app.update(polled(&[adb("A", 1), adb("B", 2)]));
         assert!(test_target::calls().is_empty());
-        let _ = app.update(pick("A"));
+        let _ = pick(&mut app, "A");
         assert_eq!(test_target::calls(), vec![Call::Set(serial_target("A"))]);
         assert_eq!(test_target::current(), Some(serial_target("A")));
         // Unchanged polls and a repeated pick of the same device keep it.
         let _ = app.update(polled(&[adb("A", 1), adb("B", 2)]));
-        let _ = app.update(pick("A"));
+        let _ = pick(&mut app, "A");
         let _ = app.update(polled(&[adb("B", 2)]));
         assert_eq!(app.device_choice.state, MultiDeviceState::Chosen);
         assert_eq!(test_target::set_calls(), 1);
@@ -340,7 +345,6 @@ mod device_choice_activation {
                 DeviceChoiceMsg::Open,
                 DeviceChoiceMsg::Pick(ChoiceId::Serial("A".to_string())),
                 DeviceChoiceMsg::Confirm,
-                DeviceChoiceMsg::PickNow(ChoiceId::Serial("A".to_string())),
             ] {
                 let _ = app.update(Message::DeviceChoice(message));
             }
@@ -359,7 +363,7 @@ mod device_choice_activation {
         ] {
             let mut app = App::default();
             let _ = app.update(polled(&[adb("A", 1), adb("B", 2)]));
-            let _ = app.update(pick("A"));
+            let _ = pick(&mut app, "A");
             let _ = app.update(polled(&after));
             assert_eq!(
                 test_target::calls(),
@@ -382,12 +386,7 @@ mod device_choice_activation {
         let _ = app.update(polled(&[adb("A", 1), adb("B", 2)]));
         app.operation = OperationExecution::fixture(true, None, Vec::new(), 0, None);
         let before = app.device_choice.clone();
-        for message in [
-            DeviceChoiceMsg::Open,
-            DeviceChoiceMsg::PickNow(ChoiceId::Serial("A".to_string())),
-        ] {
-            let _ = app.update(Message::DeviceChoice(message));
-        }
+        let _ = app.update(Message::DeviceChoice(DeviceChoiceMsg::Open));
         assert_eq!(app.device_choice.state, before.state);
         assert_eq!(app.device_choice.chosen, None);
         assert_eq!(app.device_choice.dialog, None);
@@ -400,7 +399,7 @@ mod device_choice_activation {
         let _ = app.update(polled(&[adb("A", 1), adb("B", 2)]));
         let _ = app.update(Message::PollDevice);
         let poll = app.queries.poll_in_flight.expect("poll started");
-        let _ = app.update(pick("A"));
+        let _ = pick(&mut app, "A");
         assert!(test_target::calls().is_empty());
         assert_eq!(app.device_choice.chosen, None);
         // The deferred pick runs once the poll has finished.
@@ -471,7 +470,7 @@ mod device_choice_activation {
 
     fn chosen_a() -> DeviceChoiceState {
         let mut chosen = state_after(&[adb("A", 1), adb("B", 2)]);
-        let _ = chosen.handle(DeviceChoiceMsg::PickNow(ChoiceId::Serial("A".to_string())));
+        let _ = chosen.choose_in_dialog(ChoiceId::Serial("A".to_string()));
         assert_eq!(chosen.state, MultiDeviceState::Chosen);
         chosen
     }
@@ -578,7 +577,7 @@ mod device_choice_activation {
         let mut app = App::default();
         let _ = app.update(polled(&[adb("A", 1), edl(2)]));
         let port = DeviceChoice::from_candidate(&edl(2)).id;
-        let _ = app.update(Message::DeviceChoice(DeviceChoiceMsg::PickNow(port)));
+        let _ = pick_id(&mut app, port);
         assert_eq!(
             test_target::calls(),
             vec![Call::Set(TargetIdentity::EdlOnly {
@@ -607,7 +606,7 @@ mod device_choice_activation {
         let both = [adb("A", 1), adb("B", 2)];
         let mut app = App::default();
         let _ = app.update(polled(&both));
-        let _ = app.update(pick("A"));
+        let _ = pick(&mut app, "A");
         let _ = app.update(polled_as(&both, "A", "TB-A"));
         assert_eq!(app.device.model, "TB-A");
         assert_eq!(app.device_block_reason(), None);
@@ -628,7 +627,7 @@ mod device_choice_activation {
         app.root.kernel_version = Some("6.1".to_string());
         app.reboot_confirm_target = Some(crate::RebootTarget::System);
 
-        let task = app.update(pick("B"));
+        let task = pick(&mut app, "B");
         assert_eq!(task.units(), 1, "an immediate poll of B is requested");
         assert_eq!(test_target::current(), Some(serial_target("B")));
         assert_eq!(app.device.connection, ConnectionStatus::None);
@@ -671,14 +670,15 @@ mod device_choice_activation {
         let _ = app.update(Message::PollDevice);
         let poll = app.queries.poll_in_flight.expect("poll started");
         if let Some(serial) = pick_first {
-            let _ = app.update(pick(serial));
+            let _ = pick(&mut app, serial);
         }
         let _ = app.update(Message::Reboot(crate::RebootMsg::RebootTo(
             crate::RebootTarget::System,
         )));
+        // A pick is three dialog messages (open, stage, confirm), each deferred.
         assert_eq!(
             app.queries.poll_deferred.len(),
-            usize::from(pick_first.is_some()) + 1
+            3 * usize::from(pick_first.is_some()) + 1
         );
         assert!(!app.operation.is_running());
         let _ = app.update(Message::DevicePollFinished(poll, None));
