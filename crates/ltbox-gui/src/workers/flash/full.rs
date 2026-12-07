@@ -22,6 +22,7 @@ pub(crate) fn flash_worker(
     firmware_identity: Option<FirmwareIdentity>,
     user_abl_path: Option<String>,
     no_efisp_load: bool,
+    device_abl: bool,
     mut rb_mode: ltbox_patch::rollback::RollbackMode,
     manual_rollback_indices: Option<ManualRollbackIndices>,
     ll: LiveLabels,
@@ -75,7 +76,14 @@ pub(crate) fn flash_worker(
                 .map(|bytes| ltbox_patch::efisp_load::detect(bytes))
                 .unwrap_or_default()
         });
-        validate_canoe_efisp_choice(firmware_load, selected_load, no_efisp_load)?;
+        validate_canoe_efisp_choice(
+            firmware_load,
+            selected_load,
+            no_efisp_load,
+            device_abl,
+            cfg.modify_region,
+            cfg.wipe,
+        )?;
         if let Some(Ok(bytes)) = selected {
             let stage =
                 tempfile::tempdir().map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
@@ -83,7 +91,9 @@ pub(crate) fn flash_worker(
             std::fs::write(&path, bytes)
                 .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
             canoe_abl_stage = Some((stage, path));
-        } else {
+        } else if !device_abl {
+            // The device ABL replaces whatever rawprogram installs, exactly
+            // as a user-picked one does, so the firmware ABL is not pinned.
             canoe_abl_snapshot = firmware_abl;
         }
         if no_efisp_load {
@@ -95,7 +105,7 @@ pub(crate) fn flash_worker(
                 }
             }
         }
-    } else if no_efisp_load {
+    } else if no_efisp_load || device_abl {
         return Err(ltbox_core::i18n::tr("err_abl_efisp_undetermined"));
     }
 
@@ -748,6 +758,37 @@ pub(crate) fn flash_worker(
             .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = "abl_a"))
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
         abl_restore = Some((lun, path.clone()));
+    }
+    if device_abl {
+        // Cross-region keep-data run with a firmware ABL that does not load
+        // efisp: the region is applied by the efisp GBL, so the ABL already
+        // on the device must load it. Only reads precede this check; the
+        // dump is overlaid onto abl_a after rawprogram like a user-picked ABL.
+        let kept = (|| {
+            let dir = ltbox_core::app_paths::work_dir_for("flash_device_abl");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+            let slot = match active_slot.as_deref() {
+                Some(slot) => active_slot_suffix(Some(slot)),
+                None => read_device_vbmeta(&mut session, None, &dir)?.slot,
+            };
+            let (lun, path) = backup_device_abl(&mut session, slot, &dir)?;
+            let load = std::fs::read(&path)
+                .map(|data| ltbox_patch::efisp_load::detect(&data))
+                .unwrap_or_default();
+            if load != ltbox_patch::efisp_load::EfispLoad::Yes {
+                return Err(ltbox_core::i18n::tr("err_flash_device_abl_no_efisp"));
+            }
+            Ok((lun, path))
+        })();
+        match kept {
+            Ok(backup) => abl_restore = Some(backup),
+            Err(error) => {
+                abort_before_writes(&mut session, edl_start);
+                return Err(error);
+            }
+        }
     }
 
     // AVB root-of-trust gate (device side) for Lenovo-key firmware on non-GBL models (`Unknown`
@@ -1543,18 +1584,28 @@ fn requires_arb_efisp(
     !no_efisp_load && (rollback_requires_arb || testkey_firmware)
 }
 
+/// `device_abl` defers the choice to the ABL read from the device, which is
+/// only offered on a cross-region keep-data run. A no-load run cannot cross
+/// regions at all: the efisp GBL it leaves out is what applies the region.
 fn validate_canoe_efisp_choice(
     firmware: ltbox_patch::efisp_load::EfispLoad,
     replacement: Option<ltbox_patch::efisp_load::EfispLoad>,
     accepted_no_load: bool,
+    device_abl: bool,
+    cross_region: bool,
+    wipe: bool,
 ) -> Result<(), String> {
     use ltbox_patch::efisp_load::EfispLoad;
     let effective = replacement.unwrap_or(firmware);
-    if effective == EfispLoad::Yes && !accepted_no_load {
+    if effective == EfispLoad::Yes && !accepted_no_load && !device_abl {
         return Ok(());
     }
-    if replacement.is_none() && effective == EfispLoad::No && accepted_no_load {
-        return Ok(());
+    if replacement.is_none() && effective == EfispLoad::No {
+        let no_load = accepted_no_load && !device_abl && !cross_region;
+        let from_device = device_abl && !accepted_no_load && cross_region && !wipe;
+        if no_load || from_device {
+            return Ok(());
+        }
     }
     Err(ltbox_core::i18n::tr(if effective == EfispLoad::No {
         "err_abl_efisp_not_loaded"
@@ -1779,7 +1830,15 @@ mod tests {
             for (firmware, replacement, no_load) in
                 [(Yes, None, false), (No, Some(Yes), false), (No, None, true)]
             {
-                super::validate_canoe_efisp_choice(firmware, replacement, no_load).unwrap();
+                super::validate_canoe_efisp_choice(
+                    firmware,
+                    replacement,
+                    no_load,
+                    false,
+                    false,
+                    false,
+                )
+                .unwrap();
                 for rollback_need in [false, true] {
                     assert_eq!(
                         super::requires_arb_efisp(Some(&fp), Testkey, no_load, rollback_need),
@@ -1799,6 +1858,32 @@ mod tests {
             Some("Lenovo/TB324ZCextra/device:15/build:user/test-keys"),
         ] {
             assert!(!super::requires_arb_efisp(fp, Testkey, false, false));
+        }
+    }
+
+    #[test]
+    fn cross_region_never_runs_without_an_efisp_loading_abl() {
+        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        let check = super::validate_canoe_efisp_choice;
+
+        // A no-load run leaves out the efisp GBL that applies the region.
+        for wipe in [false, true] {
+            assert!(check(No, None, true, false, true, wipe).is_err());
+        }
+        // Deferring to the device ABL is a cross-region keep-data route only,
+        // and only in place of a firmware ABL known not to load efisp.
+        check(No, None, false, true, true, false).unwrap();
+        assert!(check(No, None, false, true, true, true).is_err());
+        assert!(check(No, None, false, true, false, false).is_err());
+        assert!(check(No, None, true, true, true, false).is_err());
+        for firmware in [Yes, Undetermined] {
+            assert!(check(firmware, None, false, true, true, false).is_err());
+        }
+        assert!(check(No, Some(Yes), false, true, true, false).is_err());
+        // An efisp-loading ABL crosses regions with or without a wipe.
+        for wipe in [false, true] {
+            check(Yes, None, false, false, true, wipe).unwrap();
+            check(No, Some(Yes), false, false, true, wipe).unwrap();
         }
     }
 
@@ -1901,22 +1986,22 @@ mod tests {
     #[test]
     fn canoe_requires_verified_override_or_explicit_no_load_decision() {
         use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        // Same-region runs: the device ABL and the wipe flag play no part.
+        let check = |firmware, replacement, no_load| {
+            super::validate_canoe_efisp_choice(firmware, replacement, no_load, false, false, false)
+        };
         for firmware in [Yes, No, Undetermined] {
-            assert!(super::validate_canoe_efisp_choice(firmware, Some(Yes), false).is_ok());
+            assert!(check(firmware, Some(Yes), false).is_ok());
             for replacement in [No, Undetermined] {
-                assert!(
-                    super::validate_canoe_efisp_choice(firmware, Some(replacement), false).is_err()
-                );
-                assert!(
-                    super::validate_canoe_efisp_choice(firmware, Some(replacement), true).is_err()
-                );
+                assert!(check(firmware, Some(replacement), false).is_err());
+                assert!(check(firmware, Some(replacement), true).is_err());
             }
         }
-        assert!(super::validate_canoe_efisp_choice(Yes, None, false).is_ok());
-        assert!(super::validate_canoe_efisp_choice(No, None, true).is_ok());
-        assert!(super::validate_canoe_efisp_choice(No, None, false).is_err());
-        assert!(super::validate_canoe_efisp_choice(Undetermined, None, true).is_err());
-        assert!(super::validate_canoe_efisp_choice(Yes, None, true).is_err());
+        assert!(check(Yes, None, false).is_ok());
+        assert!(check(No, None, true).is_ok());
+        assert!(check(No, None, false).is_err());
+        assert!(check(Undetermined, None, true).is_err());
+        assert!(check(Yes, None, true).is_err());
     }
 
     #[test]

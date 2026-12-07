@@ -252,6 +252,7 @@
   "err_fastboot_recovery_unsupported": "LTBox cannot reboot directly from Fastboot mode to recovery mode; reboot to system first.",
   "err_flash_abl_restore_failed": "Flash: failed to restore the original bootloader (abl_a) — device left in EDL mode: {error}",
   "err_flash_arb_partition_failed": "ARB flash {label} failed: {error}",
+  "err_flash_device_abl_no_efisp": "Installing another region's firmware needs an ABL that loads efisp, but the ABL on the device does not. Flashing was aborted before any partition write. Select an ABL that loads efisp and try again.",
   "err_flash_device_key_unknown": "Flash: device vbmeta is signed with an unknown key — aborting before any write",
   "err_flash_edl_avb_invalid": "Flash: no valid AVB image on either slot in EDL mode — resetting to EDL mode and aborting",
   "err_flash_efisp_arb_failed": "efisp _arb GBL flash failed after staging the ARB chain signed with the AOSP test key. The device was left in EDL mode to avoid bricking: {error}",

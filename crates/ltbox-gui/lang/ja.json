@@ -252,6 +252,7 @@
   "err_fastboot_recovery_unsupported": "LTBox では Fastboot モードからリカバリーモードへ直接再起動できません。先にシステムへ再起動してください。",
   "err_flash_abl_restore_failed": "フラッシュ：元のブートローダー (abl_a) の復元に失敗 — デバイスは EDL モードのまま：{error}",
   "err_flash_arb_partition_failed": "ARB {label} のフラッシュに失敗しました：{error}",
+  "err_flash_device_abl_no_efisp": "別のリージョンのファームウェアをインストールするには efisp を読み込む ABL が必要ですが、デバイスの ABL は efisp を読み込みません。パーティションへの書き込み前に中止しました。efisp を読み込む ABL を選択して、もう一度お試しください。",
   "err_flash_device_key_unknown": "フラッシュ：デバイスの vbmeta が不明な鍵で署名されています — 書き込み前に中止します",
   "err_flash_edl_avb_invalid": "フラッシュ：EDL モードで両スロットとも有効な AVB イメージがないため、EDL へ再起動して中止します",
   "err_flash_efisp_arb_failed": "AOSP テスト鍵 ARB チェーンの準備後に efisp _arb GBL のフラッシュに失敗しました。文鎮化を避けるためデバイスは EDL のままです：{error}",

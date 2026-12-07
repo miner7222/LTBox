@@ -234,6 +234,12 @@ pub(crate) struct FlashWizard {
     pub(crate) user_abl_analyzing: bool,
     pub(crate) user_abl_efisp_load: ltbox_patch::efisp_load::EfispLoad,
     pub(crate) no_efisp_load: bool,
+    /// Mirrors of the `WorkflowConfig` flags the Bootloader gate depends on,
+    /// kept in step by `App::sync_bootloader_gate`. On a GBL firmware the
+    /// region is applied by the efisp GBL, so a cross-region run cannot go
+    /// ahead with an ABL that does not load efisp.
+    pub(crate) cross_region: bool,
+    pub(crate) wipe: bool,
 }
 
 impl FlashWizard {
@@ -286,12 +292,22 @@ impl FlashWizard {
 
     /// The firmware's own ABL lets the Bootloader step pass without a
     /// user-picked one: it loads efisp, or it does not but is not testkey.
+    /// A cross-region wipe is the exception to the second case: the skip
+    /// would leave the region unhandled, so it needs an efisp-loading ABL.
     fn firmware_abl_passes(&self) -> bool {
         self.firmware_identity.as_ref().is_some_and(|identity| {
             identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::Yes
                 || (identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::No
-                    && identity.key_class != ltbox_patch::key_map::KeyClass::Testkey)
+                    && identity.key_class != ltbox_patch::key_map::KeyClass::Testkey
+                    && !(self.cross_region && self.wipe))
         })
+    }
+
+    /// A cross-region run that keeps data and skipped the Bootloader step
+    /// relies on the ABL already on the device: the worker checks that it
+    /// loads efisp before any write and puts it back after the firmware.
+    pub(crate) fn keeps_device_abl(&self) -> bool {
+        self.no_efisp_load && self.cross_region && !self.wipe
     }
 
     /// Locale key explaining why Next is disabled on the Bootloader step, or
@@ -612,6 +628,53 @@ mod flash_tests {
         assert!(gbl_testkey.uses_gbl());
         assert!(!gbl_testkey.bootloader_can_next());
         assert!(!gbl_testkey.bootloader_skippable());
+    }
+
+    #[test]
+    fn cross_region_gbl_skip_depends_on_the_data_mode() {
+        use ltbox_patch::efisp_load::EfispLoad::{No, Yes};
+        let mut firmware = identity(
+            KeyClass::Lenovo,
+            "Lenovo/TB323FU/TB323FU:15/build:user/release-keys",
+        );
+        firmware.efisp_load = No;
+        let mut wizard = FlashWizard {
+            firmware_identity: Some(firmware),
+            cross_region: true,
+            wipe: true,
+            ..Default::default()
+        };
+
+        // Wipe: the skip is closed and only an efisp-loading ABL passes.
+        assert!(!wizard.bootloader_can_next());
+        assert!(!wizard.bootloader_skippable());
+        assert_eq!(
+            wizard.bootloader_block_reason(),
+            Some("flash_bootloader_hint_efisp_required")
+        );
+        wizard.user_abl_path = Some("abl.elf".into());
+        wizard.user_abl_efisp_load = Yes;
+        assert!(wizard.bootloader_can_next());
+        assert!(wizard.bootloader_execution_allowed());
+        assert!(!wizard.keeps_device_abl());
+
+        // Keep data: the skip stands and hands the choice to the device ABL.
+        wizard.clear_bootloader();
+        wizard.wipe = false;
+        assert!(wizard.bootloader_skippable());
+        wizard.record_bootloader_decision();
+        assert!(wizard.keeps_device_abl());
+        assert!(wizard.bootloader_execution_allowed());
+
+        // A later switch to wipe on the Confirm step closes the run again.
+        wizard.wipe = true;
+        assert!(!wizard.keeps_device_abl());
+        assert!(!wizard.bootloader_execution_allowed());
+
+        // Same region: the recorded skip stays a plain no-efisp run.
+        wizard.cross_region = false;
+        assert!(!wizard.keeps_device_abl());
+        assert!(wizard.bootloader_execution_allowed());
     }
 
     #[test]

@@ -252,6 +252,7 @@
   "err_fastboot_recovery_unsupported": "LTBox ne peut pas redémarrer directement du mode Fastboot vers le mode recovery ; redémarrez d’abord sous Android.",
   "err_flash_abl_restore_failed": "Flash : impossible de restaurer le bootloader d’origine (abl_a) — appareil laissé en mode EDL : {error}",
   "err_flash_arb_partition_failed": "Échec du flash ARB de {label} : {error}",
+  "err_flash_device_abl_no_efisp": "L’installation du firmware d’une autre région nécessite un ABL qui charge efisp, mais l’ABL de l’appareil ne le charge pas. Le flash a été interrompu avant toute écriture de partition. Sélectionnez un ABL qui charge efisp, puis réessayez.",
   "err_flash_device_key_unknown": "Flash : le vbmeta de l’appareil est signé avec une clé inconnue — abandon avant toute écriture",
   "err_flash_edl_avb_invalid": "Flash : aucune image AVB valide sur les deux slots en mode EDL — retour en mode EDL et abandon",
   "err_flash_efisp_arb_failed": "Échec du flash GBL efisp _arb après la préparation de la chaîne ARB signée avec la clé de test AOSP. L’appareil a été laissé en mode EDL pour éviter de le briquer : {error}",

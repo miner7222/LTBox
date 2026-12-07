@@ -252,6 +252,7 @@
   "err_fastboot_recovery_unsupported": "LTBox không thể khởi động lại trực tiếp từ chế độ Fastboot vào recovery; hãy khởi động lại vào hệ thống trước.",
   "err_flash_abl_restore_failed": "Flash: khôi phục bootloader gốc (abl_a) thất bại — thiết bị được giữ ở chế độ EDL: {error}",
   "err_flash_arb_partition_failed": "Flash ARB {label} thất bại: {error}",
+  "err_flash_device_abl_no_efisp": "Cài đặt firmware của khu vực khác cần ABL có nạp efisp, nhưng ABL trên thiết bị không nạp efisp. Đã hủy flash trước khi ghi bất kỳ phân vùng nào. Hãy chọn ABL có nạp efisp rồi thử lại.",
   "err_flash_device_key_unknown": "Flash: vbmeta của thiết bị được ký bằng khóa không xác định — hủy trước khi ghi bất cứ thứ gì",
   "err_flash_edl_avb_invalid": "Flash: không có image AVB hợp lệ ở slot nào trong chế độ EDL — đặt lại về chế độ EDL và hủy",
   "err_flash_efisp_arb_failed": "Flash GBL efisp _arb thất bại sau khi đã chuẩn bị chuỗi ARB ký bằng khóa test AOSP. Thiết bị được giữ ở chế độ EDL để tránh brick: {error}",

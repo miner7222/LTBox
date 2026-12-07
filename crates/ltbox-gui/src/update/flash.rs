@@ -158,6 +158,7 @@ impl App {
                         wipe: self.flash.data_mode == Some(DataMode::Wipe),
                         country_action: CountryAction::Unset,
                     };
+                    self.sync_bootloader_gate();
                     // A rebuilt config invalidates the confirm-step baseline; a
                     // fresh one is captured on entry below.
                     self.confirm_baseline = None;
@@ -344,6 +345,8 @@ impl App {
                 Task::none()
             }
             FlashMsg::FlashExecStart => {
+                // The worker reads `wf_config`; gate on the same flags.
+                self.sync_bootloader_gate();
                 if !self.flash.bootloader_execution_allowed() {
                     return Task::none();
                 }
@@ -374,7 +377,10 @@ impl App {
                 let loader_override = self.flash.loader_override.clone();
                 let firmware_identity = self.flash.firmware_identity.clone();
                 let user_abl_path = self.flash.user_abl_path.clone();
-                let no_efisp_load = self.flash.no_efisp_load;
+                // A skipped Bootloader step means "no efisp" on a same-region
+                // run and "keep the device ABL" on a cross-region keep-data one.
+                let device_abl = self.flash.keeps_device_abl();
+                let no_efisp_load = self.flash.no_efisp_load && !device_abl;
                 // `None` on every setting but Manual. The worker refuses a Manual
                 // run with no targets and reports it; bailing here would leave
                 // the phased op running with nothing behind it.
@@ -420,6 +426,7 @@ impl App {
                             firmware_identity,
                             user_abl_path,
                             no_efisp_load,
+                            device_abl,
                             rb_mode,
                             manual_indices,
                             ll,
@@ -470,6 +477,7 @@ impl App {
                 // models cannot cross regions, so block OtherRegion.
                 if !(self.model_capabilities().prc_only && t == FlashTarget::OtherRegion) {
                     self.wf_config.modify_region = t == FlashTarget::OtherRegion;
+                    self.sync_bootloader_gate();
                 }
                 self.confirm_edit_field = None;
                 Task::none()
@@ -477,6 +485,7 @@ impl App {
             FlashMsg::FlashConfirmSetData(m) => {
                 let wipe = m == DataMode::Wipe;
                 self.wf_config.wipe = wipe;
+                self.sync_bootloader_gate();
                 self.confirm_edit_field = None;
                 // Wipe needs an explicit country/skip decision. Keep-data means
                 // "do not change", but a confirm-step country override must
@@ -495,6 +504,7 @@ impl App {
                 // `prc_only` guard too or it bypasses the disabled Target option.
                 if !(self.model_capabilities().prc_only && on) {
                     self.wf_config.modify_region = on;
+                    self.sync_bootloader_gate();
                 }
                 self.confirm_edit_field = None;
                 Task::none()
@@ -598,6 +608,13 @@ impl App {
                 Task::none()
             }
         }
+    }
+
+    /// Copy the flags the Bootloader gate reads from `wf_config`, after the
+    /// Data step builds it and after each Confirm-step edit of either one.
+    fn sync_bootloader_gate(&mut self) {
+        self.flash.cross_region = self.wf_config.modify_region;
+        self.flash.wipe = self.wf_config.wipe;
     }
 }
 
