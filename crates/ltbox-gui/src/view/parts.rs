@@ -236,90 +236,95 @@ fn partition_file_button(
     action
 }
 
+/// What one of the four EDL partition/physical tools puts into the shared
+/// screen ([`App::edl_tool_view`]) for its current step.
+struct EdlToolStep<'a> {
+    body: Element<'a, Message>,
+    /// Title and app-bar subtitle of the steps between the loader picker and
+    /// the run; those two have their own.
+    title_key: &'static str,
+    subtitle_key: Option<&'static str>,
+    next_label_key: &'static str,
+    destructive: bool,
+    can_next: bool,
+    block_reason: Option<String>,
+    leading: WizardLeadingAction,
+    /// Leading action on the loader picker, on any later step, and the primary.
+    close: Message,
+    back: Message,
+    next: Message,
+}
+
 impl App {
-    pub(crate) fn view_flash_parts_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && self.flash_parts.is_in_exec() {
+    /// Screen shared by the four EDL partition/physical tools: app bar, step
+    /// bar, the step's body and the footer. Every one of them opens on the
+    /// loader picker and ends on the run, which shows no step bar or footer.
+    fn edl_tool_view<'a, W: Wizard>(
+        &'a self,
+        action: AdvAction,
+        wizard: &W,
+        step: impl FnOnce() -> EdlToolStep<'a>,
+    ) -> Element<'a, Message> {
+        let is_exec = wizard.is_in_exec();
+        if self.log_popup_open && is_exec {
             return self.log_popup_view();
         }
+        let on_loader = wizard.step_index() == 0;
+        let step = step();
 
-        let step_labels = self.step_labels(&self.flash_parts);
-        let is_exec = self.flash_parts.is_in_exec();
-        let step_bar = if is_exec {
-            empty_wizard_step_bar()
+        let (subtitle, step_bar, body, nav) = if is_exec {
+            (
+                self.exec_app_bar_subtitle(),
+                empty_wizard_step_bar(),
+                step.body,
+                empty_wizard_nav(),
+            )
         } else {
-            wizard_step_bar(
-                &step_labels,
-                self.flash_parts.step_index(),
+            let step_bar = wizard_step_bar(
+                &self.step_labels(wizard),
+                wizard.step_index(),
                 self.window_size_class(),
                 true,
-            )
-        };
-
-        let body: Element<'_, Message> = match self.flash_parts.step {
-            FlashPartsStep::Loader => self.flash_parts_loader_step(),
-            FlashPartsStep::Select => self.flash_parts_select_step(),
-            FlashPartsStep::Confirm => self.flash_parts_confirm_step(),
-            FlashPartsStep::Exec => self.exec_step_view(),
-        };
-        let (step_title, app_bar_subtitle) = self.flash_parts_step_copy();
-        let body = if is_exec {
-            body
-        } else {
-            if self.flash_parts.step == FlashPartsStep::Loader {
-                self.wizard_picker_step(step_title, body)
+            );
+            let (subtitle, body) = if on_loader {
+                (
+                    Some(self.loader_picker_subtitle()),
+                    self.wizard_picker_step(self.t("edl_loader_title").to_string(), step.body),
+                )
             } else {
-                wizard_step_body(step_title, body)
-            }
-        };
-
-        let nav = if !self.flash_parts.is_in_exec() {
-            let label = match self.flash_parts.step {
-                FlashPartsStep::Loader => self.t("btn_scan").to_string(),
-                FlashPartsStep::Select => self.t("btn_next").to_string(),
-                FlashPartsStep::Confirm => self.t("btn_start").to_string(),
-                FlashPartsStep::Exec => self.t("btn_next").to_string(),
+                (
+                    step.subtitle_key.map(|key| self.t(key).to_string()),
+                    wizard_step_body(self.t(step.title_key).to_string(), step.body),
+                )
             };
-            let can = self.flash_parts_nav_can();
-            let leading_action = if self.flash_parts.step == FlashPartsStep::Select {
-                partition_table_leading_action(self.flash_parts.entry_connection)
-            } else {
-                WizardLeadingAction::Back
-            };
-            let leading_label = if leading_action == WizardLeadingAction::Cancel {
+            let leading_label = if step.leading == WizardLeadingAction::Cancel {
                 self.t("btn_cancel")
             } else {
                 self.t("btn_back")
             };
-            // Scan (step 0) only reads the partition table; Start writes.
-            let primary_role = if self.flash_parts.step == FlashPartsStep::Confirm {
-                WizardPrimaryRole::Destructive
-            } else {
-                WizardPrimaryRole::Primary
-            };
-            wizard_nav_generic_with_leading_action(
-                leading_action,
-                &label,
-                primary_role,
-                can,
-                self.flash_parts_nav_block_reason(),
-                leading_label,
-                if self.flash_parts.step == FlashPartsStep::Loader {
-                    Message::FlashParts(FlashPartsMsg::FlashPartsClose)
+            let nav = wizard_nav_generic_with_leading_action(
+                step.leading,
+                self.t(step.next_label_key),
+                if step.destructive {
+                    WizardPrimaryRole::Destructive
                 } else {
-                    Message::FlashParts(FlashPartsMsg::FlashPartsBack)
+                    WizardPrimaryRole::Primary
                 },
-                Message::FlashParts(FlashPartsMsg::FlashPartsNext),
-            )
-        } else {
-            empty_wizard_nav()
+                step.can_next,
+                step.block_reason,
+                leading_label,
+                if on_loader { step.close } else { step.back },
+                step.next,
+            );
+            (subtitle, step_bar, body, nav)
         };
 
         column![
             wizard_action_bar_with_chip(
                 self.window_size_class(),
-                self.t(AdvAction::FlashPartitions.label_key()).to_string(),
-                app_bar_subtitle,
-                AdvAction::FlashPartitions.writes_to_device(),
+                self.t(action.label_key()).to_string(),
+                subtitle,
+                action.writes_to_device(),
             ),
             step_bar,
             body,
@@ -330,23 +335,40 @@ impl App {
         .into()
     }
 
-    fn flash_parts_step_copy(&self) -> (String, Option<String>) {
-        let (title, app_bar_subtitle) = match self.flash_parts.step {
-            FlashPartsStep::Loader => (
-                self.t("edl_loader_title").to_string(),
-                Some(self.loader_picker_subtitle()),
-            ),
-            FlashPartsStep::Select => (
-                self.t("flash_parts_select_title").to_string(),
-                Some(self.t("flash_parts_select_subtitle").to_string()),
-            ),
-            FlashPartsStep::Confirm => (self.t("flash_parts_confirm_title").to_string(), None),
-            FlashPartsStep::Exec => {
-                let (title, _) = self.exec_status_copy();
-                return (title, self.exec_app_bar_subtitle());
-            }
-        };
-        (title, app_bar_subtitle)
+    pub(crate) fn view_flash_parts_wizard(&self) -> Element<'_, Message> {
+        let wizard = &self.flash_parts;
+        self.edl_tool_view(AdvAction::FlashPartitions, wizard, || EdlToolStep {
+            body: match wizard.step {
+                FlashPartsStep::Loader => self.flash_parts_loader_step(),
+                FlashPartsStep::Select => self.flash_parts_select_step(),
+                FlashPartsStep::Confirm => self.flash_parts_confirm_step(),
+                FlashPartsStep::Exec => self.exec_step_view(),
+            },
+            title_key: if wizard.step == FlashPartsStep::Select {
+                "flash_parts_select_title"
+            } else {
+                "flash_parts_confirm_title"
+            },
+            subtitle_key: (wizard.step == FlashPartsStep::Select)
+                .then_some("flash_parts_select_subtitle"),
+            // Scan only reads the partition table; Start writes.
+            next_label_key: match wizard.step {
+                FlashPartsStep::Loader => "btn_scan",
+                FlashPartsStep::Confirm => "btn_start",
+                FlashPartsStep::Select | FlashPartsStep::Exec => "btn_next",
+            },
+            destructive: wizard.step == FlashPartsStep::Confirm,
+            can_next: self.flash_parts_nav_can(),
+            block_reason: self.flash_parts_nav_block_reason(),
+            leading: if wizard.step == FlashPartsStep::Select {
+                partition_table_leading_action(wizard.entry_connection)
+            } else {
+                WizardLeadingAction::Back
+            },
+            close: Message::FlashParts(FlashPartsMsg::FlashPartsClose),
+            back: Message::FlashParts(FlashPartsMsg::FlashPartsBack),
+            next: Message::FlashParts(FlashPartsMsg::FlashPartsNext),
+        })
     }
 
     /// Shared loader picker for the EDL wizards: path/action row, description,
@@ -839,176 +861,106 @@ impl App {
         self.confirm_step_frame(leading, vec![], vec![])
     }
 
-    /// Whether the Flash Partitions footer's Scan/Next/Start is enabled.
+    /// Footer gate shared by the partition and physical tools: a step that
+    /// talks to the device needs it reachable and no operation running, the
+    /// other steps only their own input. A flash Confirm has no loader-fit
+    /// gate: the device is in EDL by then, where the model cannot be polled,
+    /// and the scan or the session open already validated the loader.
+    fn edl_nav_can(&self, can_next: bool, talks_to_device: bool) -> bool {
+        can_next && (!talks_to_device || (!self.operation.is_running() && self.device_reachable()))
+    }
+
+    /// Why that footer action is disabled: the device, once the step's own
+    /// input is complete.
+    fn edl_nav_block_reason(&self, can_next: bool, talks_to_device: bool) -> Option<String> {
+        if !talks_to_device || !can_next || self.operation.is_running() {
+            return None;
+        }
+        self.device_block_reason()
+    }
+
+    /// Scan (Loader) and Start (Confirm) talk to the device; Select does not.
+    fn flash_parts_talks_to_device(&self) -> bool {
+        matches!(
+            self.flash_parts.step,
+            FlashPartsStep::Loader | FlashPartsStep::Confirm
+        )
+    }
+
     pub(crate) fn flash_parts_nav_can(&self) -> bool {
-        let is_start = self.flash_parts.step == FlashPartsStep::Confirm
-            || self.flash_parts.step == FlashPartsStep::Loader;
-        // No loader-fit gate: by Confirm the device is in EDL (the GPT scan
-        // got it there), where the model cannot be polled, and that scan
-        // already validated the loader.
-        self.flash_parts.can_next()
-            && !(self.operation.is_running() && is_start)
-            && (!is_start || self.device_reachable())
+        self.edl_nav_can(
+            self.flash_parts.can_next(),
+            self.flash_parts_talks_to_device(),
+        )
     }
 
-    /// Why Flash Partitions' Scan or Start is disabled: the device, once the
-    /// step's own input is complete.
     pub(crate) fn flash_parts_nav_block_reason(&self) -> Option<String> {
-        let is_start = self.flash_parts.step == FlashPartsStep::Confirm
-            || self.flash_parts.step == FlashPartsStep::Loader;
-        if !is_start || !self.flash_parts.can_next() || self.operation.is_running() {
-            return None;
-        }
-        self.device_block_reason()
+        self.edl_nav_block_reason(
+            self.flash_parts.can_next(),
+            self.flash_parts_talks_to_device(),
+        )
     }
 
-    /// Whether the Dump Partitions footer's Scan/Dump is enabled. Both talk
-    /// to the device, so both are gated on reachability.
+    /// Dump Partitions' Scan and Dump both talk to the device.
     pub(crate) fn dump_parts_nav_can(&self) -> bool {
-        self.dump_parts.can_next() && !self.operation.is_running() && self.device_reachable()
+        self.edl_nav_can(self.dump_parts.can_next(), true)
     }
 
-    /// Why Dump Partitions' Scan or Dump is disabled: the device.
     pub(crate) fn dump_parts_nav_block_reason(&self) -> Option<String> {
-        if !self.dump_parts.can_next() || self.operation.is_running() {
-            return None;
-        }
-        self.device_block_reason()
+        self.edl_nav_block_reason(self.dump_parts.can_next(), true)
     }
 
-    /// Whether the Dump Physical footer's Next/Dump is enabled. Both talk to
-    /// EDL; gate on a reachable device.
+    /// Dump Physical's Next and Dump both talk to EDL.
     pub(crate) fn dump_phys_nav_can(&self) -> bool {
-        self.dump_phys.can_next() && !self.operation.is_running() && self.device_reachable()
+        self.edl_nav_can(self.dump_phys.can_next(), true)
     }
 
-    /// Why Dump Physical's Next or Dump is disabled: the device.
     pub(crate) fn dump_phys_nav_block_reason(&self) -> Option<String> {
-        if !self.dump_phys.can_next() || self.operation.is_running() {
-            return None;
-        }
-        self.device_block_reason()
+        self.edl_nav_block_reason(self.dump_phys.can_next(), true)
     }
 
-    /// Whether the Flash Physical footer's Next/Start is enabled.
+    /// Only Flash Physical's Start (Confirm) is gated on the device.
     pub(crate) fn flash_phys_nav_can(&self) -> bool {
-        let is_start = self.flash_phys.step == FlashPhysStep::Confirm;
-        // No loader-fit gate: by Confirm the device is in EDL, where the
-        // model cannot be polled, and the loader already opened the session.
-        self.flash_phys.can_next()
-            && !(self.operation.is_running() && is_start)
-            && (!is_start || self.device_reachable())
+        self.edl_nav_can(
+            self.flash_phys.can_next(),
+            self.flash_phys.step == FlashPhysStep::Confirm,
+        )
     }
 
-    /// Why Flash Physical's Start is disabled: the device.
     pub(crate) fn flash_phys_nav_block_reason(&self) -> Option<String> {
-        if self.flash_phys.step != FlashPhysStep::Confirm
-            || !self.flash_phys.can_next()
-            || self.operation.is_running()
-        {
-            return None;
-        }
-        self.device_block_reason()
+        self.edl_nav_block_reason(
+            self.flash_phys.can_next(),
+            self.flash_phys.step == FlashPhysStep::Confirm,
+        )
     }
 
     pub(crate) fn view_dump_parts_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && self.dump_parts.is_in_exec() {
-            return self.log_popup_view();
-        }
-
-        let step_labels = self.step_labels(&self.dump_parts);
-        let is_exec = self.dump_parts.is_in_exec();
-        let step_bar = if is_exec {
-            empty_wizard_step_bar()
-        } else {
-            wizard_step_bar(
-                &step_labels,
-                self.dump_parts.step_index(),
-                self.window_size_class(),
-                true,
-            )
-        };
-
-        let body: Element<'_, Message> = match self.dump_parts.step {
-            DumpPartsStep::Loader => self.dump_parts_loader_step(),
-            DumpPartsStep::Select => self.dump_parts_select_step(),
-            DumpPartsStep::Exec => self.exec_step_view(),
-        };
-        let (step_title, app_bar_subtitle) = self.dump_parts_step_copy();
-        let body = if is_exec {
-            body
-        } else {
-            if self.dump_parts.step == DumpPartsStep::Loader {
-                self.wizard_picker_step(step_title, body)
+        let wizard = &self.dump_parts;
+        self.edl_tool_view(AdvAction::DumpPartitions, wizard, || EdlToolStep {
+            body: match wizard.step {
+                DumpPartsStep::Loader => self.dump_parts_loader_step(),
+                DumpPartsStep::Select => self.dump_parts_select_step(),
+                DumpPartsStep::Exec => self.exec_step_view(),
+            },
+            title_key: "dump_parts_select_title",
+            subtitle_key: None,
+            next_label_key: if wizard.step == DumpPartsStep::Select {
+                "btn_dump"
             } else {
-                wizard_step_body(step_title, body)
-            }
-        };
-
-        let nav = if !self.dump_parts.is_in_exec() {
-            let is_dump_step = self.dump_parts.step == DumpPartsStep::Select;
-            let label = if is_dump_step {
-                self.t("btn_dump").to_string()
-            } else {
-                self.t("btn_scan").to_string()
-            };
-            let can = self.dump_parts_nav_can();
-            let leading_action = if self.dump_parts.step == DumpPartsStep::Select {
-                partition_table_leading_action(self.dump_parts.entry_connection)
+                "btn_scan"
+            },
+            destructive: false,
+            can_next: self.dump_parts_nav_can(),
+            block_reason: self.dump_parts_nav_block_reason(),
+            leading: if wizard.step == DumpPartsStep::Select {
+                partition_table_leading_action(wizard.entry_connection)
             } else {
                 WizardLeadingAction::Back
-            };
-            let leading_label = if leading_action == WizardLeadingAction::Cancel {
-                self.t("btn_cancel")
-            } else {
-                self.t("btn_back")
-            };
-            wizard_nav_generic_with_leading_action(
-                leading_action,
-                &label,
-                WizardPrimaryRole::Primary,
-                can,
-                self.dump_parts_nav_block_reason(),
-                leading_label,
-                if self.dump_parts.step == DumpPartsStep::Loader {
-                    Message::DumpParts(DumpPartsMsg::DumpPartsClose)
-                } else {
-                    Message::DumpParts(DumpPartsMsg::DumpPartsBack)
-                },
-                Message::DumpParts(DumpPartsMsg::DumpPartsNext),
-            )
-        } else {
-            empty_wizard_nav()
-        };
-
-        column![
-            wizard_action_bar(
-                self.window_size_class(),
-                self.t(AdvAction::DumpPartitions.label_key()).to_string(),
-                app_bar_subtitle,
-            ),
-            step_bar,
-            body,
-            nav,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn dump_parts_step_copy(&self) -> (String, Option<String>) {
-        let title = match self.dump_parts.step {
-            DumpPartsStep::Loader => self.t("edl_loader_title").to_string(),
-            DumpPartsStep::Select => self.t("dump_parts_select_title").to_string(),
-            DumpPartsStep::Exec => {
-                let (title, _) = self.exec_status_copy();
-                return (title, self.exec_app_bar_subtitle());
-            }
-        };
-        (
-            title,
-            (self.dump_parts.step == DumpPartsStep::Loader).then(|| self.loader_picker_subtitle()),
-        )
+            },
+            close: Message::DumpParts(DumpPartsMsg::DumpPartsClose),
+            back: Message::DumpParts(DumpPartsMsg::DumpPartsBack),
+            next: Message::DumpParts(DumpPartsMsg::DumpPartsNext),
+        })
     }
 
     pub(crate) fn dump_parts_loader_step(&self) -> Element<'_, Message> {
@@ -1177,93 +1129,28 @@ impl App {
     }
 
     pub(crate) fn view_dump_phys_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && self.dump_phys.is_in_exec() {
-            return self.log_popup_view();
-        }
-
-        let step_labels = self.step_labels(&self.dump_phys);
-        let is_exec = self.dump_phys.is_in_exec();
-        let step_bar = if is_exec {
-            empty_wizard_step_bar()
-        } else {
-            wizard_step_bar(
-                &step_labels,
-                self.dump_phys.step_index(),
-                self.window_size_class(),
-                true,
-            )
-        };
-
-        let body: Element<'_, Message> = match self.dump_phys.step {
-            DumpPhysStep::Loader => self.dump_phys_loader_step(),
-            DumpPhysStep::Select => self.dump_phys_select_step(),
-            DumpPhysStep::Exec => self.exec_step_view(),
-        };
-        let (step_title, app_bar_subtitle) = self.dump_phys_step_copy();
-        let body = if is_exec {
-            body
-        } else {
-            if self.dump_phys.step == DumpPhysStep::Loader {
-                self.wizard_picker_step(step_title, body)
+        let wizard = &self.dump_phys;
+        self.edl_tool_view(AdvAction::DumpPhysical, wizard, || EdlToolStep {
+            body: match wizard.step {
+                DumpPhysStep::Loader => self.dump_phys_loader_step(),
+                DumpPhysStep::Select => self.dump_phys_select_step(),
+                DumpPhysStep::Exec => self.exec_step_view(),
+            },
+            title_key: "phys_select_title",
+            subtitle_key: None,
+            next_label_key: if wizard.step == DumpPhysStep::Select {
+                "btn_dump"
             } else {
-                wizard_step_body(step_title, body)
-            }
-        };
-
-        let nav = if !self.dump_phys.is_in_exec() {
-            let is_dump_step = self.dump_phys.step == DumpPhysStep::Select;
-            let label = if is_dump_step {
-                self.t("btn_dump").to_string()
-            } else {
-                self.t("btn_next").to_string()
-            };
-            let can = self.dump_phys_nav_can();
-            wizard_nav_generic_with_disabled_next_tooltip(
-                true,
-                &label,
-                WizardPrimaryRole::Primary,
-                can,
-                self.dump_phys_nav_block_reason(),
-                self.t("btn_back"),
-                if self.dump_phys.step == DumpPhysStep::Loader {
-                    Message::DumpPhys(DumpPhysMsg::DumpPhysClose)
-                } else {
-                    Message::DumpPhys(DumpPhysMsg::DumpPhysBack)
-                },
-                Message::DumpPhys(DumpPhysMsg::DumpPhysNext),
-            )
-        } else {
-            empty_wizard_nav()
-        };
-
-        column![
-            wizard_action_bar(
-                self.window_size_class(),
-                self.t(AdvAction::DumpPhysical.label_key()).to_string(),
-                app_bar_subtitle,
-            ),
-            step_bar,
-            body,
-            nav,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn dump_phys_step_copy(&self) -> (String, Option<String>) {
-        let title = match self.dump_phys.step {
-            DumpPhysStep::Loader => self.t("edl_loader_title").to_string(),
-            DumpPhysStep::Select => self.t("phys_select_title").to_string(),
-            DumpPhysStep::Exec => {
-                let (title, _) = self.exec_status_copy();
-                return (title, self.exec_app_bar_subtitle());
-            }
-        };
-        (
-            title,
-            (self.dump_phys.step == DumpPhysStep::Loader).then(|| self.loader_picker_subtitle()),
-        )
+                "btn_next"
+            },
+            destructive: false,
+            can_next: self.dump_phys_nav_can(),
+            block_reason: self.dump_phys_nav_block_reason(),
+            leading: WizardLeadingAction::Back,
+            close: Message::DumpPhys(DumpPhysMsg::DumpPhysClose),
+            back: Message::DumpPhys(DumpPhysMsg::DumpPhysBack),
+            next: Message::DumpPhys(DumpPhysMsg::DumpPhysNext),
+        })
     }
 
     pub(crate) fn dump_phys_loader_step(&self) -> Element<'_, Message> {
@@ -1319,102 +1206,33 @@ impl App {
     }
 
     pub(crate) fn view_flash_phys_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && self.flash_phys.is_in_exec() {
-            return self.log_popup_view();
-        }
-
-        let step_labels = self.step_labels(&self.flash_phys);
-        let is_exec = self.flash_phys.is_in_exec();
-        let step_bar = if is_exec {
-            empty_wizard_step_bar()
-        } else {
-            wizard_step_bar(
-                &step_labels,
-                self.flash_phys.step_index(),
-                self.window_size_class(),
-                true,
-            )
-        };
-
-        let body: Element<'_, Message> = match self.flash_phys.step {
-            FlashPhysStep::Loader => self.flash_phys_loader_step(),
-            FlashPhysStep::Select => self.flash_phys_select_step(),
-            FlashPhysStep::Confirm => self.flash_phys_confirm_step(),
-            FlashPhysStep::Exec => self.exec_step_view(),
-        };
-        let (step_title, app_bar_subtitle) = self.flash_phys_step_copy();
-        let body = if is_exec {
-            body
-        } else {
-            if self.flash_phys.step == FlashPhysStep::Loader {
-                self.wizard_picker_step(step_title, body)
+        let wizard = &self.flash_phys;
+        self.edl_tool_view(AdvAction::FlashPhysical, wizard, || EdlToolStep {
+            body: match wizard.step {
+                FlashPhysStep::Loader => self.flash_phys_loader_step(),
+                FlashPhysStep::Select => self.flash_phys_select_step(),
+                FlashPhysStep::Confirm => self.flash_phys_confirm_step(),
+                FlashPhysStep::Exec => self.exec_step_view(),
+            },
+            title_key: if wizard.step == FlashPhysStep::Select {
+                "phys_select_title"
             } else {
-                wizard_step_body(step_title, body)
-            }
-        };
-
-        let nav = if !self.flash_phys.is_in_exec() {
-            let label = match self.flash_phys.step {
-                FlashPhysStep::Loader => self.t("btn_next").to_string(),
-                FlashPhysStep::Select => self.t("btn_next").to_string(),
-                FlashPhysStep::Confirm => self.t("btn_start").to_string(),
-                FlashPhysStep::Exec => self.t("btn_next").to_string(),
-            };
-            let is_start = self.flash_phys.step == FlashPhysStep::Confirm;
-            let can = self.flash_phys_nav_can();
-            let primary_role = if is_start {
-                WizardPrimaryRole::Destructive
+                "flash_parts_confirm_title"
+            },
+            subtitle_key: None,
+            next_label_key: if wizard.step == FlashPhysStep::Confirm {
+                "btn_start"
             } else {
-                WizardPrimaryRole::Primary
-            };
-            wizard_nav_generic_with_disabled_next_tooltip(
-                true,
-                &label,
-                primary_role,
-                can,
-                self.flash_phys_nav_block_reason(),
-                self.t("btn_back"),
-                if self.flash_phys.step == FlashPhysStep::Loader {
-                    Message::FlashPhys(FlashPhysMsg::FlashPhysClose)
-                } else {
-                    Message::FlashPhys(FlashPhysMsg::FlashPhysBack)
-                },
-                Message::FlashPhys(FlashPhysMsg::FlashPhysNext),
-            )
-        } else {
-            empty_wizard_nav()
-        };
-
-        column![
-            wizard_action_bar_with_chip(
-                self.window_size_class(),
-                self.t(AdvAction::FlashPhysical.label_key()).to_string(),
-                app_bar_subtitle,
-                AdvAction::FlashPhysical.writes_to_device(),
-            ),
-            step_bar,
-            body,
-            nav,
-        ]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn flash_phys_step_copy(&self) -> (String, Option<String>) {
-        let title = match self.flash_phys.step {
-            FlashPhysStep::Loader => self.t("edl_loader_title").to_string(),
-            FlashPhysStep::Select => self.t("phys_select_title").to_string(),
-            FlashPhysStep::Confirm => self.t("flash_parts_confirm_title").to_string(),
-            FlashPhysStep::Exec => {
-                let (title, _) = self.exec_status_copy();
-                return (title, self.exec_app_bar_subtitle());
-            }
-        };
-        (
-            title,
-            (self.flash_phys.step == FlashPhysStep::Loader).then(|| self.loader_picker_subtitle()),
-        )
+                "btn_next"
+            },
+            destructive: wizard.step == FlashPhysStep::Confirm,
+            can_next: self.flash_phys_nav_can(),
+            block_reason: self.flash_phys_nav_block_reason(),
+            leading: WizardLeadingAction::Back,
+            close: Message::FlashPhys(FlashPhysMsg::FlashPhysClose),
+            back: Message::FlashPhys(FlashPhysMsg::FlashPhysBack),
+            next: Message::FlashPhys(FlashPhysMsg::FlashPhysNext),
+        })
     }
 
     pub(crate) fn flash_phys_loader_step(&self) -> Element<'_, Message> {
