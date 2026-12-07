@@ -416,7 +416,7 @@ mod start_reason_tests {
         for conn in ALL_CONNECTIONS {
             for busy in [false, true] {
                 let mut app = app_on(conn);
-                app.root.step = 6;
+                app.root.step = RootStep::Confirm;
                 if busy {
                     running(&mut app);
                 }
@@ -453,7 +453,7 @@ mod start_reason_tests {
         for conn in ALL_CONNECTIONS {
             for busy in [false, true] {
                 let mut app = app_on(conn);
-                app.unroot.step = 3;
+                app.unroot.step = UnrootStep::Confirm;
                 if busy {
                     running(&mut app);
                 }
@@ -472,7 +472,7 @@ mod start_reason_tests {
         }
         let mut app = app_on(ConnectionStatus::Adb);
         app.device.model = unsupported_model(|caps| caps.unroot).to_string();
-        app.unroot.step = 3;
+        app.unroot.step = UnrootStep::Confirm;
         assert!(!app.unroot_nav_can());
         assert_eq!(
             app.unroot_nav_block_reason(),
@@ -486,8 +486,8 @@ mod start_reason_tests {
             for busy in [false, true] {
                 let mut app = app_on(conn);
                 app.sysupdate.action = Some(SysUpdateAction::Disable);
-                app.sysupdate.step = 1;
-                app.simple_flash.step = 1;
+                app.sysupdate.set_step(SysUpdateStep::Confirm);
+                app.simple_flash.step = SimpleFlashStep::Confirm;
                 if busy {
                     running(&mut app);
                 }
@@ -507,10 +507,10 @@ mod start_reason_tests {
         for conn in ALL_CONNECTIONS {
             for busy in [false, true] {
                 let mut app = app_on(conn);
-                app.flash_phys.step = 2;
+                app.flash_phys.step = FlashPhysStep::Confirm;
                 app.flash_phys.selected[0] = true;
                 app.flash_phys.file_paths[0] = Some("/tmp/lun0.bin".to_string());
-                app.dump_phys.step = 1;
+                app.dump_phys.step = DumpPhysStep::Select;
                 app.dump_phys.selected[0] = true;
                 if busy {
                     running(&mut app);

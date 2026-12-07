@@ -10,35 +10,57 @@ pub(crate) const PHYS_LUN_COUNT: usize = 6;
 
 #[derive(Default)]
 pub(crate) struct DumpPhysWizard {
-    pub(crate) step: usize, // 0=Loader, 1=Select, 2=Exec
+    pub(crate) step: DumpPhysStep,
     pub(crate) loader_path: Option<String>,
     pub(crate) selected: [bool; PHYS_LUN_COUNT],
     pub(crate) output_dir: Option<String>,
     pub(crate) loader_error: Option<String>,
 }
 
-pub(crate) const DUMP_PHYS_STEPS: &[&str] = &[
-    "edl_loader_label",
-    "phys_step_select",
-    "dump_parts_step_dump",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DumpPhysStep {
+    #[default]
+    Loader,
+    Select,
+    Exec,
+}
+
+impl WizardStep for DumpPhysStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Loader => "edl_loader_label",
+            Self::Select => "phys_step_select",
+            Self::Exec => "dump_parts_step_dump",
+        }
+    }
+}
+
+impl Wizard for DumpPhysWizard {
+    type Step = DumpPhysStep;
+
+    fn steps(&self) -> &'static [DumpPhysStep] {
+        &[
+            DumpPhysStep::Loader,
+            DumpPhysStep::Select,
+            DumpPhysStep::Exec,
+        ]
+    }
+    fn step(&self) -> DumpPhysStep {
+        self.step
+    }
+    fn set_step(&mut self, step: DumpPhysStep) {
+        self.step = step;
+    }
+    fn can_next(&self) -> bool {
+        match self.step {
+            DumpPhysStep::Loader => self.loader_path.is_some() && self.loader_error.is_none(),
+            DumpPhysStep::Select => self.selected.iter().any(|&s| s),
+            DumpPhysStep::Exec => false,
+        }
+    }
+}
 
 impl DumpPhysWizard {
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
-    pub(crate) fn back(&mut self) {
-        if self.step > 0 {
-            self.step -= 1;
-        }
-    }
-    pub(crate) fn can_next(&self) -> bool {
-        match self.step {
-            0 => self.loader_path.is_some() && self.loader_error.is_none(),
-            1 => self.selected.iter().any(|&s| s),
-            _ => false,
-        }
-    }
     pub(crate) fn selected_luns(&self) -> Vec<u8> {
         self.selected
             .iter()
@@ -50,19 +72,32 @@ impl DumpPhysWizard {
 
 #[derive(Default)]
 pub(crate) struct FlashPhysWizard {
-    pub(crate) step: usize, // 0=Loader, 1=Select, 2=Confirm, 3=Exec
+    pub(crate) step: FlashPhysStep,
     pub(crate) loader_path: Option<String>,
     pub(crate) selected: [bool; PHYS_LUN_COUNT],
     pub(crate) file_paths: [Option<String>; PHYS_LUN_COUNT],
     pub(crate) loader_error: Option<String>,
 }
 
-pub(crate) const FLASH_PHYS_STEPS: &[&str] = &[
-    "edl_loader_label",
-    "phys_step_select",
-    "flash_step_confirm",
-    "flash_step_flash",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FlashPhysStep {
+    #[default]
+    Loader,
+    Select,
+    Confirm,
+    Exec,
+}
+
+impl WizardStep for FlashPhysStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Loader => "edl_loader_label",
+            Self::Select => "phys_step_select",
+            Self::Confirm => "flash_step_confirm",
+            Self::Exec => "flash_step_flash",
+        }
+    }
+}
 
 impl FlashPhysWizard {
     /// (LUN, file_path) pairs for every selected, file-bound row.
@@ -80,20 +115,27 @@ impl FlashPhysWizard {
 }
 
 impl Wizard for FlashPhysWizard {
-    fn step(&self) -> usize {
+    type Step = FlashPhysStep;
+
+    fn steps(&self) -> &'static [FlashPhysStep] {
+        &[
+            FlashPhysStep::Loader,
+            FlashPhysStep::Select,
+            FlashPhysStep::Confirm,
+            FlashPhysStep::Exec,
+        ]
+    }
+    fn step(&self) -> FlashPhysStep {
         self.step
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-    fn step_count(&self) -> usize {
-        FLASH_PHYS_STEPS.len()
+    fn set_step(&mut self, step: FlashPhysStep) {
+        self.step = step;
     }
     fn can_next(&self) -> bool {
         match self.step {
-            0 => self.loader_path.is_some() && self.loader_error.is_none(),
+            FlashPhysStep::Loader => self.loader_path.is_some() && self.loader_error.is_none(),
             // At least one row selected AND every selected row has a file.
-            1 => {
+            FlashPhysStep::Select => {
                 let any = self.selected.iter().any(|&s| s);
                 let all_have_file = self
                     .selected
@@ -102,8 +144,8 @@ impl Wizard for FlashPhysWizard {
                     .all(|(&s, f)| !s || f.is_some());
                 any && all_have_file
             }
-            2 => true,
-            _ => false,
+            FlashPhysStep::Confirm => true,
+            FlashPhysStep::Exec => false,
         }
     }
 }

@@ -67,7 +67,7 @@ impl App {
                         }
                         // Apply only while Auto is still selected on the region
                         // step: never overwrite a manual choice or a later step.
-                        if self.flash.step != 0
+                        if self.flash.step() != FlashStep::Region
                             || self.flash.region_selection != Some(FlashRegionSelection::Auto)
                         {
                             return Task::none();
@@ -77,14 +77,14 @@ impl App {
                         // cards with the explanation shown.
                         if let Some(r) = region {
                             self.flash.device_region = Some(r);
-                            self.flash.step = 1;
+                            self.flash.set_step(FlashStep::Target);
                         } else {
                             self.flash.region_auto_unknown = true;
                         }
                     }
                     // Network/upstream failure → manual region cards + toast.
                     Err(e) => {
-                        if self.flash.step != 0 {
+                        if self.flash.step() != FlashStep::Region {
                             return Task::none();
                         }
                         self.flash.region_auto_unknown = true;
@@ -112,14 +112,12 @@ impl App {
                 // step change: Confirm advances to Flash before starting. The
                 // step's inline reason states the cause and clears itself, so
                 // no global error that would outlive it.
-                if matches!(
-                    self.flash.current_step(),
-                    FlashStep::Folder | FlashStep::Confirm
-                ) && self.flash_model_precheck_error().is_some()
+                if matches!(self.flash.step(), FlashStep::Folder | FlashStep::Confirm)
+                    && self.flash_model_precheck_error().is_some()
                 {
                     return Task::none();
                 }
-                if self.flash.current_step() == FlashStep::Region {
+                if self.flash.step() == FlashStep::Region {
                     match self.flash.region_selection {
                         Some(FlashRegionSelection::Auto) => {
                             if self.queries.region_pending.is_some()
@@ -135,19 +133,19 @@ impl App {
                         _ => return Task::none(),
                     }
                 }
-                if self.flash.current_step() == FlashStep::Bootloader {
+                if self.flash.step() == FlashStep::Bootloader {
                     if !self.flash.bootloader_can_next() {
                         return Task::none();
                     }
                     self.flash.record_bootloader_decision();
                 }
-                if self.flash.current_step() == FlashStep::Confirm
+                if self.flash.step() == FlashStep::Confirm
                     && !self.flash.bootloader_execution_allowed()
                 {
                     return Task::none();
                 }
                 // Data step → build WorkflowConfig; wipe opens country popup.
-                if self.flash.current_step() == FlashStep::Data {
+                if self.flash.step() == FlashStep::Data {
                     self.wf_config = WorkflowConfig {
                         modify_region: self.flash.target == Some(FlashTarget::OtherRegion),
                         device_region: self.flash.device_region,
@@ -169,7 +167,7 @@ impl App {
                         return Task::none();
                     }
                 }
-                if self.flash.current_step() == FlashStep::Folder {
+                if self.flash.step() == FlashStep::Folder {
                     let Some(folder) = self.flash.firmware_folder.clone() else {
                         return Task::none();
                     };
@@ -207,7 +205,7 @@ impl App {
                         },
                     );
                 }
-                if self.flash.current_step() == FlashStep::Confirm {
+                if self.flash.step() == FlashStep::Confirm {
                     self.flash.next();
                     return self.update(Message::Flash(FlashMsg::FlashExecStart));
                 }
@@ -217,15 +215,13 @@ impl App {
                 // would fold an override into the baseline and hide a change
                 // that Start still applies. The Data-step rebuild and exec/reset
                 // clear it.
-                if self.flash.current_step() == FlashStep::Confirm
-                    && self.confirm_baseline.is_none()
-                {
+                if self.flash.step() == FlashStep::Confirm && self.confirm_baseline.is_none() {
                     self.confirm_baseline = Some(self.wf_config.clone());
                 }
                 Task::none()
             }
             FlashMsg::FlashBack => {
-                if self.flash.current_step() == FlashStep::Confirm {
+                if self.flash.step() == FlashStep::Confirm {
                     // Leaving confirm only closes any open editor. Baseline and
                     // overrides persist across a Back→Next bounce; going back to
                     // the data step rebuilds `wf_config` (and re-opens the country
@@ -283,12 +279,10 @@ impl App {
                     return Task::none();
                 }
                 if matches!(dialog, Some(FirmwareIdentityDialog::Ready))
-                    && self.flash.current_step() == FlashStep::Folder
+                    && self.flash.step() == FlashStep::Folder
                 {
                     self.flash.next();
-                    if self.flash.current_step() == FlashStep::Confirm
-                        && self.confirm_baseline.is_none()
-                    {
+                    if self.flash.step() == FlashStep::Confirm && self.confirm_baseline.is_none() {
                         self.confirm_baseline = Some(self.wf_config.clone());
                     }
                 }
@@ -587,7 +581,7 @@ impl App {
                         boot: boot_index,
                         vbmeta_system: vbmeta_index,
                     });
-                    self.adv_wizard.step = 1;
+                    self.adv_wizard.set_step(AdvStep::Confirm);
                     self.manual_rollback_editor = None;
                     self.manual_rollback_buffers = None;
                     return Task::none();
@@ -628,7 +622,7 @@ mod tests {
         app.adv_wizard.arb_inspect = Some((100, 80));
         let original = app.wf_config.manual_rollback_indices;
         let _ = app.open_manual_rollback_editor();
-        assert_eq!(app.adv_wizard.step, 0);
+        assert_eq!(app.adv_wizard.step, AdvStep::Source);
         assert!(app.confirm_edit_field.is_none());
         let _ = app.update(Message::Flash(FlashMsg::FlashManualRollbackInput(
             ManualRollbackEditor::Boot,
@@ -649,11 +643,11 @@ mod tests {
         );
         assert_eq!(app.wf_config.manual_rollback_indices, original);
         assert!(app.manual_rollback_editor.is_none());
-        app.adv_wizard.step = 0;
+        app.adv_wizard.set_step(AdvStep::Source);
         let _ = app.open_manual_rollback_editor();
         assert_eq!(app.manual_rollback_values, (Some(90), Some(75)));
         let _ = app.update(Message::Flash(FlashMsg::FlashManualRollbackCancel));
-        assert_eq!(app.adv_wizard.step, 0);
+        assert_eq!(app.adv_wizard.step, AdvStep::Source);
         assert!(app.manual_rollback_editor.is_none());
     }
 
@@ -768,11 +762,11 @@ mod tests {
                 app.flash.user_abl_efisp_load = No;
             }
             let _task = app.update_flash(FlashMsg::FlashNext);
-            assert_eq!(app.flash.current_step(), FlashStep::Bootloader);
+            assert_eq!(app.flash.step(), FlashStep::Bootloader);
             assert!(!app.flash.no_efisp_load);
             app.flash.set_step(FlashStep::Confirm);
             let _task = app.update_flash(FlashMsg::FlashNext);
-            assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+            assert_eq!(app.flash.step(), FlashStep::Confirm);
             let before = app.log_lines.clone();
             let _task = app.update_flash(FlashMsg::FlashExecStart);
             assert_eq!(app.log_lines, before);
@@ -791,11 +785,11 @@ mod tests {
                 app.flash.user_abl_efisp_load = state;
             }
             let _task = app.update_flash(FlashMsg::FlashNext);
-            assert_eq!(app.flash.current_step(), FlashStep::Bootloader);
+            assert_eq!(app.flash.step(), FlashStep::Bootloader);
             assert!(!app.flash.no_efisp_load);
             app.flash.set_step(FlashStep::Confirm);
             let _task = app.update_flash(FlashMsg::FlashNext);
-            assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+            assert_eq!(app.flash.step(), FlashStep::Confirm);
             let before = app.log_lines.clone();
             let _task = app.update_flash(FlashMsg::FlashExecStart);
             assert_eq!(app.log_lines, before);
@@ -803,7 +797,7 @@ mod tests {
             app.flash.user_abl_path = Some("valid.elf".into());
             app.flash.user_abl_efisp_load = Yes;
             let _task = app.update_flash(FlashMsg::FlashNext);
-            assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+            assert_eq!(app.flash.step(), FlashStep::Confirm);
             assert!(!app.flash.no_efisp_load);
             assert!(app.flash.bootloader_execution_allowed());
         }
@@ -817,7 +811,7 @@ mod tests {
         let _task = app.update_flash(FlashMsg::FlashExecStart);
         assert_eq!(app.log_lines, before);
         let _task = app.update_flash(FlashMsg::FlashNext);
-        assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+        assert_eq!(app.flash.step(), FlashStep::Confirm);
         assert!(app.flash.no_efisp_load);
         assert!(app.flash.bootloader_execution_allowed());
         let _task = app.update_flash(FlashMsg::FlashBack);
@@ -837,7 +831,7 @@ mod tests {
         ));
         let _task = app.update_flash(FlashMsg::FlashNext);
         assert!(!app.flash.no_efisp_load);
-        assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+        assert_eq!(app.flash.step(), FlashStep::Confirm);
         let _task = app.update_flash(FlashMsg::FlashClearBootloader);
         assert!(!app.flash.no_efisp_load);
         assert!(!app.flash.bootloader_execution_allowed());
@@ -991,7 +985,7 @@ mod tests {
 
         app.error_msg = None;
         let _task = app.update_flash(FlashMsg::FlashNext);
-        assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+        assert_eq!(app.flash.step(), FlashStep::Confirm);
         assert!(!app.operation.is_running());
         assert_eq!(app.log_lines, before);
         // Confirm states the mismatch inline; no stale global duplicate.
@@ -1010,7 +1004,7 @@ mod tests {
 
         let _task = app.update_flash(FlashMsg::FlashFirmwareIdentityDialogAction);
         assert!(app.flash.firmware_identity_dialog.is_none());
-        assert_eq!(app.flash.current_step(), FlashStep::Folder);
+        assert_eq!(app.flash.step(), FlashStep::Folder);
         assert!(app.error_msg.is_none());
         assert_eq!(
             app.flash_nav_block_reason(),
@@ -1018,7 +1012,7 @@ mod tests {
         );
 
         let _task = app.update_flash(FlashMsg::FlashNext);
-        assert_eq!(app.flash.current_step(), FlashStep::Folder);
+        assert_eq!(app.flash.step(), FlashStep::Folder);
         assert!(!app.flash.firmware_identity_pending);
         assert!(app.error_msg.is_none());
 
@@ -1027,7 +1021,7 @@ mod tests {
         app.error_msg = None;
         app.flash.firmware_identity_dialog = Some(FirmwareIdentityDialog::Ready);
         let _task = app.update_flash(FlashMsg::FlashFirmwareIdentityDialogAction);
-        assert_eq!(app.flash.current_step(), FlashStep::Confirm);
+        assert_eq!(app.flash.step(), FlashStep::Confirm);
         assert!(app.error_msg.is_none());
     }
 

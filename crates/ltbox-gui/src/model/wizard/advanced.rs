@@ -4,10 +4,37 @@ use super::*;
 
 /// Wizard for every non-FlashPartitions Advanced action. Steps are
 /// [source, confirm, exec], plus country step between for `PatchDevinfo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AdvStep {
+    #[default]
+    Source,
+    /// Change Country's first screen: the EDL loader.
+    Loader,
+    Info,
+    RegionTarget,
+    Confirm,
+    Flash,
+    Execute,
+}
+
+impl WizardStep for AdvStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Source => "adv_step_source",
+            Self::Loader => "edl_loader_label",
+            Self::Info => "adv_step_info",
+            Self::RegionTarget => "adv_step_region_target",
+            Self::Confirm => "flash_step_confirm",
+            Self::Flash => "flash_step_flash",
+            Self::Execute => "sysupdate_step_execute",
+        }
+    }
+}
+
 #[derive(Default, Debug, Clone)]
 pub(crate) struct AdvWizard {
     pub(crate) action: Option<AdvAction>,
-    pub(crate) step: usize,
+    pub(crate) step: AdvStep,
     pub(crate) file_path: Option<String>,
     pub(crate) file_paths: Vec<String>,
     pub(crate) country: Option<String>,
@@ -28,6 +55,7 @@ impl AdvWizard {
     pub(crate) fn open(&mut self, a: AdvAction) {
         *self = Self::default();
         self.action = Some(a);
+        self.step = self.steps()[0];
     }
     pub(crate) fn needs_country(&self) -> bool {
         matches!(self.action, Some(AdvAction::PatchDevinfo))
@@ -38,70 +66,65 @@ impl AdvWizard {
     pub(crate) fn is_image_info(&self) -> bool {
         matches!(self.action, Some(AdvAction::ImageInfo))
     }
-    pub(crate) fn steps(&self) -> &'static [&'static str] {
-        if self.is_image_info() {
-            return &["adv_step_source", "adv_step_info"];
-        }
-        if self.needs_country() {
-            // The country is chosen in a popup before this wizard opens.
-            &["edl_loader_label", "flash_step_confirm", "flash_step_flash"]
-        } else if self.needs_region_target() {
-            // Converts local files; nothing is flashed.
-            &[
-                "adv_step_source",
-                "adv_step_region_target",
-                "flash_step_confirm",
-                "sysupdate_step_execute",
-            ]
-        } else if matches!(self.action, Some(AdvAction::DetectArb)) {
-            // The model and transport decide whether a loader is needed; Start
-            // on the source step runs directly. It only reads.
-            &["adv_step_source", "sysupdate_step_execute"]
-        } else if self.action.is_some_and(|action| action.writes_to_device()) {
-            &["adv_step_source", "flash_step_confirm", "flash_step_flash"]
-        } else {
-            // Local file tools: calling the last step "Flash" would promise a
-            // device write that never happens.
-            &[
-                "adv_step_source",
-                "flash_step_confirm",
-                "sysupdate_step_execute",
-            ]
-        }
-    }
-    pub(crate) fn exec_step(&self) -> usize {
-        self.steps().len() - 1
+    pub(crate) fn is_first_step(&self) -> bool {
+        self.step_index() == 0
     }
     pub(crate) fn is_confirm_step(&self) -> bool {
-        !self.is_image_info() && self.step + 1 == self.exec_step()
+        !self.is_image_info() && self.is_on_confirm_step()
     }
 }
 
 impl Wizard for AdvWizard {
-    fn step(&self) -> usize {
+    type Step = AdvStep;
+
+    fn steps(&self) -> &'static [AdvStep] {
+        if self.is_image_info() {
+            return &[AdvStep::Source, AdvStep::Info];
+        }
+        if self.needs_country() {
+            // The country is chosen in a popup before this wizard opens.
+            &[AdvStep::Loader, AdvStep::Confirm, AdvStep::Flash]
+        } else if self.needs_region_target() {
+            // Converts local files; nothing is flashed.
+            &[
+                AdvStep::Source,
+                AdvStep::RegionTarget,
+                AdvStep::Confirm,
+                AdvStep::Execute,
+            ]
+        } else if matches!(self.action, Some(AdvAction::DetectArb)) {
+            // The model and transport decide whether a loader is needed; Start
+            // on the source step runs directly. It only reads.
+            &[AdvStep::Source, AdvStep::Execute]
+        } else if self.action.is_some_and(|action| action.writes_to_device()) {
+            &[AdvStep::Source, AdvStep::Confirm, AdvStep::Flash]
+        } else {
+            // Local file tools: calling the last step "Flash" would promise a
+            // device write that never happens.
+            &[AdvStep::Source, AdvStep::Confirm, AdvStep::Execute]
+        }
+    }
+    fn step(&self) -> AdvStep {
         self.step
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-    fn step_count(&self) -> usize {
-        self.steps().len()
+    fn set_step(&mut self, step: AdvStep) {
+        self.step = step;
     }
     fn can_next(&self) -> bool {
         if self.needs_country() {
             return self.country.is_some() && self.file_path.is_some();
         }
-        if self.step == 0 {
+        if self.is_first_step() {
             if self.is_image_info() {
                 return !self.file_paths.is_empty();
             }
             return self.file_path.is_some();
         }
-        if self.needs_region_target() && self.step == 1 {
+        if self.needs_region_target() && self.step == AdvStep::RegionTarget {
             return self.region_target.is_some();
         }
         // Offline editing requires inspected sources and both confirmed targets.
-        if matches!(self.action, Some(AdvAction::PatchArb)) && self.step == 1 {
+        if matches!(self.action, Some(AdvAction::PatchArb)) && self.step == AdvStep::Confirm {
             return self.arb_inspect.is_some() && self.arb_targets.is_some();
         }
         true

@@ -14,36 +14,40 @@ impl App {
         if self.log_popup_open && self.root.is_in_exec() {
             return self.log_popup_view();
         }
-        let steps = self.root.active_steps();
-        let step_labels: Vec<&str> = steps.iter().map(|k| self.t(k)).collect();
-        let is_exec = self.root.step == 7;
+        let step_labels: Vec<&str> = self
+            .root
+            .step_label_keys()
+            .into_iter()
+            .map(|key| self.t(key))
+            .collect();
+        let is_exec = self.root.is_in_exec();
         let step_bar = if is_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.root.display_step(),
+                self.root.step_index(),
                 self.window_size_class(),
                 self.root.step_total_known(),
             )
         };
         let body = match self.root.step {
-            0 => self.root_family_step(),
-            1 => {
+            RootStep::Family => self.root_family_step(),
+            RootStep::Mode => {
                 if self.root.is_skroot() {
                     self.root_skroot_flavor_step()
                 } else {
                     self.root_mode_step()
                 }
             }
-            2 => {
+            RootStep::Provider => {
                 if self.root.is_gki() {
                     self.root_file_step(self.t("root_kernel_subtitle"))
                 } else {
                     self.root_provider_step()
                 }
             }
-            3 => {
+            RootStep::Version => {
                 if self.root.is_local() {
                     self.root_file_step(self.t(
                         if self.root.provider == Some(Provider::KernelSULocal) {
@@ -56,29 +60,31 @@ impl App {
                     self.root_version_step()
                 }
             }
-            4 => self.root_nightly_source_step(),
-            5 => self.root_folder_step(),
-            6 => self.root_confirm_step(),
-            8 => self.root_kpm_step(),
-            _ => self.root_flash_step(),
+            RootStep::NightlySource => self.root_nightly_source_step(),
+            RootStep::Folder => self.root_folder_step(),
+            RootStep::Confirm => self.root_confirm_step(),
+            RootStep::Kpm => self.root_kpm_step(),
+            RootStep::Flash => self.root_flash_step(),
         };
         let (step_title, app_bar_subtitle) = self.root_step_copy();
         let is_selection_step = match self.root.step {
-            0 | 1 | 4 => true,
-            2 => !self.root.is_gki(),
-            3 => !self.root.is_local(),
+            RootStep::Family | RootStep::Mode | RootStep::NightlySource => true,
+            RootStep::Provider => !self.root.is_gki(),
+            RootStep::Version => !self.root.is_local(),
             _ => false,
         };
         let body = if is_exec || is_selection_step {
             body
-        } else if matches!(self.root.step, 2 | 3 | 5 | 8) {
+        } else if matches!(
+            self.root.step,
+            RootStep::Provider | RootStep::Version | RootStep::Folder | RootStep::Kpm
+        ) {
             self.wizard_picker_step(step_title, body)
         } else {
             wizard_step_body(step_title, body)
         };
-        // Step 7 is the running step and has no nav; step 8 (APatch KPM) does.
-        let nav = if self.root.step != 7 {
-            let is_start = self.root.step == 6;
+        let nav = if !is_exec {
+            let is_start = self.root.step == RootStep::Confirm;
             let label_owned = if is_start {
                 self.t("btn_start").to_string()
             } else {
@@ -91,7 +97,7 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             wizard_nav(
-                self.root.step > 0,
+                self.root.step != RootStep::Family,
                 &label_owned,
                 primary_role,
                 can,
@@ -118,7 +124,7 @@ impl App {
 
     /// Whether the Root footer's Next/Start is enabled.
     pub(crate) fn root_nav_can(&self) -> bool {
-        let is_start = self.root.step == 6;
+        let is_start = self.root.step == RootStep::Confirm;
         self.root.can_next()
             && ltbox_core::model::capabilities(&self.device.model).root
             && !(self.operation.is_running() && is_start)
@@ -131,7 +137,10 @@ impl App {
         if !ltbox_core::model::capabilities(&self.device.model).root {
             return Some(self.model_unsupported_reason());
         }
-        if self.root.step != 6 || !self.root.can_next() || self.operation.is_running() {
+        if self.root.step != RootStep::Confirm
+            || !self.root.can_next()
+            || self.operation.is_running()
+        {
             return None;
         }
         self.device_block_reason()
@@ -139,9 +148,11 @@ impl App {
 
     fn root_step_copy(&self) -> (String, Option<String>) {
         match self.root.step {
-            0 => (self.t("root_type_title").to_string(), None),
-            1 if self.root.is_skroot() => (self.t("root_skroot_flavor_title").to_string(), None),
-            1 => {
+            RootStep::Family => (self.t("root_type_title").to_string(), None),
+            RootStep::Mode if self.root.is_skroot() => {
+                (self.t("root_skroot_flavor_title").to_string(), None)
+            }
+            RootStep::Mode => {
                 let family = self
                     .root
                     .family
@@ -149,8 +160,10 @@ impl App {
                     .unwrap_or("?");
                 (tr_args!("root_mode_title_tmpl", family = family), None)
             }
-            2 if self.root.is_gki() => (self.t("root_kernel_title").to_string(), None),
-            2 => {
+            RootStep::Provider if self.root.is_gki() => {
+                (self.t("root_kernel_title").to_string(), None)
+            }
+            RootStep::Provider => {
                 let family = self.root.family.unwrap_or(Family::KernelSU);
                 (
                     tr_args!(
@@ -160,7 +173,7 @@ impl App {
                     None,
                 )
             }
-            3 if self.root.is_local() => (
+            RootStep::Version if self.root.is_local() => (
                 self.t(if self.root.provider == Some(Provider::KernelSULocal) {
                     "root_step_files"
                 } else {
@@ -169,19 +182,15 @@ impl App {
                 .to_string(),
                 None,
             ),
-            3 => (self.t("root_version_title").to_string(), None),
-            4 => (self.t("root_source_title").to_string(), None),
-            5 => (self.t("edl_loader_title").to_string(), None),
-            6 => (self.t("root_confirm_title").to_string(), None),
-            7 => {
+            RootStep::Version => (self.t("root_version_title").to_string(), None),
+            RootStep::NightlySource => (self.t("root_source_title").to_string(), None),
+            RootStep::Folder => (self.t("edl_loader_title").to_string(), None),
+            RootStep::Confirm => (self.t("root_confirm_title").to_string(), None),
+            RootStep::Flash => {
                 let (title, _) = self.exec_status_copy();
                 (title, self.exec_app_bar_subtitle())
             }
-            8 => (self.t("root_kpm_title").to_string(), None),
-            _ => {
-                let (title, _) = self.exec_status_copy();
-                (title, self.exec_app_bar_subtitle())
-            }
+            RootStep::Kpm => (self.t("root_kpm_title").to_string(), None),
         }
     }
 
@@ -315,7 +324,7 @@ impl App {
 
     pub(crate) fn root_release_popup(&self) -> Element<'_, Message> {
         let header = column![
-            text(self.t(if self.root.step == 4 {
+            text(self.t(if self.root.step == RootStep::NightlySource {
                 "root_build_title"
             } else {
                 "root_release_title"
@@ -323,7 +332,7 @@ impl App {
             .size(theme::text_size::DIALOG_HEADLINE)
             .line_height(32.0 / 24.0)
             .style(on_surface_style),
-            text(self.t(if self.root.step == 4 {
+            text(self.t(if self.root.step == RootStep::NightlySource {
                 "root_nightly_subtitle"
             } else {
                 "root_release_subtitle"

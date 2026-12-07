@@ -101,10 +101,10 @@ impl App {
         } else if self.advanced_wizard_open.is_dump_phys() {
             // Whole-LUN: no scan, go straight to Select.
             self.dump_phys.loader_path = Some(path);
-            self.dump_phys.step = 1;
+            self.dump_phys.step = DumpPhysStep::Select;
         } else if self.advanced_wizard_open.is_flash_phys() {
             self.flash_phys.loader_path = Some(path);
-            self.flash_phys.step = 1;
+            self.flash_phys.step = FlashPhysStep::Select;
         }
         Task::none()
     }
@@ -119,7 +119,7 @@ impl App {
         if let Ok(loader) = self.resolve_loader_input(&path) {
             self.konabess.loader_path = Some(loader);
             self.konabess.loader_error = None;
-            self.konabess.step = 0;
+            self.konabess.step = KonaBessStep::Loader;
         }
     }
 

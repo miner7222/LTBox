@@ -48,47 +48,37 @@ impl App {
         if self.log_popup_open && self.sysupdate.is_in_exec() {
             return self.log_popup_view();
         }
-        let steps = self.sysupdate.steps();
-        let step_labels: Vec<&str> = steps.iter().map(|k| self.t(k)).collect();
+        let step_labels = self.step_labels(&self.sysupdate);
         let is_exec = self.sysupdate.is_in_exec();
         let step_bar = if is_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.sysupdate.step,
+                self.sysupdate.step_index(),
                 self.window_size_class(),
                 self.sysupdate.action.is_some(),
             )
         };
-        let is_rescue = self.sysupdate.is_rescue();
-        let body = if is_rescue {
-            match self.sysupdate.step {
-                0 => self.sysupdate_action_step(),
-                1 => self.sysupdate_rescue_folder_step(),
-                2 => self.sysupdate_confirm_step(),
-                _ => self.sysupdate_exec_step(),
-            }
-        } else {
-            match self.sysupdate.step {
-                0 => self.sysupdate_action_step(),
-                1 => self.sysupdate_confirm_step(),
-                _ => self.sysupdate_exec_step(),
-            }
+        let body = match self.sysupdate.step() {
+            SysUpdateStep::Action => self.sysupdate_action_step(),
+            SysUpdateStep::Loader => self.sysupdate_rescue_folder_step(),
+            SysUpdateStep::Confirm => self.sysupdate_confirm_step(),
+            SysUpdateStep::Exec => self.sysupdate_exec_step(),
         };
         let (step_title, app_bar_subtitle) = self.sysupdate_step_copy();
-        let body = if is_exec || self.sysupdate.step == 0 {
+        let body = if is_exec || self.sysupdate.step() == SysUpdateStep::Action {
             body
         } else {
-            if self.sysupdate.is_rescue() && self.sysupdate.step == 1 {
+            if self.sysupdate.step() == SysUpdateStep::Loader {
                 self.wizard_picker_step(step_title, body)
             } else {
                 wizard_step_body(step_title, body)
             }
         };
-        let last_nav_step = steps.len() - 2; // Exec step has no nav row.
-        let nav = if self.sysupdate.step <= last_nav_step {
-            let is_start = self.sysupdate.step == last_nav_step;
+        // The exec step has no nav row.
+        let nav = if !is_exec {
+            let is_start = self.sysupdate.is_on_confirm_step();
             let label_owned = if is_start {
                 self.t("btn_start").to_string()
             } else {
@@ -101,7 +91,7 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             wizard_nav_generic_with_disabled_next_tooltip(
-                self.sysupdate.step > 0,
+                self.sysupdate.step() != SysUpdateStep::Action,
                 &label_owned,
                 primary_role,
                 can,
@@ -131,15 +121,14 @@ impl App {
     }
 
     fn sysupdate_step_copy(&self) -> (String, Option<String>) {
-        let rescue = self.sysupdate.is_rescue();
-        match (rescue, self.sysupdate.step) {
-            (_, 0) => (self.t("sysupdate_action_title").to_string(), None),
-            (true, 1) => (
+        match self.sysupdate.step() {
+            SysUpdateStep::Action => (self.t("sysupdate_action_title").to_string(), None),
+            SysUpdateStep::Loader => (
                 self.t("edl_loader_title").to_string(),
                 Some(self.loader_picker_subtitle()),
             ),
-            (true, 2) | (false, 1) => (self.t("sysupdate_confirm_title").to_string(), None),
-            _ => {
+            SysUpdateStep::Confirm => (self.t("sysupdate_confirm_title").to_string(), None),
+            SysUpdateStep::Exec => {
                 let (title, _) = self.exec_status_copy();
                 (title, self.exec_app_bar_subtitle())
             }
@@ -148,7 +137,7 @@ impl App {
 
     /// Whether the System Updates footer's Next/Start is enabled.
     pub(crate) fn sysupdate_nav_can(&self) -> bool {
-        let is_start = self.sysupdate.step == self.sysupdate.steps().len() - 2;
+        let is_start = self.sysupdate.is_on_confirm_step();
         self.sysupdate.can_next()
             && !(self.operation.is_running() && is_start)
             && (!is_start || self.device_reachable())
@@ -158,7 +147,7 @@ impl App {
     /// chosen before Confirm (the popup advances to it), so only the device
     /// remains.
     pub(crate) fn sysupdate_nav_block_reason(&self) -> Option<String> {
-        let is_start = self.sysupdate.step == self.sysupdate.steps().len() - 2;
+        let is_start = self.sysupdate.is_on_confirm_step();
         if !is_start || !self.sysupdate.can_next() || self.operation.is_running() {
             return None;
         }

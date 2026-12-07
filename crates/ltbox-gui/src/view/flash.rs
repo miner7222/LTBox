@@ -221,10 +221,10 @@ fn flash_confirm_definition_row(
 
 impl App {
     pub(crate) fn view_flash_wizard(&self) -> Element<'_, Message> {
-        let current_step = self.flash.current_step();
+        let current_step = self.flash.step();
         let step_labels: Vec<&str> = self
             .flash
-            .visible_steps()
+            .steps()
             .iter()
             .map(|step| self.t(step.label_key()))
             .collect();
@@ -233,7 +233,7 @@ impl App {
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.flash.step,
+                self.flash.step_index(),
                 self.window_size_class(),
                 true,
             )
@@ -281,7 +281,7 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             wizard_nav_generic_with_disabled_next_tooltip(
-                self.flash.step > 0,
+                current_step != FlashStep::Region,
                 &label_owned,
                 primary_role,
                 can,
@@ -312,10 +312,7 @@ impl App {
     /// render: a device swap or a new folder changes the verdict without any
     /// flash message.
     fn flash_nav_model_error(&self) -> Option<String> {
-        if matches!(
-            self.flash.current_step(),
-            FlashStep::Folder | FlashStep::Confirm
-        ) {
+        if matches!(self.flash.step(), FlashStep::Folder | FlashStep::Confirm) {
             self.flash_model_precheck_error()
         } else {
             None
@@ -324,7 +321,7 @@ impl App {
 
     /// Whether the Flash footer's Next/Start is enabled.
     pub(crate) fn flash_nav_can(&self) -> bool {
-        let current_step = self.flash.current_step();
+        let current_step = self.flash.step();
         let is_start = current_step == FlashStep::Confirm;
         self.flash.can_next()
             && (current_step != FlashStep::Region
@@ -338,7 +335,7 @@ impl App {
     /// then the Confirm step's own conjuncts, then the device. `None` while
     /// an operation runs (the busy surface says why) and on selection steps.
     pub(crate) fn flash_nav_block_reason(&self) -> Option<String> {
-        let current_step = self.flash.current_step();
+        let current_step = self.flash.step();
         if current_step == FlashStep::Bootloader {
             return self
                 .flash
@@ -374,7 +371,7 @@ impl App {
     }
 
     fn flash_step_copy(&self) -> (String, Option<String>) {
-        let (title_key, subtitle_key) = match self.flash.current_step() {
+        let (title_key, subtitle_key) = match self.flash.step() {
             FlashStep::Region => ("flash_region_title", Some("flash_region_subtitle")),
             FlashStep::Target => ("flash_target_title", Some("flash_target_subtitle")),
             FlashStep::Data => ("flash_data_title", Some("flash_data_subtitle")),

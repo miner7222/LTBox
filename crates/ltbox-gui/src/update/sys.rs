@@ -23,24 +23,26 @@ impl App {
                 Task::none()
             }
             SysMsg::SysNext => {
-                // Rescue flow: Action(0) → Folder(1) → Confirm(2) → Exec(3), with
+                // Rescue flow: Action → Loader → Confirm → Exec, with
                 // the region popup between Folder and Confirm.
                 if self.sysupdate.is_rescue() {
-                    if self.sysupdate.step == 1 && !self.sysupdate.rescue_region_confirmed {
+                    if self.sysupdate.step() == SysUpdateStep::Loader
+                        && !self.sysupdate.rescue_region_confirmed
+                    {
                         // Nothing is preselected; the detected region (if any)
                         // is shown as a hint by the popup view.
                         self.sysupdate.rescue_region_pending = None;
                         self.sysupdate.rescue_region_popup_open = true;
                         return Task::none();
                     }
-                    if self.sysupdate.step == 2 {
+                    if self.sysupdate.step() == SysUpdateStep::Confirm {
                         self.sysupdate.next();
                         return self.update(Message::Sys(SysMsg::SysExecStart));
                     }
                     self.sysupdate.next();
                 } else {
-                    // Disable/Enable: Action(0) → Confirm(1) → Exec(2).
-                    if self.sysupdate.step == 1 {
+                    // Disable/Enable: Action → Confirm → Exec.
+                    if self.sysupdate.step() == SysUpdateStep::Confirm {
                         self.sysupdate.next();
                         return self.update(Message::Sys(SysMsg::SysExecStart));
                     }
@@ -82,7 +84,11 @@ impl App {
                 self.sysupdate.rescue_region_confirmed = true;
                 self.sysupdate.rescue_region_popup_open = false;
                 // Confirming the region is the popup's implicit "Next".
-                if self.sysupdate.step == 1 {
+                // Index 1 of the route: the loader step on Rescue, confirm on the short flow.
+                if matches!(
+                    (self.sysupdate.is_rescue(), self.sysupdate.step()),
+                    (true, SysUpdateStep::Loader) | (false, SysUpdateStep::Confirm)
+                ) {
                     self.sysupdate.next();
                 }
                 Task::none()
@@ -168,7 +174,7 @@ mod tests {
     fn rescue_app_at_region_popup() -> App {
         let mut app = App::default();
         app.sysupdate.action = Some(SysUpdateAction::Rescue);
-        app.sysupdate.step = 1;
+        app.sysupdate.set_step(SysUpdateStep::Loader);
         app.sysupdate.rescue_folder = Some("loader.melf".into());
         app.sysupdate.rescue_region_popup_open = true;
         app
@@ -182,7 +188,7 @@ mod tests {
         assert_eq!(app.sysupdate.rescue_region, None);
         assert!(!app.sysupdate.rescue_region_confirmed);
         assert!(app.sysupdate.rescue_region_popup_open);
-        assert_eq!(app.sysupdate.step, 1);
+        assert_eq!(app.sysupdate.step(), SysUpdateStep::Loader);
     }
 
     #[test]
@@ -190,7 +196,7 @@ mod tests {
         let mut app = rescue_app_at_region_popup();
         let _ = app.update_sys(SysMsg::SysRescueRegionConfirm);
         assert_eq!(app.sysupdate.rescue_region, None, "nothing pending");
-        assert_eq!(app.sysupdate.step, 1);
+        assert_eq!(app.sysupdate.step(), SysUpdateStep::Loader);
         let _ = app.update_sys(SysMsg::SysRescueRegion(RescueRegion::Prc));
         let _ = app.update_sys(SysMsg::SysRescueRegion(RescueRegion::Row));
         let _ = app.update_sys(SysMsg::SysRescueRegionConfirm);
@@ -198,7 +204,7 @@ mod tests {
         assert!(app.sysupdate.rescue_region_confirmed);
         assert!(!app.sysupdate.rescue_region_popup_open);
         assert_eq!(app.sysupdate.rescue_region_pending, None);
-        assert_eq!(app.sysupdate.step, 2);
+        assert_eq!(app.sysupdate.step(), SysUpdateStep::Confirm);
     }
 
     #[test]
@@ -213,7 +219,7 @@ mod tests {
         let _ = app.update_sys(SysMsg::SysNext);
         assert!(app.sysupdate.rescue_region_popup_open);
         assert_eq!(app.sysupdate.rescue_region_pending, None);
-        assert_eq!(app.sysupdate.step, 1);
+        assert_eq!(app.sysupdate.step(), SysUpdateStep::Loader);
     }
 
     #[test]

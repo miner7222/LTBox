@@ -568,6 +568,15 @@ impl App {
         self.translations.t(key)
     }
 
+    /// Localized step-bar labels of the wizard's current route.
+    pub(crate) fn step_labels<W: Wizard>(&self, wizard: &W) -> Vec<&str> {
+        wizard
+            .steps()
+            .iter()
+            .map(|step| self.t(step.label_key()))
+            .collect()
+    }
+
     pub(crate) fn pal(&self) -> Palette {
         palette_for(self.theme_seed, self.dark_mode)
     }

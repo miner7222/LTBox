@@ -49,7 +49,9 @@ impl RescueRegion {
 
 #[derive(Default)]
 pub(crate) struct SysUpdateWizard {
-    pub(crate) step: usize,
+    /// Position in [`Wizard::steps`]. The route follows `action`, which a
+    /// message can change on any step, so the index is stored, not the step.
+    pub(crate) step_index: usize,
     pub(crate) action: Option<SysUpdateAction>,
     /// Rescue: selected EDL loader file (`xbl_s_devprg_ns.melf`) or Sahara manifest.
     pub(crate) rescue_folder: Option<String>,
@@ -66,49 +68,79 @@ pub(crate) struct SysUpdateWizard {
     pub(crate) rescue_region_confirmed: bool,
 }
 
-pub(crate) const SYSUPDATE_STEPS_COMPACT: &[&str] = &[
-    "sysupdate_step_action",
-    "sysupdate_step_confirm",
-    "sysupdate_step_execute",
+/// Every screen of both routes: Disable/Enable skip `Loader`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SysUpdateStep {
+    #[default]
+    Action,
+    Loader,
+    Confirm,
+    Exec,
+}
+
+impl WizardStep for SysUpdateStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Action => "sysupdate_step_action",
+            Self::Loader => "edl_loader_label",
+            Self::Confirm => "sysupdate_step_confirm",
+            Self::Exec => "sysupdate_step_execute",
+        }
+    }
+}
+
+const SYSUPDATE_STEPS_COMPACT: &[SysUpdateStep] = &[
+    SysUpdateStep::Action,
+    SysUpdateStep::Confirm,
+    SysUpdateStep::Exec,
 ];
 
-pub(crate) const SYSUPDATE_STEPS_RESCUE: &[&str] = &[
-    "sysupdate_step_action",
-    "edl_loader_label",
-    "sysupdate_step_confirm",
-    "sysupdate_step_execute",
+const SYSUPDATE_STEPS_RESCUE: &[SysUpdateStep] = &[
+    SysUpdateStep::Action,
+    SysUpdateStep::Loader,
+    SysUpdateStep::Confirm,
+    SysUpdateStep::Exec,
 ];
 
 impl SysUpdateWizard {
-    /// Rescue has an extra loader step; Disable/Enable keep the short 3-step flow.
-    pub(crate) fn steps(&self) -> &'static [&'static str] {
-        if matches!(self.action, Some(SysUpdateAction::Rescue)) {
-            SYSUPDATE_STEPS_RESCUE
-        } else {
-            SYSUPDATE_STEPS_COMPACT
-        }
-    }
     pub(crate) fn is_rescue(&self) -> bool {
         matches!(self.action, Some(SysUpdateAction::Rescue))
     }
 }
 
 impl Wizard for SysUpdateWizard {
-    fn step(&self) -> usize {
-        self.step
+    type Step = SysUpdateStep;
+
+    /// Rescue has an extra loader step; Disable/Enable keep the short 3-step flow.
+    fn steps(&self) -> &'static [SysUpdateStep] {
+        if self.is_rescue() {
+            SYSUPDATE_STEPS_RESCUE
+        } else {
+            SYSUPDATE_STEPS_COMPACT
+        }
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
+    fn step(&self) -> SysUpdateStep {
+        self.steps()
+            .get(self.step_index)
+            .copied()
+            .unwrap_or(SysUpdateStep::Exec)
     }
-    fn step_count(&self) -> usize {
-        self.steps().len()
+    fn set_step(&mut self, step: SysUpdateStep) {
+        self.step_index = self
+            .steps()
+            .iter()
+            .position(|candidate| *candidate == step)
+            .unwrap_or(0);
+    }
+    fn step_index(&self) -> usize {
+        self.step_index
     }
     fn can_next(&self) -> bool {
         if self.is_rescue() {
             // Rescue flow: Action → Loader → Confirm → Exec.
-            match self.step {
-                0 => self.action.is_some(),
-                1 => self
+            match self.step() {
+                SysUpdateStep::Action => self.action.is_some(),
+                SysUpdateStep::Loader => self
                     .rescue_folder
                     .as_deref()
                     .map(std::path::Path::new)
@@ -116,14 +148,14 @@ impl Wizard for SysUpdateWizard {
                         is_loader_file(p)
                             || ltbox_core::sahara_xml::is_encrypted_manifest_filename(p)
                     }),
-                2 => self.rescue_region.is_some(),
-                _ => false,
+                SysUpdateStep::Confirm => self.rescue_region.is_some(),
+                SysUpdateStep::Exec => false,
             }
         } else {
-            match self.step {
-                0 => self.action.is_some(),
-                1 => true,
-                _ => false,
+            match self.step() {
+                SysUpdateStep::Action => self.action.is_some(),
+                SysUpdateStep::Confirm => true,
+                SysUpdateStep::Loader | SysUpdateStep::Exec => false,
             }
         }
     }

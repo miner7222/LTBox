@@ -24,7 +24,7 @@ impl UnrootType {
 
 #[derive(Default)]
 pub(crate) struct UnrootWizard {
-    pub(crate) step: usize,
+    pub(crate) step: UnrootStep,
     pub(crate) unroot_type: Option<UnrootType>,
     pub(crate) folder_path: Option<String>,
     /// Loader file (`xbl_s_devprg_ns.melf`) for the EDL flash, on its own step.
@@ -46,32 +46,54 @@ pub(crate) struct UnrootWizard {
     pub(crate) selected_manifest: Option<Result<crate::backup::BackupManifestInfo, String>>,
 }
 
-pub(crate) const UNROOT_STEPS: &[&str] = &[
-    "unroot_step_method",
-    "edl_loader_label",
-    "unroot_step_folder",
-    "unroot_step_confirm",
-    "unroot_step_restore",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum UnrootStep {
+    #[default]
+    Method,
+    Loader,
+    Folder,
+    Confirm,
+    Restore,
+}
+
+impl WizardStep for UnrootStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Method => "unroot_step_method",
+            Self::Loader => "edl_loader_label",
+            Self::Folder => "unroot_step_folder",
+            Self::Confirm => "unroot_step_confirm",
+            Self::Restore => "unroot_step_restore",
+        }
+    }
+}
 
 impl Wizard for UnrootWizard {
-    fn step(&self) -> usize {
+    type Step = UnrootStep;
+
+    fn steps(&self) -> &'static [UnrootStep] {
+        &[
+            UnrootStep::Method,
+            UnrootStep::Loader,
+            UnrootStep::Folder,
+            UnrootStep::Confirm,
+            UnrootStep::Restore,
+        ]
+    }
+    fn step(&self) -> UnrootStep {
         self.step
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-    fn step_count(&self) -> usize {
-        UNROOT_STEPS.len()
+    fn set_step(&mut self, step: UnrootStep) {
+        self.step = step;
     }
     fn can_next(&self) -> bool {
-        // Indexes match `UNROOT_STEPS`: loader (1) and folder (2) are separate steps.
+        // Loader and folder are separate steps.
         match self.step {
-            0 => self.unroot_type.is_some(),
-            1 => self.loader_path.is_some() && self.loader_error.is_none(),
-            2 => self.folder_path.is_some(),
-            3 => true,
-            _ => false,
+            UnrootStep::Method => self.unroot_type.is_some(),
+            UnrootStep::Loader => self.loader_path.is_some() && self.loader_error.is_none(),
+            UnrootStep::Folder => self.folder_path.is_some(),
+            UnrootStep::Confirm => true,
+            UnrootStep::Restore => false,
         }
     }
 }

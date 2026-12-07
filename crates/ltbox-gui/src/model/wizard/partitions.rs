@@ -135,7 +135,7 @@ pub(crate) enum PartsSortColumn {
 
 #[derive(Default)]
 pub(crate) struct FlashPartsWizard {
-    pub(crate) step: usize, // 0=Loader, 1=Select, 2=Confirm, 3=Exec
+    pub(crate) step: FlashPartsStep,
     pub(crate) loader_path: Option<String>,
     /// Loader-resolution failure, kept apart from any scan error so a
     /// refused pick does not overwrite why the last scan failed.
@@ -168,12 +168,25 @@ fn flash_row_key(row: &FlashPartRow) -> FlashRowKey {
     (row.lun, row.label.clone(), row.start_sector)
 }
 
-pub(crate) const FLASH_PARTS_STEPS: &[&str] = &[
-    "edl_loader_label",
-    "flash_parts_step_select",
-    "flash_step_confirm",
-    "flash_step_flash",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum FlashPartsStep {
+    #[default]
+    Loader,
+    Select,
+    Confirm,
+    Exec,
+}
+
+impl WizardStep for FlashPartsStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Loader => "edl_loader_label",
+            Self::Select => "flash_parts_step_select",
+            Self::Confirm => "flash_step_confirm",
+            Self::Exec => "flash_step_flash",
+        }
+    }
+}
 
 impl FlashPartsWizard {
     /// Rows the table shows under the current search and the Selected-only
@@ -256,19 +269,28 @@ impl FlashPartsWizard {
 }
 
 impl Wizard for FlashPartsWizard {
-    fn step(&self) -> usize {
+    type Step = FlashPartsStep;
+
+    fn steps(&self) -> &'static [FlashPartsStep] {
+        &[
+            FlashPartsStep::Loader,
+            FlashPartsStep::Select,
+            FlashPartsStep::Confirm,
+            FlashPartsStep::Exec,
+        ]
+    }
+    fn step(&self) -> FlashPartsStep {
         self.step
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-    fn step_count(&self) -> usize {
-        FLASH_PARTS_STEPS.len()
+    fn set_step(&mut self, step: FlashPartsStep) {
+        self.step = step;
     }
     fn can_next(&self) -> bool {
         match self.step {
-            0 => self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning,
-            1 | 2 => {
+            FlashPartsStep::Loader => {
+                self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning
+            }
+            FlashPartsStep::Select | FlashPartsStep::Confirm => {
                 self.rows
                     .iter()
                     .all(|r| r.state != FlashRowState::Write || r.file_path.is_some())
@@ -278,7 +300,7 @@ impl Wizard for FlashPartsWizard {
                         FlashRowState::Skip => false,
                     })
             }
-            _ => false,
+            FlashPartsStep::Exec => false,
         }
     }
 }
@@ -312,7 +334,7 @@ pub(crate) struct DumpPartsScanResult {
 
 #[derive(Default)]
 pub(crate) struct DumpPartsWizard {
-    pub(crate) step: usize, // 0=Loader, 1=Select, 2=Exec
+    pub(crate) step: DumpPartsStep,
     pub(crate) loader_path: Option<String>,
     /// Loader-resolution failure, kept apart from any scan error so a
     /// refused pick does not overwrite why the last scan failed.
@@ -330,28 +352,52 @@ pub(crate) struct DumpPartsWizard {
     pub(crate) search: String,
 }
 
-pub(crate) const DUMP_PARTS_STEPS: &[&str] = &[
-    "edl_loader_label",
-    "dump_parts_step_select",
-    "dump_parts_step_dump",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DumpPartsStep {
+    #[default]
+    Loader,
+    Select,
+    Exec,
+}
+
+impl WizardStep for DumpPartsStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Loader => "edl_loader_label",
+            Self::Select => "dump_parts_step_select",
+            Self::Exec => "dump_parts_step_dump",
+        }
+    }
+}
+
+impl Wizard for DumpPartsWizard {
+    type Step = DumpPartsStep;
+
+    fn steps(&self) -> &'static [DumpPartsStep] {
+        &[
+            DumpPartsStep::Loader,
+            DumpPartsStep::Select,
+            DumpPartsStep::Exec,
+        ]
+    }
+    fn step(&self) -> DumpPartsStep {
+        self.step
+    }
+    fn set_step(&mut self, step: DumpPartsStep) {
+        self.step = step;
+    }
+    fn can_next(&self) -> bool {
+        match self.step {
+            DumpPartsStep::Loader => {
+                self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning
+            }
+            DumpPartsStep::Select => self.rows.iter().any(|r| r.selected),
+            DumpPartsStep::Exec => false,
+        }
+    }
+}
 
 impl DumpPartsWizard {
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
-    pub(crate) fn back(&mut self) {
-        if self.step > 0 {
-            self.step -= 1;
-        }
-    }
-    pub(crate) fn can_next(&self) -> bool {
-        match self.step {
-            0 => self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning,
-            1 => self.rows.iter().any(|r| r.selected),
-            _ => false,
-        }
-    }
     pub(crate) fn selected_rows(&self) -> Vec<DumpPartRow> {
         self.rows.iter().filter(|r| r.selected).cloned().collect()
     }
@@ -488,7 +534,7 @@ mod search_tests {
 
     fn flash_wizard() -> FlashPartsWizard {
         FlashPartsWizard {
-            step: 1,
+            step: FlashPartsStep::Select,
             rows: vec![
                 flash_row("abl_a", FlashRowState::Skip, None),
                 flash_row("boot_a", FlashRowState::Write, Some("boot.img")),

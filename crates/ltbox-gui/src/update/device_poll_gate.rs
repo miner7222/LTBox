@@ -89,29 +89,37 @@ pub(super) fn run_device_poll(
 pub(super) fn defers_message(app: &App, message: &Message) -> bool {
     match message {
         Message::DeviceChoice(_) => true,
-        Message::Flash(FlashMsg::FlashNext) => app.flash.current_step() == FlashStep::Confirm,
-        Message::Root(RootMsg::RootNext) => app.root.step == 6,
-        Message::Unroot(UnrootMsg::UnrootNext) => app.unroot.step == 3,
-        Message::Sys(SysMsg::SysNext) => {
-            app.sysupdate.step
-                == if app.sysupdate.action == Some(SysUpdateAction::Rescue) {
-                    2
-                } else {
-                    1
-                }
+        Message::Flash(FlashMsg::FlashNext) => app.flash.step() == FlashStep::Confirm,
+        Message::Root(RootMsg::RootNext) => app.root.step == RootStep::Confirm,
+        Message::Unroot(UnrootMsg::UnrootNext) => app.unroot.step == UnrootStep::Confirm,
+        Message::Sys(SysMsg::SysNext) => app.sysupdate.step() == SysUpdateStep::Confirm,
+        Message::FlashParts(FlashPartsMsg::FlashPartsNext) => {
+            app.flash_parts.step != FlashPartsStep::Select
         }
-        Message::FlashParts(FlashPartsMsg::FlashPartsNext) => app.flash_parts.step != 1,
-        Message::FlashParts(FlashPartsMsg::FlashPartsBack) => app.flash_parts.step == 1,
+        Message::FlashParts(FlashPartsMsg::FlashPartsBack) => {
+            app.flash_parts.step == FlashPartsStep::Select
+        }
         Message::FlashParts(FlashPartsMsg::FlashPartsClose) => {
-            matches!(app.flash_parts.step, 1 | 2)
+            matches!(
+                app.flash_parts.step,
+                FlashPartsStep::Select | FlashPartsStep::Confirm
+            )
         }
-        Message::DumpParts(DumpPartsMsg::DumpPartsNext) => app.dump_parts.step == 0,
-        Message::DumpParts(DumpPartsMsg::DumpPartsBack) => app.dump_parts.step == 1,
-        Message::FlashPhys(FlashPhysMsg::FlashPhysNext) => app.flash_phys.step == 2,
-        Message::SimpleFlash(SimpleFlashMsg::SimpleFlashNext) => app.simple_flash.step == 1,
-        Message::KonaBess(KonaBessMsg::KonaBessNext) => app.konabess.step != 1,
+        Message::DumpParts(DumpPartsMsg::DumpPartsNext) => {
+            app.dump_parts.step == DumpPartsStep::Loader
+        }
+        Message::DumpParts(DumpPartsMsg::DumpPartsBack) => {
+            app.dump_parts.step == DumpPartsStep::Select
+        }
+        Message::FlashPhys(FlashPhysMsg::FlashPhysNext) => {
+            app.flash_phys.step == FlashPhysStep::Confirm
+        }
+        Message::SimpleFlash(SimpleFlashMsg::SimpleFlashNext) => {
+            app.simple_flash.is_on_confirm_step()
+        }
+        Message::KonaBess(KonaBessMsg::KonaBessNext) => app.konabess.step != KonaBessStep::Table,
         Message::KonaBess(KonaBessMsg::KonaBessBack) => {
-            app.konabess.step == 1 && app.konabess.prepared.is_some()
+            app.konabess.step == KonaBessStep::Table && app.konabess.prepared.is_some()
         }
         Message::Adv(AdvMsg::AdvWizNext) => {
             matches!(app.adv_wizard.action, Some(AdvAction::DetectArb))

@@ -270,7 +270,7 @@ mod tests {
         app.adv_wizard.file_path = Some(dir.path().to_string_lossy().into_owned());
         let _ = app.update(Message::Adv(AdvMsg::AdvWizNext));
         assert_eq!(app.adv_wizard.arb_inspect, Some((100, 80)));
-        assert_eq!(app.adv_wizard.step, 0);
+        assert_eq!(app.adv_wizard.step, crate::AdvStep::Source);
         assert!(app.manual_rollback_editor.is_some());
         assert!(!app.operation.is_running());
         let _ = app.update(Message::Flash(FlashMsg::FlashManualRollbackConfirm));

@@ -83,8 +83,8 @@ pub(crate) enum FlashStep {
     Flash,
 }
 
-impl FlashStep {
-    pub(crate) fn label_key(self) -> &'static str {
+impl WizardStep for FlashStep {
+    fn label_key(self) -> &'static str {
         match self {
             Self::Region => "flash_step_region",
             Self::Target => "flash_step_target",
@@ -205,7 +205,9 @@ const FLASH_STEPS_WITH_BOOTLOADER: &[FlashStep] = &[
 
 #[derive(Default)]
 pub(crate) struct FlashWizard {
-    pub(crate) step: usize,
+    /// Position in [`Wizard::steps`]. The route changes with the firmware
+    /// identity (Bootloader step), so the index is stored, not the step.
+    pub(crate) step_index: usize,
     pub(crate) region_selection: Option<FlashRegionSelection>,
     pub(crate) device_region: Option<DeviceRegion>,
     pub(crate) region_auto_unknown: bool,
@@ -244,33 +246,6 @@ impl FlashWizard {
             .map_err(|error| error.to_string())
         };
         self.firmware_rollback_indices = Some((read("boot.img"), read("vbmeta_system.img")));
-    }
-
-    pub(crate) fn visible_steps(&self) -> &'static [FlashStep] {
-        if self
-            .firmware_identity
-            .as_ref()
-            .is_some_and(|identity| identity.needs_bootloader_step())
-        {
-            FLASH_STEPS_WITH_BOOTLOADER
-        } else {
-            FLASH_STEPS
-        }
-    }
-
-    pub(crate) fn current_step(&self) -> FlashStep {
-        self.visible_steps()
-            .get(self.step)
-            .copied()
-            .unwrap_or(FlashStep::Flash)
-    }
-
-    pub(crate) fn set_step(&mut self, step: FlashStep) {
-        self.step = self
-            .visible_steps()
-            .iter()
-            .position(|candidate| *candidate == step)
-            .unwrap_or(0);
     }
 
     pub(crate) fn reset_firmware_identity(&mut self) {
@@ -361,17 +336,37 @@ impl FlashWizard {
 }
 
 impl Wizard for FlashWizard {
-    fn step(&self) -> usize {
-        self.step
+    type Step = FlashStep;
+
+    fn steps(&self) -> &'static [FlashStep] {
+        if self
+            .firmware_identity
+            .as_ref()
+            .is_some_and(|identity| identity.needs_bootloader_step())
+        {
+            FLASH_STEPS_WITH_BOOTLOADER
+        } else {
+            FLASH_STEPS
+        }
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
+    fn step(&self) -> FlashStep {
+        self.steps()
+            .get(self.step_index)
+            .copied()
+            .unwrap_or(FlashStep::Flash)
     }
-    fn step_count(&self) -> usize {
-        self.visible_steps().len()
+    fn set_step(&mut self, step: FlashStep) {
+        self.step_index = self
+            .steps()
+            .iter()
+            .position(|candidate| *candidate == step)
+            .unwrap_or(0);
+    }
+    fn step_index(&self) -> usize {
+        self.step_index
     }
     fn can_next(&self) -> bool {
-        match self.current_step() {
+        match self.step() {
             FlashStep::Region => match self.region_selection {
                 Some(FlashRegionSelection::Auto) => true,
                 Some(FlashRegionSelection::Manual(region)) => self.device_region == Some(region),
@@ -419,7 +414,7 @@ mod flash_tests {
     fn visible_flash_steps_include_bootloader_only_when_selected_by_gate() {
         let mut without = FlashWizard::default();
         assert_eq!(
-            without.visible_steps(),
+            without.steps(),
             &[
                 FlashStep::Region,
                 FlashStep::Target,
@@ -431,9 +426,9 @@ mod flash_tests {
         );
         without.set_step(FlashStep::Folder);
         without.next();
-        assert_eq!(without.current_step(), FlashStep::Confirm);
+        assert_eq!(without.step(), FlashStep::Confirm);
         without.back();
-        assert_eq!(without.current_step(), FlashStep::Folder);
+        assert_eq!(without.step(), FlashStep::Folder);
 
         let mut with = FlashWizard {
             firmware_identity: Some(identity(
@@ -443,7 +438,7 @@ mod flash_tests {
             ..FlashWizard::default()
         };
         assert_eq!(
-            with.visible_steps(),
+            with.steps(),
             &[
                 FlashStep::Region,
                 FlashStep::Target,
@@ -456,13 +451,13 @@ mod flash_tests {
         );
         with.set_step(FlashStep::Folder);
         with.next();
-        assert_eq!(with.current_step(), FlashStep::Bootloader);
+        assert_eq!(with.step(), FlashStep::Bootloader);
         with.next();
-        assert_eq!(with.current_step(), FlashStep::Confirm);
+        assert_eq!(with.step(), FlashStep::Confirm);
         with.back();
-        assert_eq!(with.current_step(), FlashStep::Bootloader);
+        assert_eq!(with.step(), FlashStep::Bootloader);
         with.back();
-        assert_eq!(with.current_step(), FlashStep::Folder);
+        assert_eq!(with.step(), FlashStep::Folder);
     }
 
     #[test]
@@ -480,7 +475,7 @@ mod flash_tests {
                     ..Default::default()
                 };
                 assert_eq!(
-                    wizard.visible_steps().contains(&FlashStep::Bootloader),
+                    wizard.steps().contains(&FlashStep::Bootloader),
                     state != Yes
                 );
                 assert_eq!(wizard.bootloader_can_next(), state != Undetermined);

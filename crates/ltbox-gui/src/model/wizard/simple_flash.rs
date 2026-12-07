@@ -7,30 +7,49 @@ use super::*;
 /// rollback / data choices: the firmware's own rawprogram runs verbatim.
 #[derive(Default)]
 pub(crate) struct SimpleFlashWizard {
-    pub(crate) step: usize, // 0=Intro, 1=Confirm, 2=Exec
+    pub(crate) step: SimpleFlashStep,
     pub(crate) firmware_folder: Option<String>,
 }
 
-pub(crate) const SIMPLE_FLASH_STEPS: &[&str] =
-    &["adv_step_source", "flash_step_confirm", "flash_step_flash"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SimpleFlashStep {
+    #[default]
+    Source,
+    Confirm,
+    Exec,
+}
+
+impl WizardStep for SimpleFlashStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Source => "adv_step_source",
+            Self::Confirm => "flash_step_confirm",
+            Self::Exec => "flash_step_flash",
+        }
+    }
+}
 
 impl Wizard for SimpleFlashWizard {
-    fn step(&self) -> usize {
+    type Step = SimpleFlashStep;
+
+    fn steps(&self) -> &'static [SimpleFlashStep] {
+        &[
+            SimpleFlashStep::Source,
+            SimpleFlashStep::Confirm,
+            SimpleFlashStep::Exec,
+        ]
+    }
+    fn step(&self) -> SimpleFlashStep {
         self.step
     }
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-    fn step_count(&self) -> usize {
-        SIMPLE_FLASH_STEPS.len()
+    fn set_step(&mut self, step: SimpleFlashStep) {
+        self.step = step;
     }
     fn can_next(&self) -> bool {
-        // Source (0): require a firmware folder. Confirm (1): Start.
-        // Exec (2) has no Next.
         match self.step {
-            0 => self.firmware_folder.is_some(),
-            1 => true,
-            _ => false,
+            SimpleFlashStep::Source => self.firmware_folder.is_some(),
+            SimpleFlashStep::Confirm => true,
+            SimpleFlashStep::Exec => false,
         }
     }
 }

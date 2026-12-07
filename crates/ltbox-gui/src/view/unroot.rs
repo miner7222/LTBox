@@ -11,37 +11,37 @@ impl App {
         if self.log_popup_open && self.unroot.is_in_exec() {
             return self.log_popup_view();
         }
-        let step_labels: Vec<&str> = UNROOT_STEPS.iter().map(|k| self.t(k)).collect();
+        let step_labels = self.step_labels(&self.unroot);
         let is_exec = self.unroot.is_in_exec();
         let step_bar = if is_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.unroot.step,
+                self.unroot.step_index(),
                 self.window_size_class(),
                 true,
             )
         };
         let body = match self.unroot.step {
-            0 => self.unroot_type_step(),
-            1 => self.unroot_loader_step(),
-            2 => self.unroot_folder_step(),
-            3 => self.unroot_confirm_step(),
-            _ => self.unroot_exec_step(),
+            UnrootStep::Method => self.unroot_type_step(),
+            UnrootStep::Loader => self.unroot_loader_step(),
+            UnrootStep::Folder => self.unroot_folder_step(),
+            UnrootStep::Confirm => self.unroot_confirm_step(),
+            UnrootStep::Restore => self.unroot_exec_step(),
         };
         let (step_title, app_bar_subtitle) = self.unroot_step_copy();
-        let body = if is_exec || self.unroot.step == 0 {
+        let body = if is_exec || self.unroot.step == UnrootStep::Method {
             body
         } else {
-            if matches!(self.unroot.step, 1 | 2) {
+            if matches!(self.unroot.step, UnrootStep::Loader | UnrootStep::Folder) {
                 self.wizard_picker_step(step_title, body)
             } else {
                 wizard_step_body(step_title, body)
             }
         };
-        let nav = if self.unroot.step < 4 {
-            let is_start = self.unroot.step == 3;
+        let nav = if !is_exec {
+            let is_start = self.unroot.step == UnrootStep::Confirm;
             let label_owned = if is_start {
                 self.t("btn_start").to_string()
             } else {
@@ -54,7 +54,7 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             wizard_nav_generic_with_disabled_next_tooltip(
-                self.unroot.step > 0,
+                self.unroot.step != UnrootStep::Method,
                 &label_owned,
                 primary_role,
                 can,
@@ -83,11 +83,11 @@ impl App {
 
     fn unroot_step_copy(&self) -> (String, Option<String>) {
         let title = match self.unroot.step {
-            0 => self.t("unroot_method_title").to_string(),
-            1 => self.t("edl_loader_title").to_string(),
-            2 => self.t("unroot_folder_title").to_string(),
-            3 => self.t("unroot_confirm_title").to_string(),
-            _ => {
+            UnrootStep::Method => self.t("unroot_method_title").to_string(),
+            UnrootStep::Loader => self.t("edl_loader_title").to_string(),
+            UnrootStep::Folder => self.t("unroot_folder_title").to_string(),
+            UnrootStep::Confirm => self.t("unroot_confirm_title").to_string(),
+            UnrootStep::Restore => {
                 let (title, _) = self.exec_status_copy();
                 return (title, self.exec_app_bar_subtitle());
             }
@@ -95,19 +95,19 @@ impl App {
         (
             title,
             match self.unroot.step {
-                1 => Some(self.loader_picker_subtitle()),
-                2 => self
+                UnrootStep::Loader => Some(self.loader_picker_subtitle()),
+                UnrootStep::Folder => self
                     .unroot
                     .unroot_type
                     .map(|kind| self.unroot_folder_desc(kind).to_string()),
-                _ => None,
+                UnrootStep::Method | UnrootStep::Confirm | UnrootStep::Restore => None,
             },
         )
     }
 
     /// Whether the Unroot footer's Next/Start is enabled.
     pub(crate) fn unroot_nav_can(&self) -> bool {
-        let is_start = self.unroot.step == 3;
+        let is_start = self.unroot.step == UnrootStep::Confirm;
         self.unroot.can_next()
             && ltbox_core::model::capabilities(&self.device.model).unroot
             && !(self.operation.is_running() && is_start)
@@ -120,7 +120,10 @@ impl App {
         if !ltbox_core::model::capabilities(&self.device.model).unroot {
             return Some(self.model_unsupported_reason());
         }
-        if self.unroot.step != 3 || !self.unroot.can_next() || self.operation.is_running() {
+        if self.unroot.step != UnrootStep::Confirm
+            || !self.unroot.can_next()
+            || self.operation.is_running()
+        {
             return None;
         }
         (!unroot_connection_ready(self.device.connection))

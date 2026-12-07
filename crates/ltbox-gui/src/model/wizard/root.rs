@@ -2,14 +2,45 @@
 
 use super::*;
 
-// Internal steps: 0=Family, 1=Mode, 2=Provider, 3=Version,
-// 4=NightlySource, 5=Folder, 6=Confirm, 7=Flash, 8=APatch KPM.
-// Mode auto-skips for non-KSU. GKI: steps 3/4 collapse into a kernel
-// zip picker at 2. MagiskForks: skip Version, APK picker at 3. Nightly
-// inserts 4 between Version and Folder.
+/// Root wizard screens. Each route in [`Wizard::steps`] visits a subset:
+/// `Mode` only for families with modes (SKRoot shows its flavor there), GKI
+/// picks its kernel zip on `Provider`, local providers pick their files on
+/// `Version`, nightly adds `NightlySource`, APatch adds `Kpm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RootStep {
+    #[default]
+    Family,
+    Mode,
+    Provider,
+    Version,
+    NightlySource,
+    Kpm,
+    Folder,
+    Confirm,
+    Flash,
+}
+
+impl WizardStep for RootStep {
+    /// Label on the default route; [`RootWizard::step_label_keys`] has the
+    /// per-route ones.
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Family => "root_step_type",
+            Self::Mode => "root_step_mode",
+            Self::Provider => "root_step_provider",
+            Self::Version => "root_step_version",
+            Self::NightlySource => "root_step_source",
+            Self::Kpm => "root_step_kpm",
+            Self::Folder => "edl_loader_label",
+            Self::Confirm => "root_step_confirm",
+            Self::Flash => "root_step_flash",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RootWizard {
-    pub(crate) step: usize,
+    pub(crate) step: RootStep,
     pub(crate) family: Option<Family>,
     pub(crate) mode: Option<RootMode>,
     pub(crate) skroot_flavor: Option<SkrootFlavor>,
@@ -43,101 +74,7 @@ pub(crate) struct RootWizard {
     pub(crate) skroot_root_key: Option<String>,
 }
 
-pub(crate) const ROOT_STEPS: &[&str] = &[
-    "root_step_type",
-    "root_step_mode",
-    "root_step_provider",
-    "root_step_version",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_NIGHTLY: &[&str] = &[
-    "root_step_type",
-    "root_step_mode",
-    "root_step_provider",
-    "root_step_version",
-    "root_step_source",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_GKI: &[&str] = &[
-    "root_step_type",
-    "root_step_mode",
-    "root_step_kernel",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_NOMODE: &[&str] = &[
-    "root_step_type",
-    "root_step_provider",
-    "root_step_version",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_NOMODE_NIGHTLY: &[&str] = &[
-    "root_step_type",
-    "root_step_provider",
-    "root_step_version",
-    "root_step_source",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_FORKS: &[&str] = &[
-    "root_step_type",
-    "root_step_provider",
-    "root_step_apk",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_APATCH: &[&str] = &[
-    "root_step_type",
-    "root_step_provider",
-    "root_step_version",
-    "root_step_kpm",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_APATCH_NIGHTLY: &[&str] = &[
-    "root_step_type",
-    "root_step_provider",
-    "root_step_version",
-    "root_step_source",
-    "root_step_kpm",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-pub(crate) const ROOT_STEPS_SKROOT: &[&str] = &[
-    "root_step_type",
-    "root_step_skroot_flavor",
-    "edl_loader_label",
-    "root_step_confirm",
-    "root_step_flash",
-];
-
 impl RootWizard {
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
-    }
-
-    /// True on the final (flash/exec) step. Used to skip wizard reset
-    /// when the user sidebar-bounces mid-operation.
-    pub(crate) fn is_in_exec(&self) -> bool {
-        self.step == 7
-    }
-    /// True on the confirm screen (step 6, before Flash). A sidebar
-    /// bounce here preserves the wizard instead of resetting to step 0.
-    pub(crate) fn is_on_confirm_step(&self) -> bool {
-        self.step == 6
-    }
-
     pub(crate) fn is_gki(&self) -> bool {
         self.mode == Some(RootMode::Gki)
     }
@@ -165,48 +102,26 @@ impl RootWizard {
         self.is_ksu_lkm() && !self.is_local() && self.kernel_version.is_none()
     }
 
-    pub(crate) fn active_steps(&self) -> &'static [&'static str] {
-        if self.is_skroot() {
-            return ROOT_STEPS_SKROOT;
-        }
-        if self.is_gki() {
-            return ROOT_STEPS_GKI;
-        }
-        let has_modes = self.family.map(|f| f.has_modes()).unwrap_or(false);
-        if self.provider == Some(Provider::KernelSULocal) {
-            return &[
-                "root_step_type",
-                "root_step_mode",
-                "root_step_provider",
-                "root_step_files",
-                "edl_loader_label",
-                "root_step_confirm",
-                "root_step_flash",
-            ];
-        }
-        if self.is_local() {
-            return ROOT_STEPS_FORKS;
-        }
-        if self.is_apatch() {
-            // APatch family: Version → KPM → Folder, with no key prompt.
-            return if self.is_nightly() {
-                ROOT_STEPS_APATCH_NIGHTLY
-            } else {
-                ROOT_STEPS_APATCH
-            };
-        }
-        match (has_modes, self.is_nightly()) {
-            (true, true) => ROOT_STEPS_NIGHTLY,
-            (true, false) => ROOT_STEPS,
-            (false, true) => ROOT_STEPS_NOMODE_NIGHTLY,
-            (false, false) => ROOT_STEPS_NOMODE,
-        }
+    /// Step-bar labels of the current route.
+    pub(crate) fn step_label_keys(&self) -> Vec<&'static str> {
+        self.steps()
+            .iter()
+            .map(|step| match step {
+                RootStep::Mode if self.is_skroot() => "root_step_skroot_flavor",
+                RootStep::Provider if self.is_gki() => "root_step_kernel",
+                RootStep::Version if self.provider == Some(Provider::KernelSULocal) => {
+                    "root_step_files"
+                }
+                RootStep::Version if self.is_local() => "root_step_apk",
+                step => step.label_key(),
+            })
+            .collect()
     }
 
-    /// True once no choice still ahead of the current step can change
-    /// `active_steps()`. Family (step 0), Mode (1), Provider (2) and Version
-    /// (3) pick the route; a Back to an earlier step re-opens that choice, so
-    /// the current position counts, not only which fields are set.
+    /// True once no choice still ahead of the current step can change the
+    /// route. Family, Mode, Provider and Version pick it; a Back to an earlier
+    /// step re-opens that choice, so the current position counts, not only
+    /// which fields are set.
     pub(crate) fn step_total_known(&self) -> bool {
         if self.is_skroot() {
             return true;
@@ -214,246 +129,95 @@ impl RootWizard {
         if self.family.is_none() {
             return false;
         }
+        let past =
+            |step| self.step_index() >= self.steps().iter().position(|s| *s == step).unwrap_or(0);
         if self.is_gki() {
-            return self.step >= 1;
+            return past(RootStep::Mode);
         }
         if self.is_local() {
-            return self.step >= 2;
+            return past(RootStep::Provider);
         }
-        // Step 8 (KPM) and 4.. all sit after the Version choice.
-        self.step >= 3 && self.version.is_some()
+        past(RootStep::Version) && self.version.is_some()
     }
+}
 
-    pub(crate) fn display_step(&self) -> usize {
-        // Map internal step index into the position within the active
-        // route's label array. Comments at each branch show the mapping.
-        let has_modes = self.family.map(|f| f.has_modes()).unwrap_or(false);
+impl Wizard for RootWizard {
+    type Step = RootStep;
+
+    fn steps(&self) -> &'static [RootStep] {
+        use RootStep::*;
         if self.is_skroot() {
-            // 0,1,5,6,7 → 0..4
-            return match self.step {
-                0 => 0,
-                1 => 1,
-                5 => 2,
-                6 => 3,
-                7 => 4,
-                _ => self.step,
-            };
+            return &[Family, Mode, Folder, Confirm, Flash];
         }
         if self.is_gki() {
-            // 0,1,2,5,6,7 → 0..5
-            return match self.step {
-                0 => 0,
-                1 => 1,
-                2 => 2,
-                5 => 3,
-                6 => 4,
-                7 => 5,
-                _ => self.step,
-            };
+            return &[Family, Mode, Provider, Folder, Confirm, Flash];
         }
-        if self.provider == Some(Provider::KernelSULocal) {
-            return if self.step >= 5 {
-                self.step - 1
-            } else {
-                self.step
-            };
+        if self.provider == Some(crate::Provider::KernelSULocal) {
+            return &[Family, Mode, Provider, Version, Folder, Confirm, Flash];
         }
         if self.is_local() {
-            // 0,2,3,5,6,7 → 0..5
-            return match self.step {
-                0 => 0,
-                2 => 1,
-                3 => 2,
-                5 => 3,
-                6 => 4,
-                7 => 5,
-                _ => self.step,
-            };
+            return &[Family, Provider, Version, Folder, Confirm, Flash];
         }
-        if self.is_apatch() {
-            // Stable: 0,2,3,8,5,6,7 → 0..6. Nightly: add 4 → 0..7.
-            if self.is_nightly() {
-                return match self.step {
-                    0 => 0,
-                    2 => 1,
-                    3 => 2,
-                    4 => 3,
-                    8 => 4,
-                    5 => 5,
-                    6 => 6,
-                    7 => 7,
-                    _ => self.step,
-                };
-            }
-            return match self.step {
-                0 => 0,
-                2 => 1,
-                3 => 2,
-                8 => 3,
-                5 => 4,
-                6 => 5,
-                7 => 6,
-                _ => self.step,
-            };
-        }
-        if !has_modes {
-            if self.is_nightly() {
-                // 0,2,3,4,5,6,7 → 0..6
-                return match self.step {
-                    0 => 0,
-                    2 => 1,
-                    3 => 2,
-                    4 => 3,
-                    5 => 4,
-                    6 => 5,
-                    7 => 6,
-                    _ => self.step,
-                };
-            }
-            // 0,2,3,5,6,7 → 0..5
-            return match self.step {
-                0 => 0,
-                2 => 1,
-                3 => 2,
-                5 => 3,
-                6 => 4,
-                7 => 5,
-                _ => self.step,
-            };
-        }
-        if self.is_nightly() {
-            self.step
-        } else {
-            // 0,1,2,3,5,6,7 → 0..6
-            match self.step {
-                5 => 4,
-                6 => 5,
-                7 => 6,
-                s => s,
-            }
+        let has_modes = self.family.is_some_and(|f| f.has_modes());
+        match (self.is_apatch(), has_modes, self.is_nightly()) {
+            (true, _, true) => &[
+                Family,
+                Provider,
+                Version,
+                NightlySource,
+                Kpm,
+                Folder,
+                Confirm,
+                Flash,
+            ],
+            (true, _, false) => &[Family, Provider, Version, Kpm, Folder, Confirm, Flash],
+            (false, true, true) => &[
+                Family,
+                Mode,
+                Provider,
+                Version,
+                NightlySource,
+                Folder,
+                Confirm,
+                Flash,
+            ],
+            (false, true, false) => &[Family, Mode, Provider, Version, Folder, Confirm, Flash],
+            (false, false, true) => &[
+                Family,
+                Provider,
+                Version,
+                NightlySource,
+                Folder,
+                Confirm,
+                Flash,
+            ],
+            (false, false, false) => &[Family, Provider, Version, Folder, Confirm, Flash],
         }
     }
-
-    pub(crate) fn next(&mut self) {
-        match self.step {
-            0 => {
-                if let Some(f) = self.family
-                    && !f.has_modes()
-                {
-                    self.mode = None;
-                    self.step = 2;
-                    return;
-                }
-                self.step = 1;
-            }
-            1 => {
-                if self.is_skroot() {
-                    self.step = 5;
-                    return;
-                }
-                self.step = 2;
-            }
-            2 => {
-                if self.is_gki() {
-                    self.step = 5;
-                    return;
-                }
-                self.step = 3;
-            }
-            3 => {
-                if self.is_local() {
-                    self.step = 5;
-                    return;
-                }
-                if self.is_nightly() {
-                    self.step = 4;
-                    return;
-                }
-                if self.is_apatch() {
-                    self.step = 8;
-                    return;
-                }
-                self.step = 5;
-            }
-            4 => {
-                if self.is_apatch() {
-                    self.step = 8;
-                    return;
-                }
-                self.step = 5;
-            }
-            // Both APatch providers advance directly after optional KPM selection.
-            8 => self.step = 5,
-            5 => self.step = 6,
-            6 => self.step = 7,
-            _ => {}
-        }
+    fn step(&self) -> RootStep {
+        self.step
+    }
+    fn set_step(&mut self, step: RootStep) {
+        self.step = step;
     }
 
-    pub(crate) fn back(&mut self) {
+    fn can_next(&self) -> bool {
         match self.step {
-            1 => self.step = 0,
-            2 => {
-                if let Some(f) = self.family
-                    && !f.has_modes()
-                {
-                    self.step = 0;
-                    return;
-                }
-                self.step = 1;
-            }
-            3 => self.step = 2,
-            4 => self.step = 3,
-            5 => {
-                // Folder → whichever sub-step populated the source.
-                if self.is_skroot() {
-                    self.step = 1;
-                    return;
-                }
-                if self.is_gki() {
-                    self.step = 2;
-                    return;
-                }
-                if self.is_local() {
-                    self.step = 3;
-                    return;
-                }
-                if self.is_apatch() {
-                    self.step = 8;
-                    return;
-                }
-                if self.is_nightly() {
-                    self.step = 4;
-                    return;
-                }
-                self.step = 3;
-            }
-            6 => self.step = 5,
-            7 => self.step = 6,
-            8 => {
-                self.step = if self.is_nightly() { 4 } else { 3 };
-            }
-            _ => {}
-        }
-    }
-
-    pub(crate) fn can_next(&self) -> bool {
-        match self.step {
-            0 => self.family.is_some(),
-            1 => {
+            RootStep::Family => self.family.is_some(),
+            RootStep::Mode => {
                 if self.is_skroot() {
                     return self.skroot_flavor == Some(SkrootFlavor::Lite);
                 }
                 self.mode.is_some()
             }
-            2 => {
+            RootStep::Provider => {
                 if self.is_gki() {
                     self.file_path.is_some()
                 } else {
                     self.provider.is_some()
                 }
             }
-            3 => {
+            RootStep::Version => {
                 if self.is_local() {
                     self.file_path.is_some()
                         && (self.provider != Some(Provider::KernelSULocal)
@@ -462,7 +226,7 @@ impl RootWizard {
                     self.version.is_some()
                 }
             }
-            4 => match self.nightly_source {
+            RootStep::NightlySource => match self.nightly_source {
                 // ManualInput also needs the popup's run ID committed.
                 Some(NightlySource::AutoDetect) => true,
                 Some(NightlySource::ManualInput) => {
@@ -470,11 +234,10 @@ impl RootWizard {
                 }
                 None => false,
             },
-            5 => self.folder_path.is_some(),
-            6 => true,
+            RootStep::Folder => self.folder_path.is_some(),
             // KPM embedding is optional.
-            8 => true,
-            _ => false,
+            RootStep::Kpm | RootStep::Confirm => true,
+            RootStep::Flash => false,
         }
     }
 }

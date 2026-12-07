@@ -163,8 +163,9 @@ impl App {
                 Task::none()
             }
             RootMsg::RootNext => {
-                if (self.root.step == 3 && self.root.version == Some(VerChoice::Stable)
-                    || self.root.step == 4
+                if (self.root.step == RootStep::Version
+                    && self.root.version == Some(VerChoice::Stable)
+                    || self.root.step == RootStep::NightlySource
                         && self.root.nightly_source == Some(NightlySource::AutoDetect))
                     && !self.root.is_local()
                     && !self.root.is_gki()
@@ -187,7 +188,7 @@ impl App {
                         Provider::APatch => RootProvider::APatch,
                         Provider::FolkPatch => RootProvider::FolkPatch,
                     };
-                    let nightly = self.root.step == 4;
+                    let nightly = self.root.step == RootStep::NightlySource;
                     let Some(repo) = provider_repo(provider) else {
                         return Task::none();
                     };
@@ -227,7 +228,7 @@ impl App {
                         |e| Err(e.to_string()),
                     );
                 }
-                if self.root.step == 6 {
+                if self.root.step == RootStep::Confirm {
                     if self.root.needs_ksu_lkm_kernel_version() {
                         // Reserve the busy op before the blocking ADB probe so other
                         // starts cannot race it and a late `RootKernelVersionProbeDone`
@@ -264,7 +265,7 @@ impl App {
                 self.root.next();
                 // Skip the loader step when the model has a usable remembered
                 // loader; Back still lands on it.
-                if self.root.step == 5
+                if self.root.step == RootStep::Folder
                     && self.root.folder_path.is_none()
                     && let Some(path) = self.remembered_loader_for_model()
                 {
@@ -306,8 +307,9 @@ impl App {
             }
             RootMsg::RootReleaseConfirm => {
                 if !self.root.release_popup_open
-                    || !(self.root.step == 3 && self.root.version == Some(VerChoice::Stable)
-                        || self.root.step == 4
+                    || !(self.root.step == RootStep::Version
+                        && self.root.version == Some(VerChoice::Stable)
+                        || self.root.step == RootStep::NightlySource
                             && self.root.nightly_source == Some(NightlySource::AutoDetect))
                 {
                     return Task::none();
@@ -326,7 +328,7 @@ impl App {
                 }
                 self.root.release_popup_open = false;
                 self.root.next();
-                if self.root.step == 5
+                if self.root.step == RootStep::Folder
                     && self.root.folder_path.is_none()
                     && let Some(path) = self.remembered_loader_for_model()
                 {
@@ -429,7 +431,8 @@ impl App {
                 }
                 // The user may have gone Back off step 6; release the reservation
                 // and drop the result if the gate no longer applies.
-                if self.root.step != 6 || !self.root.needs_ksu_lkm_kernel_version() {
+                if self.root.step != RootStep::Confirm || !self.root.needs_ksu_lkm_kernel_version()
+                {
                     self.end_silent_op();
                     return Task::none();
                 }
@@ -466,7 +469,7 @@ impl App {
                     && self.root.is_gki()
                 {
                     self.root.mode = None;
-                    self.root.step = 1; // Mode step
+                    self.root.step = RootStep::Mode; // Mode step
                     self.error_msg = Some(tr_args!(
                         "model_unsupported",
                         model = self.device.model.as_str()
@@ -642,7 +645,7 @@ mod tests {
         for version in [VerChoice::Stable, VerChoice::Nightly] {
             let mut app = App {
                 root: RootWizard {
-                    step: 8,
+                    step: RootStep::Kpm,
                     family: Some(Family::APatch),
                     version: Some(version),
                     folder_path: Some("selected-loader".into()),
@@ -652,13 +655,13 @@ mod tests {
             };
             for provider in [Provider::APatch, Provider::FolkPatch, Provider::APatch] {
                 let _ = app.update_root(RootMsg::RootProvider(provider));
-                app.root.step = 8;
+                app.root.step = RootStep::Kpm;
                 let _ = app.update_root(RootMsg::RootNext);
-                assert_eq!(app.root.step, 5);
+                assert_eq!(app.root.step, RootStep::Folder);
                 let _ = app.update_root(RootMsg::RootBack);
-                assert_eq!(app.root.step, 8);
+                assert_eq!(app.root.step, RootStep::Kpm);
                 let _ = app.update_root(RootMsg::RootNext);
-                assert_eq!(app.root.step, 5);
+                assert_eq!(app.root.step, RootStep::Folder);
             }
         }
     }
@@ -675,7 +678,7 @@ mod tests {
     fn nightly_auto_opens_picker_and_pins_selected_run() {
         let mut app = App {
             root: RootWizard {
-                step: 4,
+                step: RootStep::NightlySource,
                 family: Some(Family::KernelSU),
                 mode: Some(RootMode::Lkm),
                 provider: Some(Provider::SukiSU),
@@ -687,7 +690,7 @@ mod tests {
         };
         let _ = app.update_root(RootMsg::RootNext);
         let request = app.root.release_request.unwrap();
-        assert_eq!(app.root.step, 4);
+        assert_eq!(app.root.step, RootStep::NightlySource);
         // A transport/API error must remain distinct from a successful empty response.
         let _ = app.update_root(RootMsg::RootReleasesLoaded(
             request,
@@ -696,7 +699,7 @@ mod tests {
         assert_eq!(app.root.release_error.as_deref(), Some("GitHub API 503"));
         assert!(app.root.release_selection.is_none());
         let _ = app.update_root(RootMsg::RootReleaseConfirm);
-        assert_eq!(app.root.step, 4);
+        assert_eq!(app.root.step, RootStep::NightlySource);
         let _ = app.update_root(RootMsg::RootNext);
         assert!(app.root.release_error.is_none());
         let retry_request = app.root.release_request.unwrap();
@@ -708,7 +711,7 @@ mod tests {
         let _ = app.update_root(RootMsg::RootReleasesLoaded(retry_request, Ok(Vec::new())));
         assert!(app.root.release_error.is_none());
         let _ = app.update_root(RootMsg::RootReleaseConfirm);
-        assert_eq!(app.root.step, 4);
+        assert_eq!(app.root.step, RootStep::NightlySource);
         let _ = app.update_root(RootMsg::RootNext);
         let request = app.root.release_request.unwrap();
         let _ = app.update_root(RootMsg::RootReleasesLoaded(
@@ -722,27 +725,27 @@ mod tests {
         ));
         let _ = app.update_root(RootMsg::RootReleaseConfirm);
         assert_eq!(app.root.run_id.as_deref(), Some("123"));
-        assert_eq!(app.root.step, 5);
+        assert_eq!(app.root.step, RootStep::Folder);
         let _ = app.update_root(RootMsg::RootProvider(Provider::KernelSULocal));
         assert!(app.root.run_id.is_none());
         assert!(!app.root.needs_ksu_lkm_kernel_version());
-        app.root.step = 3;
+        app.root.step = RootStep::Version;
         app.root.file_path = Some("manager.apk".into());
         assert!(!app.root.can_next());
         app.root.ksuinit_path = Some("ksuinit".into());
         app.root.module_path = Some("kernelsu.ko".into());
         assert!(app.root.can_next());
         app.root.next();
-        assert_eq!(app.root.step, 5);
+        assert_eq!(app.root.step, RootStep::Folder);
         app.root.back();
-        assert_eq!(app.root.step, 3);
+        assert_eq!(app.root.step, RootStep::Version);
     }
 
     #[test]
     fn stable_next_requires_a_published_release_and_pins_the_selection() {
         let mut app = App {
             root: RootWizard {
-                step: 3,
+                step: RootStep::Version,
                 family: Some(Family::Magisk),
                 mode: Some(RootMode::Lkm),
                 provider: Some(Provider::Magisk),
@@ -755,7 +758,7 @@ mod tests {
         let _ = app.update_root(RootMsg::RootNext);
         let request = app.root.release_request.expect("release request");
         assert!(app.root.release_popup_open);
-        assert_eq!(app.root.step, 3);
+        assert_eq!(app.root.step, RootStep::Version);
 
         let _ = app.update_root(RootMsg::RootReleasesLoaded(
             request,
@@ -779,7 +782,7 @@ mod tests {
         let _ = app.update_root(RootMsg::RootReleaseSelect(1));
         let _ = app.update_root(RootMsg::RootReleaseConfirm);
         assert_eq!(app.root.release_tag.as_deref(), Some("v1.9.0"));
-        assert_eq!(app.root.step, 5);
+        assert_eq!(app.root.step, RootStep::Folder);
         assert!(!app.root.release_popup_open);
     }
 
@@ -803,7 +806,7 @@ mod tests {
             app.error_msg = None;
             let _ = app.update_konabess(KonaBessMsg::KonaBessNext);
             assert!(!app.operation.is_running());
-            assert_eq!(app.konabess.step, 0);
+            assert_eq!(app.konabess.step, KonaBessStep::Loader);
             assert!(app.error_msg.is_some());
         }
         for model in ["TB323FU", "TB324ZC"] {
@@ -820,7 +823,7 @@ mod tests {
             mode: Some(RootMode::Lkm),
             provider: Some(Provider::KernelSU),
             version: Some(VerChoice::Stable),
-            step: 6,
+            step: RootStep::Confirm,
             ..RootWizard::default()
         }
     }
@@ -870,7 +873,7 @@ mod tests {
         let _task = app.update_root(RootMsg::RootKernelVersionProbeDone(Some("6.1".to_string())));
         assert!(!app.operation.is_running());
         assert!(app.root.kernel_version.is_none());
-        assert_eq!(app.root.step, 6);
+        assert_eq!(app.root.step, RootStep::Confirm);
         assert!(!app.root.kernel_version_popup_open);
     }
 
@@ -894,7 +897,7 @@ mod tests {
             ),
             root: {
                 let mut w = ksu_lkm_confirm_wizard();
-                w.step = 7;
+                w.step = RootStep::Flash;
                 w.kernel_version = Some("6.1".to_string());
                 w
             },
@@ -905,7 +908,7 @@ mod tests {
         assert_eq!(app.operation.view(), Some(View::Root));
         assert_eq!(app.operation.steps.len(), 2);
         assert_eq!(app.root.kernel_version.as_deref(), Some("6.1"));
-        assert_eq!(app.root.step, 7);
+        assert_eq!(app.root.step, RootStep::Flash);
     }
 
     #[test]
@@ -914,7 +917,7 @@ mod tests {
             operation: OperationExecution::fixture(true, Some(View::Root), Vec::new(), 0, None),
             root: {
                 let mut w = ksu_lkm_confirm_wizard();
-                w.step = 5; // user backed out during probe
+                w.step = RootStep::Folder; // user backed out during probe
                 w
             },
             ..App::default()
@@ -923,7 +926,7 @@ mod tests {
         assert!(!app.operation.is_running());
         assert_eq!(app.operation.view(), None);
         assert!(app.root.kernel_version.is_none());
-        assert_eq!(app.root.step, 5);
+        assert_eq!(app.root.step, RootStep::Folder);
     }
 
     #[test]
@@ -938,7 +941,7 @@ mod tests {
         assert_eq!(app.operation.view(), None);
         assert!(app.root.kernel_version_popup_open);
         assert!(app.root.kernel_version.is_none());
-        assert_eq!(app.root.step, 6);
+        assert_eq!(app.root.step, RootStep::Confirm);
     }
 
     #[test]
@@ -956,7 +959,7 @@ mod tests {
         };
         let _task = app.update_root(RootMsg::RootKernelVersionProbeDone(Some("6.1".to_string())));
         assert_eq!(app.root.kernel_version.as_deref(), Some("6.1"));
-        assert_eq!(app.root.step, 7);
+        assert_eq!(app.root.step, RootStep::Flash);
         assert!(!app.operation.is_running());
         assert_eq!(app.operation.view(), None);
         assert!(app.error_msg.is_some());
@@ -970,7 +973,7 @@ mod tests {
                 let mut w = ksu_lkm_confirm_wizard();
                 w.kernel_version = Some("6.1".to_string());
                 w.folder_path = Some("C:/no/such/loader.melf".to_string());
-                w.step = 7;
+                w.step = RootStep::Flash;
                 w
             },
             ..App::default()

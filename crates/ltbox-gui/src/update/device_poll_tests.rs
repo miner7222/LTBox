@@ -1,4 +1,7 @@
-use crate::{App, ConnectionStatus, DevicePollResult, Message};
+use crate::{
+    App, ConnectionStatus, DevicePollResult, DumpPartsStep, DumpPhysStep, FlashPartsStep,
+    FlashPhysStep, Message, SimpleFlashStep,
+};
 
 fn rollback_floors() -> ltbox_patch::rollback::FastbootRollbackFloors {
     ltbox_patch::rollback::FastbootRollbackFloors {
@@ -255,11 +258,11 @@ fn blank_serial_fastboot_poll_does_not_prove_a_device_swap() {
 fn disconnect_invalidates_partition_selection() {
     let mut app = App::default();
     app.device.connection = ConnectionStatus::Edl;
-    app.flash_parts.step = 2;
-    app.dump_parts.step = 1;
+    app.flash_parts.step = FlashPartsStep::Confirm;
+    app.dump_parts.step = DumpPartsStep::Select;
     app.apply_device_snapshot(DevicePollResult::default());
-    assert_eq!(app.flash_parts.step, 0);
-    assert_eq!(app.dump_parts.step, 0);
+    assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
+    assert_eq!(app.dump_parts.step, DumpPartsStep::Loader);
 }
 
 #[test]
@@ -277,11 +280,11 @@ fn advanced_results_survive_device_changes_until_start_over() {
             app.apply_device_snapshot(full_poll("A", ConnectionStatus::Edl));
             app.current_view = View::Advanced;
             app.advanced_wizard_open = wizard;
-            app.flash_parts.step = 3;
-            app.dump_parts.step = 2;
-            app.dump_phys.step = 2;
-            app.flash_phys.step = 3;
-            app.simple_flash.step = 2;
+            app.flash_parts.step = FlashPartsStep::Exec;
+            app.dump_parts.step = DumpPartsStep::Exec;
+            app.dump_phys.step = DumpPhysStep::Exec;
+            app.flash_phys.step = FlashPhysStep::Exec;
+            app.simple_flash.step = SimpleFlashStep::Exec;
             if success {
                 app.end_op();
             } else {
@@ -290,19 +293,19 @@ fn advanced_results_survive_device_changes_until_start_over() {
             app.apply_device_snapshot(DevicePollResult::default());
             app.apply_device_snapshot(full_poll("B", ConnectionStatus::Fastboot));
             assert_eq!(app.advanced_wizard_open, wizard);
-            assert_eq!(app.flash_parts.step, 3);
-            assert_eq!(app.dump_parts.step, 2);
-            assert_eq!(app.dump_phys.step, 2);
-            assert_eq!(app.flash_phys.step, 3);
-            assert_eq!(app.simple_flash.step, 2);
+            assert_eq!(app.flash_parts.step, FlashPartsStep::Exec);
+            assert_eq!(app.dump_parts.step, DumpPartsStep::Exec);
+            assert_eq!(app.dump_phys.step, DumpPhysStep::Exec);
+            assert_eq!(app.flash_phys.step, FlashPhysStep::Exec);
+            assert_eq!(app.simple_flash.step, SimpleFlashStep::Exec);
             let _ = app.update(Message::StartOver);
             assert_eq!(app.current_view, View::Advanced);
             assert_eq!(app.advanced_wizard_open, AdvancedWizardOpen::None);
-            assert_eq!(app.flash_parts.step, 0);
-            assert_eq!(app.dump_parts.step, 0);
-            assert_eq!(app.dump_phys.step, 0);
-            assert_eq!(app.flash_phys.step, 0);
-            assert_eq!(app.simple_flash.step, 0);
+            assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
+            assert_eq!(app.dump_parts.step, DumpPartsStep::Loader);
+            assert_eq!(app.dump_phys.step, DumpPhysStep::Loader);
+            assert_eq!(app.flash_phys.step, FlashPhysStep::Loader);
+            assert_eq!(app.simple_flash.step, SimpleFlashStep::Source);
         }
     }
 }
@@ -311,9 +314,9 @@ fn advanced_results_survive_device_changes_until_start_over() {
 fn device_change_still_invalidates_partition_scans_before_execution() {
     let mut app = App::default();
     app.apply_device_snapshot(full_poll("A", ConnectionStatus::Edl));
-    app.flash_parts.step = 2;
-    app.dump_parts.step = 1;
+    app.flash_parts.step = FlashPartsStep::Confirm;
+    app.dump_parts.step = DumpPartsStep::Select;
     app.apply_device_snapshot(full_poll("B", ConnectionStatus::Fastboot));
-    assert_eq!(app.flash_parts.step, 0);
-    assert_eq!(app.dump_parts.step, 0);
+    assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
+    assert_eq!(app.dump_parts.step, DumpPartsStep::Loader);
 }

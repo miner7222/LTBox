@@ -357,13 +357,13 @@ fn a_remembered_loader_skips_the_step_and_back_reopens_it() {
     let _ = app.update(Message::Unroot(UnrootMsg::UnrootNext));
 
     // Method (0) → loader filled in → folder (2), skipping the loader step.
-    assert_eq!(app.unroot.step, 2);
+    assert_eq!(app.unroot.step, UnrootStep::Folder);
     assert_eq!(app.unroot.loader_path.as_deref(), Some(remembered.as_str()));
 
     // Back lands on the skipped step so the user can still change it.
     let _ = app.update(Message::Unroot(UnrootMsg::UnrootBack));
-    assert_eq!(app.unroot.step, 1);
-    assert_eq!(UNROOT_STEPS[1], "edl_loader_label");
+    assert_eq!(app.unroot.step, UnrootStep::Loader);
+    assert_eq!(UnrootStep::Loader.label_key(), "edl_loader_label");
 
     // A different loader chosen there sticks: Next must not re-skip and
     // re-apply the remembered one on the way forward.
@@ -390,7 +390,7 @@ fn without_a_remembered_loader_the_step_is_shown() {
     };
     app.unroot.unroot_type = Some(UnrootType::MagiskLkm);
     let _ = app.update(Message::Unroot(UnrootMsg::UnrootNext));
-    assert_eq!(app.unroot.step, 1);
+    assert_eq!(app.unroot.step, UnrootStep::Loader);
     assert!(app.unroot.loader_path.is_none());
     assert!(!app.unroot.can_next());
 }
@@ -944,9 +944,9 @@ fn advanced_in_progress_gates_partition_table_on_edl() {
         advanced_wizard_open: AdvancedWizardOpen::FlashPhys,
         ..App::default()
     };
-    app.flash_phys.step = FLASH_PHYS_STEPS.len() - 2; // Confirm
+    app.flash_phys.step = FlashPhysStep::Confirm;
     assert!(app.advanced_in_progress());
-    app.flash_phys.step = 1; // Select
+    app.flash_phys.step = FlashPhysStep::Select;
     assert!(!app.advanced_in_progress());
     app.advanced_wizard_open = AdvancedWizardOpen::DumpPhys;
     assert!(!app.advanced_in_progress());
@@ -959,11 +959,11 @@ fn advanced_in_progress_gates_partition_table_on_edl() {
         advanced_wizard_open: AdvancedWizardOpen::SimpleFlash,
         ..App::default()
     };
-    app.simple_flash.step = 1; // Confirm
+    app.simple_flash.step = SimpleFlashStep::Confirm;
     assert!(app.advanced_in_progress());
-    app.simple_flash.step = 2; // Exec / result
+    app.simple_flash.step = SimpleFlashStep::Exec;
     assert!(app.advanced_in_progress());
-    app.simple_flash.step = 0; // Intro
+    app.simple_flash.step = SimpleFlashStep::Source;
     assert!(!app.advanced_in_progress());
 }
 
@@ -1054,20 +1054,20 @@ fn every_operation_phase_label_exists_in_every_locale() {
 #[test]
 fn flash_wizard_next_back_round_trip() {
     let mut w = FlashWizard::default();
-    assert_eq!(w.step, 0);
+    assert_eq!(w.step(), FlashStep::Region);
     // Can't advance without a region selected.
     assert!(!w.can_next());
     w.region_selection = Some(FlashRegionSelection::Manual(DeviceRegion::Prc));
     w.device_region = Some(DeviceRegion::Prc);
     assert!(w.can_next());
     w.next();
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step(), FlashStep::Target);
     w.back();
-    assert_eq!(w.step, 0);
+    assert_eq!(w.step(), FlashStep::Region);
     // Reset wipes every field.
     w.next();
     w.reset();
-    assert_eq!(w.step, 0);
+    assert_eq!(w.step(), FlashStep::Region);
     assert!(w.region_selection.is_none());
     assert!(w.device_region.is_none());
 }
@@ -1086,7 +1086,7 @@ fn flash_region_auto_lookup_is_user_initiated() {
     assert!(app.flash_serial_prompt.is_none());
 
     drop(app.update_flash(FlashMsg::FlashNext));
-    assert_eq!(app.flash.step, 0);
+    assert_eq!(app.flash.step(), FlashStep::Region);
     assert!(app.flash_serial_prompt.is_some());
 
     drop(app.update_flash(FlashMsg::FlashSerialPromptSkip));
@@ -1097,7 +1097,6 @@ fn flash_region_auto_lookup_is_user_initiated() {
 #[test]
 fn flash_confirm_requires_loader_when_folder_has_none() {
     let mut w = FlashWizard {
-        step: 4,
         firmware_folder: Some("firmware".to_string()),
         firmware_identity: Some(FirmwareIdentity {
             efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
@@ -1108,6 +1107,7 @@ fn flash_confirm_requires_loader_when_folder_has_none() {
         loader_required: true,
         ..Default::default()
     };
+    w.set_step(FlashStep::Confirm);
     assert!(!w.can_next());
 
     w.loader_override = Some("prog_firehose.elf".to_string());
@@ -1118,37 +1118,36 @@ fn flash_confirm_requires_loader_when_folder_has_none() {
 fn confirm_step_is_the_step_before_exec() {
     // Linear (trait default): confirm = step_count - 2, exec = -1.
     let mut f = FlashWizard::default();
-    let confirm = f.step_count() - 2;
-    f.step = 0;
+    f.set_step(FlashStep::Region);
     assert!(!f.is_on_confirm_step());
-    f.step = confirm;
+    f.set_step(FlashStep::Confirm);
     assert!(f.is_on_confirm_step());
     assert!(!f.is_in_exec());
-    f.step = f.step_count() - 1;
+    f.set_step(FlashStep::Flash);
     assert!(!f.is_on_confirm_step());
     assert!(f.is_in_exec());
 
     // SysUpdate step count flexes with rescue mode; confirm still tracks
     // step_count - 2 on both the compact and the longer rescue flow.
     let mut s = SysUpdateWizard::default();
-    s.step = s.step_count() - 2; // compact: confirm = step 1
+    s.set_step(SysUpdateStep::Confirm); // compact: Action, Confirm, Exec
     assert!(s.is_on_confirm_step());
     s.action = Some(SysUpdateAction::Rescue);
-    s.step = s.step_count() - 2; // rescue: confirm = step 2
+    s.set_step(SysUpdateStep::Confirm); // rescue: Action, Loader, Confirm, Exec
     assert!(s.is_on_confirm_step());
-    s.step = 1; // rescue folder step — not confirm
+    s.set_step(SysUpdateStep::Loader); // rescue loader step — not confirm
     assert!(!s.is_on_confirm_step());
 
     // Root is non-linear: confirm = step 6, exec = step 7.
     let mut r = RootWizard {
-        step: 6,
+        step: RootStep::Confirm,
         ..Default::default()
     };
     assert!(r.is_on_confirm_step());
-    r.step = 7;
+    r.step = RootStep::Flash;
     assert!(!r.is_on_confirm_step());
     assert!(r.is_in_exec());
-    r.step = 0;
+    r.step = RootStep::Family;
     assert!(!r.is_on_confirm_step());
 }
 
@@ -1159,16 +1158,16 @@ fn root_wizard_kernelsu_lkm_path() {
         ..RootWizard::default()
     };
     w.next(); // 0 → 1 (Mode)
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step, RootStep::Mode);
     w.mode = Some(RootMode::Lkm);
     w.next(); // 1 → 2 (Provider)
-    assert_eq!(w.step, 2);
+    assert_eq!(w.step, RootStep::Provider);
     w.provider = Some(Provider::KernelSU);
     w.next(); // 2 → 3 (Version)
-    assert_eq!(w.step, 3);
+    assert_eq!(w.step, RootStep::Version);
     w.version = Some(VerChoice::Stable);
     w.next(); // Stable skips NightlySource, jumps to Confirm (5)
-    assert_eq!(w.step, 5);
+    assert_eq!(w.step, RootStep::Folder);
 }
 
 #[test]
@@ -1179,7 +1178,7 @@ fn root_wizard_kernelsu_lkm_requires_kernel_version_before_exec() {
         provider: Some(Provider::KernelSU),
         version: Some(VerChoice::Stable),
         folder_path: Some("firmware".to_string()),
-        step: 6,
+        step: RootStep::Confirm,
         ..RootWizard::default()
     };
 
@@ -1195,7 +1194,7 @@ fn root_wizard_magisk_skips_mode() {
         ..RootWizard::default()
     };
     w.next(); // 0 → 2 directly (Magisk has no modes)
-    assert_eq!(w.step, 2);
+    assert_eq!(w.step, RootStep::Provider);
 }
 
 #[test]
@@ -1205,17 +1204,17 @@ fn root_wizard_skroot_lite_skips_provider_version() {
         ..RootWizard::default()
     };
     w.next(); // 0 → 1 (Lite / Pro)
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step, RootStep::Mode);
     assert!(!w.can_next());
     w.skroot_flavor = Some(SkrootFlavor::Pro);
     assert!(!w.can_next());
     w.skroot_flavor = Some(SkrootFlavor::Lite);
     assert!(w.can_next());
     w.next(); // 1 → 5 (Loader)
-    assert_eq!(w.step, 5);
-    assert_eq!(w.display_step(), 2);
+    assert_eq!(w.step, RootStep::Folder);
+    assert_eq!(w.step_index(), 2);
     w.back(); // 5 → 1
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step, RootStep::Mode);
 }
 
 /// Only a tool that writes to the device ends on "Flash"; file tools and the
@@ -1236,7 +1235,11 @@ fn advanced_wizard_names_its_last_step_flash_only_for_device_writes() {
         } else {
             "sysupdate_step_execute"
         };
-        assert_eq!(w.steps().last(), Some(&expected), "{action:?}");
+        assert_eq!(
+            w.steps().last().map(|step| step.label_key()),
+            Some(expected),
+            "{action:?}"
+        );
     }
 }
 
@@ -1245,14 +1248,14 @@ fn image_info_wizard_runs_after_multi_image_selection() {
     let mut w = AdvWizard::default();
     w.open(AdvAction::ImageInfo);
 
-    assert_eq!(w.steps(), &["adv_step_source", "adv_step_info"]);
+    assert_eq!(w.steps(), &[AdvStep::Source, AdvStep::Info]);
     assert!(!w.is_confirm_step());
     assert!(!w.can_next());
 
     w.file_paths = vec!["boot.img".into(), "vbmeta.img".into()];
     assert!(w.can_next());
     w.next();
-    assert_eq!(w.step, w.exec_step());
+    assert!(w.is_in_exec());
 }
 
 #[test]
@@ -1369,9 +1372,10 @@ fn flash_keep_data_preserves_confirm_country_override() {
 #[test]
 fn flash_confirm_country_popup_dismiss_stays_on_confirm() {
     let mut app = App {
-        flash: FlashWizard {
-            step: 4,
-            ..FlashWizard::default()
+        flash: {
+            let mut flash = FlashWizard::default();
+            flash.set_step(FlashStep::Confirm);
+            flash
         },
         country_popup_open: true,
         wf_config: WorkflowConfig {
@@ -1384,7 +1388,7 @@ fn flash_confirm_country_popup_dismiss_stays_on_confirm() {
     let _ = app.update(Message::DismissCountryPopup);
 
     assert!(!app.country_popup_open);
-    assert_eq!(app.flash.step, 4);
+    assert_eq!(app.flash.step(), FlashStep::Confirm);
 }
 
 #[test]
@@ -1394,11 +1398,11 @@ fn sysupdate_wizard_gate_requires_action() {
     w.action = Some(SysUpdateAction::Disable);
     assert!(w.can_next());
     w.next();
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step(), SysUpdateStep::Confirm);
     w.next();
     w.next();
-    // Caps at len - 1.
-    assert_eq!(w.step, SYSUPDATE_STEPS_COMPACT.len() - 1);
+    // Caps at the last step.
+    assert_eq!(w.step(), SysUpdateStep::Exec);
 }
 
 #[test]
@@ -1409,7 +1413,7 @@ fn flash_parts_wizard_requires_selection() {
     // Step 0 only needs a loader picked.
     assert!(w.can_next());
     w.next();
-    assert_eq!(w.step, 1);
+    assert_eq!(w.step, FlashPartsStep::Select);
     // Step 1: need at least one row with a resolvable action.
     w.rows.push(FlashPartRow {
         lun: 0,
@@ -1434,7 +1438,7 @@ fn flash_parts_wizard_requires_selection() {
 #[test]
 fn partition_checkbox_cycles_without_picker_and_blocks_incomplete_writes() {
     let mut app = App::default();
-    app.flash_parts.step = 1;
+    app.flash_parts.step = FlashPartsStep::Select;
     app.flash_parts.rows.push(FlashPartRow {
         lun: 0,
         label: "userdata".into(),
@@ -1455,7 +1459,7 @@ fn partition_checkbox_cycles_without_picker_and_blocks_incomplete_writes() {
     let mut incomplete = app.flash_parts.rows[0].clone();
     incomplete.state = FlashRowState::Write;
     app.flash_parts.rows.push(incomplete);
-    for step in [1, 2] {
+    for step in [FlashPartsStep::Select, FlashPartsStep::Confirm] {
         app.flash_parts.step = step;
         assert!(!app.flash_parts.can_next());
     }
@@ -1479,7 +1483,7 @@ fn partition_confirmation_cancel_restores_only_transitional_entry_modes() {
             current_view: View::Advanced,
             advanced_wizard_open: AdvancedWizardOpen::FlashParts,
             flash_parts: FlashPartsWizard {
-                step: 2,
+                step: FlashPartsStep::Confirm,
                 loader_path: Some(loader.path().to_string_lossy().into_owned()),
                 entry_connection: Some(entry),
                 ..Default::default()
@@ -1508,14 +1512,14 @@ fn advanced_partition_tables_started_in_edl_keep_back_without_rebooting() {
         },
         advanced_wizard_open: AdvancedWizardOpen::FlashParts,
         flash_parts: FlashPartsWizard {
-            step: 1,
+            step: FlashPartsStep::Select,
             entry_connection: Some(ConnectionStatus::Edl),
             ..FlashPartsWizard::default()
         },
         ..App::default()
     };
     let _task = flash_app.update_flash_parts(FlashPartsMsg::FlashPartsBack);
-    assert_eq!(flash_app.flash_parts.step, 0);
+    assert_eq!(flash_app.flash_parts.step, FlashPartsStep::Loader);
     assert!(!flash_app.operation.is_running());
     assert_eq!(
         flash_app.advanced_wizard_open,
@@ -1529,14 +1533,14 @@ fn advanced_partition_tables_started_in_edl_keep_back_without_rebooting() {
         },
         advanced_wizard_open: AdvancedWizardOpen::DumpParts,
         dump_parts: DumpPartsWizard {
-            step: 1,
+            step: DumpPartsStep::Select,
             entry_connection: Some(ConnectionStatus::Edl),
             ..DumpPartsWizard::default()
         },
         ..App::default()
     };
     let _task = dump_app.update_dump_parts(DumpPartsMsg::DumpPartsBack);
-    assert_eq!(dump_app.dump_parts.step, 0);
+    assert_eq!(dump_app.dump_parts.step, DumpPartsStep::Loader);
     assert!(!dump_app.operation.is_running());
     assert_eq!(dump_app.advanced_wizard_open, AdvancedWizardOpen::DumpParts);
 }
@@ -1575,7 +1579,7 @@ fn advanced_partition_tables_started_elsewhere_cancel_and_schedule_system_reboot
             ..Default::default()
         },
         flash_parts: FlashPartsWizard {
-            step: 1,
+            step: FlashPartsStep::Select,
             loader_path: Some(loader_path.clone()),
             entry_connection: Some(ConnectionStatus::Adb),
             ..FlashPartsWizard::default()
@@ -1595,7 +1599,7 @@ fn advanced_partition_tables_started_elsewhere_cancel_and_schedule_system_reboot
         },
         advanced_wizard_open: AdvancedWizardOpen::DumpParts,
         dump_parts: DumpPartsWizard {
-            step: 1,
+            step: DumpPartsStep::Select,
             loader_path: Some(loader_path),
             entry_connection: Some(ConnectionStatus::Fastboot),
             ..DumpPartsWizard::default()
@@ -1634,22 +1638,22 @@ fn busy_progress_dialog_shows_only_without_inline_log_surface() {
 
     app.current_view = View::Advanced;
     app.advanced_wizard_open = AdvancedWizardOpen::FlashParts;
-    app.flash_parts.step = 0;
+    app.flash_parts.step = FlashPartsStep::Loader;
     assert!(app.should_show_busy_progress_dialog());
 
-    app.flash_parts.step = 3;
+    app.flash_parts.step = FlashPartsStep::Exec;
     assert!(!app.should_show_busy_progress_dialog());
 
     app.advanced_wizard_open = AdvancedWizardOpen::DumpParts;
-    app.dump_parts.step = 0;
+    app.dump_parts.step = DumpPartsStep::Loader;
     assert!(app.should_show_busy_progress_dialog());
 
-    app.dump_parts.step = 2;
+    app.dump_parts.step = DumpPartsStep::Exec;
     assert!(!app.should_show_busy_progress_dialog());
 
     app.advanced_wizard_open = AdvancedWizardOpen::None;
     app.current_view = View::Flash;
-    app.flash.step = FLASH_STEPS.len() - 1;
+    app.flash.set_step(FlashStep::Flash);
     assert!(!app.should_show_busy_progress_dialog());
 }
 
@@ -1661,7 +1665,7 @@ fn konabess_inspection_uses_busy_dialog_and_flash_uses_inline_exec_surface() {
         ..App::default()
     };
 
-    app.konabess.step = 0;
+    app.konabess.step = KonaBessStep::Loader;
     assert!(!app.current_view_has_inline_exec_surface());
     assert!(app.should_show_busy_progress_dialog());
     assert_eq!(
@@ -1669,7 +1673,7 @@ fn konabess_inspection_uses_busy_dialog_and_flash_uses_inline_exec_surface() {
         Some(app.t("busy_konabess_inspection"))
     );
 
-    app.konabess.step = 3;
+    app.konabess.step = KonaBessStep::Apply;
     assert!(app.current_view_has_inline_exec_surface());
     assert!(!app.should_show_busy_progress_dialog());
 }
@@ -1851,11 +1855,14 @@ fn manual_rollback_cycle_leaves_unparsable_text_alone() {
 fn manual_rollback_requires_valid_confirm() {
     install_core_translator(Language::En);
     let mut app = App {
-        flash: FlashWizard {
-            step: 4,
-            firmware_folder: Some("firmware".into()),
-            firmware_rollback_indices: Some((Ok(100), Ok(200))),
-            ..FlashWizard::default()
+        flash: {
+            let mut flash = FlashWizard {
+                firmware_folder: Some("firmware".into()),
+                firmware_rollback_indices: Some((Ok(100), Ok(200))),
+                ..FlashWizard::default()
+            };
+            flash.set_step(FlashStep::Confirm);
+            flash
         },
         wf_config: WorkflowConfig {
             modify_rollback: RollbackSetting::Off,
@@ -1979,7 +1986,7 @@ fn shared_execution_failure_owns_error_presentation() {
         ..App::default()
     };
     app.current_view = View::Flash;
-    app.flash.step = FLASH_STEPS.len() - 1;
+    app.flash.set_step(FlashStep::Flash);
     assert!(!app.should_show_error_banner());
 
     app.current_view = View::Dashboard;
@@ -1987,7 +1994,7 @@ fn shared_execution_failure_owns_error_presentation() {
 
     app.current_view = View::Advanced;
     app.adv_wizard.open(AdvAction::ImageInfo);
-    app.adv_wizard.step = app.adv_wizard.exec_step();
+    app.adv_wizard.set_step(AdvStep::Info);
     assert!(app.should_show_error_banner());
 }
 
@@ -1999,7 +2006,7 @@ fn non_operation_error_on_execution_surface_stays_global() {
         operation_error: None,
         ..App::default()
     };
-    app.flash.step = FLASH_STEPS.len() - 1;
+    app.flash.set_step(FlashStep::Flash);
 
     assert!(app.should_show_error_banner());
 }

@@ -1,5 +1,6 @@
 use crate::{
-    App, ConnectionStatus, DevicePollResult, KonaBessPrepared, Message, OperationExecution, View,
+    App, ConnectionStatus, DevicePollResult, KonaBessPrepared, Message, OperationExecution,
+    RootStep, UnrootStep, View,
 };
 
 fn poll(serial: &str, model: &str) -> DevicePollResult {
@@ -97,7 +98,7 @@ fn navigation_and_ui_only_selection_apply_without_waiting_for_poll() {
     let mut app = App {
         current_view: View::Dashboard,
         root: crate::RootWizard {
-            step: 3,
+            step: RootStep::Version,
             family: Some(crate::Family::Magisk),
             ..crate::RootWizard::default()
         },
@@ -112,7 +113,7 @@ fn navigation_and_ui_only_selection_apply_without_waiting_for_poll() {
 
     assert_eq!(app.current_view, View::Root);
     assert!(app.queries.poll_deferred.is_empty());
-    assert_eq!(app.root.step, 0);
+    assert_eq!(app.root.step, RootStep::Family);
     assert!(app.root.family.is_none());
     assert_eq!(app.device.serial, "");
 
@@ -125,7 +126,7 @@ fn navigation_and_ui_only_selection_apply_without_waiting_for_poll() {
     assert_eq!(app.device.serial, "stale");
     assert_eq!(app.device.model, "stale-model");
     assert!(app.queries.poll_deferred.is_empty());
-    assert_eq!(app.root.step, 0);
+    assert_eq!(app.root.step, RootStep::Family);
     assert!(app.root.family.is_none());
 }
 
@@ -146,13 +147,13 @@ fn ordinary_wizard_next_is_immediate_but_final_next_waits_for_poll() {
     let _ = app.update(Message::PollDevice);
 
     let _ = app.update(Message::Unroot(crate::UnrootMsg::UnrootNext));
-    assert_eq!(app.unroot.step, 1);
+    assert_eq!(app.unroot.step, UnrootStep::Loader);
     assert!(app.queries.poll_deferred.is_empty());
 
-    app.unroot.step = 3;
+    app.unroot.step = UnrootStep::Confirm;
     let task = app.update(Message::Unroot(crate::UnrootMsg::UnrootNext));
     assert_eq!(task.units(), 0);
-    assert_eq!(app.unroot.step, 3);
+    assert_eq!(app.unroot.step, UnrootStep::Confirm);
     assert_eq!(app.queries.poll_deferred.len(), 1);
 }
 
@@ -250,7 +251,8 @@ mod device_choice_activation {
     use crate::device_choice::test_target::{self, Call};
     use crate::device_choice::{ChoiceId, DeviceChoice, DeviceChoiceState, MultiDeviceState};
     use crate::{
-        App, ConnectionStatus, DeviceChoiceMsg, DevicePollResult, Message, OperationExecution,
+        App, ConnectionStatus, DeviceChoiceMsg, DevicePollResult, DumpPartsStep, FlashPartsStep,
+        FlashStep, KonaBessStep, Message, OperationExecution, Wizard,
     };
     use ltbox_device::selection::{
         DeviceMode, TargetIdentity, UsbCandidate, UsbLocation, UsbSelectionError,
@@ -618,11 +620,11 @@ mod device_choice_activation {
         let both = [adb("A", 1), adb("B", 2)];
         let mut app = chosen_a_and_read();
         // State read from A while it was the target.
-        app.konabess.step = 1;
+        app.konabess.step = KonaBessStep::Table;
         app.konabess.prepared = Some(super::prepared());
-        app.flash_parts.step = 1;
-        app.dump_parts.step = 1;
-        app.flash.step = 2;
+        app.flash_parts.step = FlashPartsStep::Select;
+        app.dump_parts.step = DumpPartsStep::Select;
+        app.flash.set_step(FlashStep::Data);
         app.flash.device_region = Some(crate::DeviceRegion::Prc);
         app.root.kernel_version = Some("6.1".to_string());
         app.reboot_confirm_target = Some(crate::RebootTarget::System);
@@ -635,10 +637,10 @@ mod device_choice_activation {
         assert!(app.device.serial.is_empty());
         assert!(app.device_block_reason().is_some());
         assert!(app.konabess.prepared.is_none());
-        assert_eq!(app.konabess.step, 0);
-        assert_eq!(app.flash_parts.step, 0);
-        assert_eq!(app.dump_parts.step, 0);
-        assert_eq!(app.flash.step, 0);
+        assert_eq!(app.konabess.step, KonaBessStep::Loader);
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
+        assert_eq!(app.dump_parts.step, DumpPartsStep::Loader);
+        assert_eq!(app.flash.step(), FlashStep::Region);
         assert_eq!(app.flash.device_region, None);
         assert_eq!(app.root.kernel_version, None);
         assert_eq!(app.reboot_confirm_target, None);
@@ -719,7 +721,7 @@ mod device_choice_activation {
                 error: None,
             },
         )));
-        assert_eq!(app.dump_parts.step, 1);
+        assert_eq!(app.dump_parts.step, DumpPartsStep::Select);
         assert_eq!(app.device.connection, ConnectionStatus::Edl);
         assert_eq!(app.device_choice.state, MultiDeviceState::Chosen);
         assert_eq!(

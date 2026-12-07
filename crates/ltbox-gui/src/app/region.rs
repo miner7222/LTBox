@@ -9,7 +9,7 @@ impl App {
     /// step requires a pick before advancing.
     pub(crate) fn set_flash_firmware_folder(&mut self, path: String) {
         let was_after_folder = matches!(
-            self.flash.current_step(),
+            self.flash.step(),
             FlashStep::Bootloader | FlashStep::Confirm
         );
         self.flash.reset_firmware_identity();
@@ -61,7 +61,7 @@ impl App {
         if self.is_prc_only() {
             self.flash.region_selection = Some(FlashRegionSelection::Manual(DeviceRegion::Prc));
             self.flash.device_region = Some(DeviceRegion::Prc);
-            self.flash.step = 1;
+            self.flash.set_step(FlashStep::Target);
         }
         Task::none()
     }
@@ -77,7 +77,7 @@ impl App {
         if self.is_prc_only() {
             // PRC-only: no lookup needed.
             self.flash.device_region = Some(DeviceRegion::Prc);
-            self.flash.step = 1;
+            self.flash.set_step(FlashStep::Target);
             return Task::none();
         }
         if self.has_pollable_serial() {

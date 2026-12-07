@@ -510,7 +510,7 @@ fn apply_konabess_table_scene(app: &mut App) {
 
     app.current_view = View::KonaBess;
     app.konabess = KonaBessWizard {
-        step: 1,
+        step: KonaBessStep::Table,
         loader_path: Some(LOADER_PATH.to_string()),
         stock_table: Some(stock),
         edited_table: Some(edited),
@@ -535,32 +535,32 @@ fn apply_root_scene(app: &mut App, scene: RootScene) {
     app.current_view = View::Root;
     app.root = match scene {
         RootScene::Mode => RootWizard {
-            step: 1,
+            step: RootStep::Mode,
             family: Some(Family::KernelSU),
             mode: Some(RootMode::Lkm),
             ..RootWizard::default()
         },
         RootScene::SkrootFlavor => RootWizard {
-            step: 1,
+            step: RootStep::Mode,
             family: Some(Family::Skroot),
             skroot_flavor: Some(SkrootFlavor::Lite),
             ..RootWizard::default()
         },
         RootScene::Provider => RootWizard {
-            step: 2,
+            step: RootStep::Provider,
             family: Some(Family::Magisk),
             provider: Some(Provider::Magisk),
             ..RootWizard::default()
         },
         RootScene::Version => RootWizard {
-            step: 3,
+            step: RootStep::Version,
             family: Some(Family::Magisk),
             provider: Some(Provider::Magisk),
             version: Some(VerChoice::Stable),
             ..RootWizard::default()
         },
         RootScene::NightlySource | RootScene::RunIdPopup => RootWizard {
-            step: 4,
+            step: RootStep::NightlySource,
             family: Some(Family::Magisk),
             provider: Some(Provider::Magisk),
             version: Some(VerChoice::Nightly),
@@ -572,7 +572,7 @@ fn apply_root_scene(app: &mut App, scene: RootScene) {
             ..RootWizard::default()
         },
         RootScene::KernelVersionPopup => RootWizard {
-            step: 6,
+            step: RootStep::Confirm,
             family: Some(Family::KernelSU),
             mode: Some(RootMode::Lkm),
             provider: Some(Provider::KernelSU),
@@ -588,7 +588,7 @@ fn apply_advanced_region_target_scene(app: &mut App) {
     app.current_view = View::Advanced;
     app.adv_wizard = AdvWizard {
         action: Some(AdvAction::RegionConvert),
-        step: 1,
+        step: AdvStep::RegionTarget,
         file_path: Some(FIRMWARE_FOLDER.to_string()),
         region_target: None,
         ..AdvWizard::default()
@@ -599,17 +599,18 @@ fn apply_advanced_region_target_scene(app: &mut App) {
 fn apply_sysupdate_rescue_scene(app: &mut App, scene: SysUpdateRescueScene) {
     app.current_view = View::SystemUpdate;
     app.sysupdate = SysUpdateWizard {
-        step: match scene {
-            SysUpdateRescueScene::Loader | SysUpdateRescueScene::RegionPopup => 1,
-            SysUpdateRescueScene::Confirm => 2,
-        },
         action: Some(SysUpdateAction::Rescue),
         rescue_folder: (scene != SysUpdateRescueScene::Loader).then(|| FIRMWARE_FOLDER.to_string()),
         rescue_region: (scene == SysUpdateRescueScene::Confirm).then_some(RescueRegion::Prc),
         rescue_region_pending: None,
         rescue_region_popup_open: scene == SysUpdateRescueScene::RegionPopup,
         rescue_region_confirmed: scene == SysUpdateRescueScene::Confirm,
+        ..SysUpdateWizard::default()
     };
+    app.sysupdate.set_step(match scene {
+        SysUpdateRescueScene::Loader | SysUpdateRescueScene::RegionPopup => SysUpdateStep::Loader,
+        SysUpdateRescueScene::Confirm => SysUpdateStep::Confirm,
+    });
 }
 
 /// A representative UFS partition layout, so the table steps render with the
@@ -650,9 +651,9 @@ fn apply_partition_table_scene(app: &mut App, table: PartitionTableScene) {
             app.advanced_wizard_open = AdvancedWizardOpen::FlashParts;
             app.flash_parts = FlashPartsWizard {
                 step: if table == PartitionTableScene::FlashConfirm {
-                    2
+                    FlashPartsStep::Confirm
                 } else {
-                    1
+                    FlashPartsStep::Select
                 },
                 loader_path: Some(LOADER_PATH.to_string()),
                 entry_connection: Some(ConnectionStatus::Edl),
@@ -685,7 +686,7 @@ fn apply_partition_table_scene(app: &mut App, table: PartitionTableScene) {
         PartitionTableScene::Dump => {
             app.advanced_wizard_open = AdvancedWizardOpen::DumpParts;
             app.dump_parts = DumpPartsWizard {
-                step: 1,
+                step: DumpPartsStep::Select,
                 loader_path: Some(LOADER_PATH.to_string()),
                 entry_connection: Some(ConnectionStatus::Edl),
                 output_dir: Some(DUMP_OUTPUT_DIR.to_string()),
@@ -735,14 +736,6 @@ fn apply_wizard_scene(app: &mut App, flow: Flow, step: WizardStep) {
 
     app.current_view = View::Flash;
     app.flash = FlashWizard {
-        step: match step {
-            WizardStep::Region => 0,
-            WizardStep::Target => 1,
-            WizardStep::Data => 2,
-            WizardStep::Country | WizardStep::Folder => 3,
-            WizardStep::Confirm => 4,
-            WizardStep::Flash => 5,
-        },
         region_selection: Some(FlashRegionSelection::Manual(DeviceRegion::Prc)),
         device_region: Some(DeviceRegion::Prc),
         target: Some(target),
@@ -763,6 +756,14 @@ fn apply_wizard_scene(app: &mut App, flow: Flow, step: WizardStep) {
         }),
         ..FlashWizard::default()
     };
+    app.flash.set_step(match step {
+        WizardStep::Region => FlashStep::Region,
+        WizardStep::Target => FlashStep::Target,
+        WizardStep::Data => FlashStep::Data,
+        WizardStep::Country | WizardStep::Folder => FlashStep::Folder,
+        WizardStep::Confirm => FlashStep::Confirm,
+        WizardStep::Flash => FlashStep::Flash,
+    });
     app.wf_config = config.clone();
     app.confirm_baseline = Some(config);
     app.country_popup_open = step == WizardStep::Country;
@@ -784,7 +785,7 @@ pub(crate) fn prepare_flash_region_on_entry(app: &mut App) -> bool {
     if app.flash.device_region.is_none() {
         app.flash.region_selection = Some(FlashRegionSelection::Manual(DeviceRegion::Row));
         app.flash.device_region = Some(DeviceRegion::Row);
-        app.flash.step = 1;
+        app.flash.set_step(FlashStep::Target);
     }
     true
 }
@@ -875,20 +876,20 @@ mod tests {
             app.flash.region_selection,
             Some(FlashRegionSelection::Manual(DeviceRegion::Row))
         );
-        assert_eq!(app.flash.step, 1);
+        assert_eq!(app.flash.step(), FlashStep::Target);
         assert!(app.flash_serial_prompt.is_none());
         assert!(app.queries.region_pending.is_none());
 
         app.flash.region_selection = Some(FlashRegionSelection::Manual(DeviceRegion::Prc));
         app.flash.device_region = Some(DeviceRegion::Prc);
-        app.flash.step = 4;
+        app.flash.set_step(FlashStep::Confirm);
         drop(app.prepare_flash_region_on_entry());
         assert_eq!(app.flash.device_region, Some(DeviceRegion::Prc));
         assert_eq!(
             app.flash.region_selection,
             Some(FlashRegionSelection::Manual(DeviceRegion::Prc))
         );
-        assert_eq!(app.flash.step, 4);
+        assert_eq!(app.flash.step(), FlashStep::Confirm);
     }
 
     #[test]
@@ -927,11 +928,11 @@ mod tests {
             assert_eq!(app.device.firmware_full, "ZUXOS_1.5.10.186_ST_260408");
 
             match expected_view {
-                View::Root => assert_eq!(app.root.step, 0),
-                View::Unroot => assert_eq!(app.unroot.step, 0),
-                View::SystemUpdate => assert_eq!(app.sysupdate.step, 0),
+                View::Root => assert_eq!(app.root.step, RootStep::Family),
+                View::Unroot => assert_eq!(app.unroot.step, UnrootStep::Method),
+                View::SystemUpdate => assert_eq!(app.sysupdate.step(), SysUpdateStep::Action),
                 View::KonaBess => {
-                    assert_eq!(app.konabess.step, 0);
+                    assert_eq!(app.konabess.step, KonaBessStep::Loader);
                     assert!(app.konabess.loader_path.is_none());
                     assert!(app.konabess.prepared.is_none());
                 }
@@ -957,7 +958,7 @@ mod tests {
         apply_konabess_table_scene(&mut app);
 
         assert_eq!(app.current_view, View::KonaBess);
-        assert_eq!(app.konabess.step, 1);
+        assert_eq!(app.konabess.step, KonaBessStep::Table);
         assert_eq!(app.konabess.selected_chip(), Some("sun"));
         assert_eq!(app.konabess.stock_table.as_ref().unwrap().groups.len(), 2);
         assert_eq!(app.konabess.edited_table.as_ref().unwrap().groups.len(), 2);
@@ -1008,26 +1009,26 @@ mod tests {
 
             match scene {
                 Scene::Root(RootScene::Mode) => {
-                    assert_eq!(app.root.step, 1);
+                    assert_eq!(app.root.step, RootStep::Mode);
                     assert_eq!(app.root.family, Some(Family::KernelSU));
                     assert_eq!(app.root.mode, Some(RootMode::Lkm));
                 }
                 Scene::Root(RootScene::SkrootFlavor) => {
-                    assert_eq!(app.root.step, 1);
+                    assert_eq!(app.root.step, RootStep::Mode);
                     assert_eq!(app.root.family, Some(Family::Skroot));
                     assert_eq!(app.root.skroot_flavor, Some(SkrootFlavor::Lite));
                 }
                 Scene::Root(RootScene::Provider) => {
-                    assert_eq!(app.root.step, 2);
+                    assert_eq!(app.root.step, RootStep::Provider);
                     assert_eq!(app.root.family, Some(Family::Magisk));
                     assert_eq!(app.root.provider, Some(Provider::Magisk));
                 }
                 Scene::Root(RootScene::Version) => {
-                    assert_eq!(app.root.step, 3);
+                    assert_eq!(app.root.step, RootStep::Version);
                     assert_eq!(app.root.version, Some(VerChoice::Stable));
                 }
                 Scene::Root(RootScene::NightlySource) => {
-                    assert_eq!(app.root.step, 4);
+                    assert_eq!(app.root.step, RootStep::NightlySource);
                     assert_eq!(app.root.version, Some(VerChoice::Nightly));
                     assert_eq!(app.root.nightly_source, Some(NightlySource::AutoDetect));
                 }
@@ -1036,13 +1037,13 @@ mod tests {
                     assert_eq!(app.root.nightly_source, Some(NightlySource::ManualInput));
                 }
                 Scene::Root(RootScene::KernelVersionPopup) => {
-                    assert_eq!(app.root.step, 6);
+                    assert_eq!(app.root.step, RootStep::Confirm);
                     assert!(app.root.kernel_version_popup_open);
                     assert_eq!(app.root.folder_path.as_deref(), Some(FIRMWARE_FOLDER));
                 }
                 Scene::AdvancedRegionTarget => {
                     assert_eq!(app.adv_wizard.action, Some(AdvAction::RegionConvert));
-                    assert_eq!(app.adv_wizard.step, 1);
+                    assert_eq!(app.adv_wizard.step, AdvStep::RegionTarget);
                     assert_eq!(app.adv_wizard.file_path.as_deref(), Some(FIRMWARE_FOLDER));
                     assert_eq!(app.adv_wizard.region_target, None);
                     assert_eq!(app.adv_wizard.region_target_pending, None);
@@ -1052,13 +1053,13 @@ mod tests {
                     assert_eq!(app.sysupdate.action, Some(SysUpdateAction::Rescue));
                     match rescue_scene {
                         SysUpdateRescueScene::Loader => {
-                            assert_eq!(app.sysupdate.step, 1);
+                            assert_eq!(app.sysupdate.step(), SysUpdateStep::Loader);
                             assert!(app.sysupdate.rescue_folder.is_none());
                             assert!(app.sysupdate.rescue_region.is_none());
                             assert!(!app.sysupdate.rescue_region_popup_open);
                         }
                         SysUpdateRescueScene::RegionPopup => {
-                            assert_eq!(app.sysupdate.step, 1);
+                            assert_eq!(app.sysupdate.step(), SysUpdateStep::Loader);
                             assert_eq!(
                                 app.sysupdate.rescue_folder.as_deref(),
                                 Some(FIRMWARE_FOLDER)
@@ -1069,7 +1070,7 @@ mod tests {
                             assert!(!app.sysupdate.rescue_region_confirmed);
                         }
                         SysUpdateRescueScene::Confirm => {
-                            assert_eq!(app.sysupdate.step, 2);
+                            assert_eq!(app.sysupdate.step(), SysUpdateStep::Confirm);
                             assert_eq!(
                                 app.sysupdate.rescue_folder.as_deref(),
                                 Some(FIRMWARE_FOLDER)
@@ -1098,7 +1099,7 @@ mod tests {
         apply_partition_table_scene(&mut app, PartitionTableScene::FlashConfirm);
         assert_eq!(app.current_view, View::Advanced);
         assert_eq!(app.advanced_wizard_open, AdvancedWizardOpen::FlashParts);
-        assert_eq!(app.flash_parts.step, 2);
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Confirm);
         let targets = app.flash_parts.active_rows();
         assert_eq!(
             targets
@@ -1127,7 +1128,7 @@ mod tests {
             .map(|r| (r.lun, r.label.clone(), r.state, r.file_path.clone()))
             .collect();
         apply_partition_table_scene(&mut app, PartitionTableScene::Flash);
-        assert_eq!(app.flash_parts.step, 1);
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Select);
         let actual: Vec<_> = app
             .flash_parts
             .active_rows()
@@ -1310,7 +1311,7 @@ mod tests {
         apply_wizard_scene(&mut app, Flow::Other, WizardStep::Flash);
 
         assert_eq!(app.current_view, View::Flash);
-        assert_eq!(app.flash.step, 5);
+        assert_eq!(app.flash.step(), FlashStep::Flash);
         assert!(app.operation.is_running());
         assert_eq!(app.operation.view(), Some(View::Flash));
         assert_eq!(app.operation.phase_kind(), Some(OperationPhaseKind::Flash));

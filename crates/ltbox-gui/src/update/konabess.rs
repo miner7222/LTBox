@@ -116,7 +116,7 @@ impl App {
             }
             KonaBessMsg::KonaBessNext => {
                 match self.konabess.step {
-                    0 => {
+                    KonaBessStep::Loader => {
                         // A queued Next may arrive after a disconnect. Refuse before
                         // reserving the operation or opening the progress dialog.
                         if !self.device_reachable() {
@@ -178,8 +178,8 @@ impl App {
                             }
                         }
                     }
-                    1 if self.konabess.can_next() => self.konabess.next(),
-                    2 if self.konabess.can_next() => {
+                    KonaBessStep::Table if self.konabess.can_next() => self.konabess.next(),
+                    KonaBessStep::Confirm if self.konabess.can_next() => {
                         if self.operation.is_running() {
                             return Task::none();
                         }
@@ -228,15 +228,16 @@ impl App {
                             },
                         );
                     }
-                    2 | 3 => {}
-                    _ => {}
+                    KonaBessStep::Table | KonaBessStep::Confirm | KonaBessStep::Apply => {}
                 }
                 Task::none()
             }
             KonaBessMsg::KonaBessBack => {
-                if self.konabess.step == 0 {
+                if self.konabess.step == KonaBessStep::Loader {
                     self.konabess.reset();
-                } else if self.konabess.step == 1 && self.konabess.prepared.is_some() {
+                } else if self.konabess.step == KonaBessStep::Table
+                    && self.konabess.prepared.is_some()
+                {
                     let _ = self.konabess.dismiss_target_popup();
                     return self.cancel_konabess_inspection();
                 } else {
@@ -258,12 +259,12 @@ impl App {
                 }
                 self.konabess
                     .apply_inspection_result(result.candidates, probable_dtb_index);
-                self.konabess.step = 1;
+                self.konabess.step = KonaBessStep::Table;
                 Task::none()
             }
             KonaBessMsg::KonaBessInspectionFailed(error) => {
                 self.konabess.cleanup_prepared();
-                self.konabess.step = 0;
+                self.konabess.step = KonaBessStep::Loader;
                 self.update(Message::OperationError(error))
             }
             KonaBessMsg::KonaBessTargetSelected(index) => {
@@ -285,7 +286,7 @@ impl App {
                 self.flush_exec_done_log(log);
                 self.end_silent_op();
                 self.konabess.cleanup_prepared();
-                self.konabess.step = 0;
+                self.konabess.step = KonaBessStep::Loader;
                 Task::none()
             }
             KonaBessMsg::KonaBessFlashDone(log) => {
@@ -300,7 +301,7 @@ impl App {
     fn cancel_konabess_inspection(&mut self) -> Task<Message> {
         let Some(loader) = self.konabess.loader_path.clone() else {
             self.konabess.cleanup_prepared();
-            self.konabess.step = 0;
+            self.konabess.step = KonaBessStep::Loader;
             return Task::none();
         };
         self.begin_silent_op(View::KonaBess);
@@ -373,7 +374,7 @@ mod tests {
     fn app_ready_for_inspection_result() -> App {
         App {
             konabess: KonaBessWizard {
-                step: 0,
+                step: KonaBessStep::Loader,
                 loader_path: Some("loader.melf".into()),
                 ..KonaBessWizard::default()
             },
@@ -449,7 +450,7 @@ mod tests {
         assert_eq!(app.konabess.prepared, Some(prepared));
         assert_eq!(app.konabess.stock_table, None);
         assert_eq!(app.konabess.edited_table, None);
-        assert_eq!(app.konabess.step, 1);
+        assert_eq!(app.konabess.step, KonaBessStep::Table);
         assert!(!app.operation.is_running());
         assert_eq!(task.units(), 0);
     }
@@ -470,7 +471,7 @@ mod tests {
             },
             current_view: View::KonaBess,
             konabess: KonaBessWizard {
-                step: 1,
+                step: KonaBessStep::Table,
                 loader_path: Some(loader.display().to_string()),
                 prepared: Some(prepared.clone()),
                 ..KonaBessWizard::default()
@@ -506,7 +507,7 @@ mod tests {
         assert_eq!(app.update(Message::Navigate(View::KonaBess)).units(), 0);
 
         assert_eq!(app.current_view, View::KonaBess);
-        assert_eq!(app.konabess.step, 1);
+        assert_eq!(app.konabess.step, KonaBessStep::Table);
         assert_eq!(app.konabess.prepared, Some(prepared));
         assert_eq!(app.konabess.candidates, expected_candidates);
         assert_eq!(app.konabess.selected_target_index, Some(4));
@@ -554,7 +555,7 @@ mod tests {
 
             assert!(app.konabess.target_popup_open);
             assert_eq!(app.konabess.selected_target_index, expected_selection);
-            assert_eq!(app.konabess.step, 1);
+            assert_eq!(app.konabess.step, KonaBessStep::Table);
             assert!(!app.operation.is_running());
             assert_eq!(task.units(), 0);
         }
@@ -647,7 +648,7 @@ mod tests {
             let task = app.update_konabess(KonaBessMsg::KonaBessNext);
             assert_eq!(task.units(), 0, "{connection:?}");
             assert!(!app.operation.is_running());
-            assert_eq!(app.konabess.step, 0);
+            assert_eq!(app.konabess.step, KonaBessStep::Loader);
             assert!(app.konabess.prepared.is_none());
         }
     }
@@ -674,7 +675,7 @@ mod tests {
 
         assert_eq!(task.units(), 1);
         assert!(app.operation.is_running());
-        assert_eq!(app.konabess.step, 0);
+        assert_eq!(app.konabess.step, KonaBessStep::Loader);
         assert!(app.konabess.import_path.is_none());
         assert!(app.konabess.edited_table.is_none());
     }
@@ -697,12 +698,12 @@ mod tests {
             .apply_inspection_result(vec![candidate(4, "sun", 700_000_000)], Some(4));
         assert!(app.konabess.select_target(4));
         assert_eq!(app.konabess.confirm_target(), Some(4));
-        app.konabess.step = 2;
+        app.konabess.step = KonaBessStep::Confirm;
 
         let task = app.update_konabess(KonaBessMsg::KonaBessNext);
 
         assert_eq!(task.units(), 1);
-        assert_eq!(app.konabess.step, 3);
+        assert_eq!(app.konabess.step, KonaBessStep::Apply);
         assert!(app.operation.is_running());
     }
 
@@ -723,10 +724,10 @@ mod tests {
         };
         app.konabess
             .apply_inspection_result(vec![candidate(4, "sun", 700_000_000)], Some(4));
-        app.konabess.step = 1;
+        app.konabess.step = KonaBessStep::Table;
 
         assert_eq!(app.update_konabess(KonaBessMsg::KonaBessNext).units(), 0);
-        assert_eq!(app.konabess.step, 1);
+        assert_eq!(app.konabess.step, KonaBessStep::Table);
         assert!(app.konabess.target_popup_open);
 
         assert_eq!(
@@ -741,15 +742,15 @@ mod tests {
         );
         assert!(!app.konabess.target_popup_open);
         assert_eq!(app.update_konabess(KonaBessMsg::KonaBessNext).units(), 0);
-        assert_eq!(app.konabess.step, 2);
+        assert_eq!(app.konabess.step, KonaBessStep::Confirm);
         assert_eq!(app.update_konabess(KonaBessMsg::KonaBessBack).units(), 0);
-        assert_eq!(app.konabess.step, 1);
+        assert_eq!(app.konabess.step, KonaBessStep::Table);
 
         let cancel = app.update_konabess(KonaBessMsg::KonaBessBack);
         assert_eq!(cancel.units(), 1);
         assert!(app.operation.is_running());
         let _ = app.update_konabess(KonaBessMsg::KonaBessCancelDone(vec![]));
-        assert_eq!(app.konabess.step, 0);
+        assert_eq!(app.konabess.step, KonaBessStep::Loader);
         assert!(app.konabess.prepared.is_none());
         assert!(!work_dir.exists());
     }
@@ -761,7 +762,7 @@ mod tests {
         let work_dir = prepared.work_dir.clone();
         let mut app = App {
             konabess: KonaBessWizard {
-                step: 3,
+                step: KonaBessStep::Apply,
                 prepared: Some(prepared),
                 candidates: vec![candidate(4, "sun", 700_000_000)],
                 ..KonaBessWizard::default()

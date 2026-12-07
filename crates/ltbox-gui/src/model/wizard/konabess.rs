@@ -2,12 +2,25 @@
 
 use super::*;
 
-pub(crate) const KONABESS_STEPS: &[&str] = &[
-    "edl_loader_label",
-    "konabess_step_table",
-    "konabess_step_confirm",
-    "konabess_step_apply",
-];
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum KonaBessStep {
+    #[default]
+    Loader,
+    Table,
+    Confirm,
+    Apply,
+}
+
+impl WizardStep for KonaBessStep {
+    fn label_key(self) -> &'static str {
+        match self {
+            Self::Loader => "edl_loader_label",
+            Self::Table => "konabess_step_table",
+            Self::Confirm => "konabess_step_confirm",
+            Self::Apply => "konabess_step_apply",
+        }
+    }
+}
 
 /// Device state retained across the inspection worker's UI selection pause.
 /// Part 2 can consume these exact stock images and the already-resolved slot.
@@ -28,7 +41,7 @@ pub(crate) struct KonaBessPrepared {
 /// non-destructive device inspection and remains live through target selection.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct KonaBessWizard {
-    pub(crate) step: usize,
+    pub(crate) step: KonaBessStep,
     pub(crate) loader_path: Option<String>,
     pub(crate) loader_error: Option<String>,
     pub(crate) import_path: Option<String>,
@@ -527,42 +540,48 @@ impl KonaBessWizard {
 }
 
 impl Wizard for KonaBessWizard {
+    type Step = KonaBessStep;
+
     fn reset(&mut self) {
         self.cleanup_prepared();
         *self = Self::default();
     }
 
-    fn step(&self) -> usize {
+    fn steps(&self) -> &'static [KonaBessStep] {
+        &[
+            KonaBessStep::Loader,
+            KonaBessStep::Table,
+            KonaBessStep::Confirm,
+            KonaBessStep::Apply,
+        ]
+    }
+
+    fn step(&self) -> KonaBessStep {
         self.step
     }
 
-    fn step_mut(&mut self) -> &mut usize {
-        &mut self.step
-    }
-
-    fn step_count(&self) -> usize {
-        KONABESS_STEPS.len()
+    fn set_step(&mut self, step: KonaBessStep) {
+        self.step = step;
     }
 
     fn can_next(&self) -> bool {
         match self.step {
-            0 => self.loader_path.is_some() && self.loader_error.is_none(),
-            1 => {
+            KonaBessStep::Loader => self.loader_path.is_some() && self.loader_error.is_none(),
+            KonaBessStep::Table => {
                 self.prepared.is_some()
                     && self.selected_chip().is_some()
                     && self.stock_table.is_some()
                     && self.edited_table.is_some()
                     && !self.editor_validation().has_hard_errors()
             }
-            2 => {
+            KonaBessStep::Confirm => {
                 self.loader_path.is_some()
                     && self.prepared.is_some()
                     && self.selected_chip().is_some()
                     && self.edited_table.is_some()
                     && !self.editor_validation().has_hard_errors()
             }
-            3 => false,
-            _ => false,
+            KonaBessStep::Apply => false,
         }
     }
 }
@@ -693,7 +712,7 @@ mod konabess_tests {
         wizard.apply_inspection_result(vec![candidate(1, Some("sun"), Some(frequency))], None);
         assert!(wizard.select_target(1));
         wizard.prepared = Some(prepared());
-        wizard.step = 1;
+        wizard.step = KonaBessStep::Table;
         wizard
     }
 

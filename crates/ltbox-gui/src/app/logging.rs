@@ -52,7 +52,7 @@ impl App {
     pub(crate) fn image_info_exec_active(&self) -> bool {
         self.current_view == View::Advanced
             && self.adv_wizard.is_image_info()
-            && self.adv_wizard.step == self.adv_wizard.exec_step()
+            && self.adv_wizard.is_in_exec()
     }
 
     pub(crate) fn active_log_save_source(&self) -> LogSaveSource {

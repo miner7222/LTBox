@@ -8,57 +8,55 @@ use ltbox_core::tr_args;
 
 impl App {
     pub(crate) fn view_konabess_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && (self.konabess.step >= 3 || self.konabess.target_popup_open) {
+        if self.log_popup_open && (self.konabess.is_in_exec() || self.konabess.target_popup_open) {
             return self.log_popup_view();
         }
-        let step_labels = KONABESS_STEPS
-            .iter()
-            .map(|key| self.t(key))
-            .collect::<Vec<_>>();
-        let is_exec = self.konabess.step >= 3;
+        let step_labels = self.step_labels(&self.konabess);
+        let is_exec = self.konabess.is_in_exec();
         let step_bar = if is_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.konabess.step,
+                self.konabess.step_index(),
                 self.window_size_class(),
                 true,
             )
         };
         let title_key = match self.konabess.step {
-            0 => "edl_loader_title",
-            1 => "konabess_table_title",
-            2 => "konabess_confirm_title",
-            _ => "konabess_apply_title",
+            KonaBessStep::Loader => "edl_loader_title",
+            KonaBessStep::Table => "konabess_table_title",
+            KonaBessStep::Confirm => "konabess_confirm_title",
+            KonaBessStep::Apply => "konabess_apply_title",
         };
-        let app_bar_subtitle = if self.konabess.step == 0 {
+        let app_bar_subtitle = if self.konabess.step == KonaBessStep::Loader {
             Some(self.loader_picker_subtitle())
         } else {
-            (self.konabess.step >= 3)
+            self.konabess
+                .is_in_exec()
                 .then(|| self.exec_app_bar_subtitle())
                 .flatten()
         };
         let body = match self.konabess.step {
-            0 => self.konabess_loader_step(),
-            1 => self.konabess_table_step(),
-            2 => self.konabess_confirm_step(),
-            _ => self.konabess_apply_step(),
+            KonaBessStep::Loader => self.konabess_loader_step(),
+            KonaBessStep::Table => self.konabess_table_step(),
+            KonaBessStep::Confirm => self.konabess_confirm_step(),
+            KonaBessStep::Apply => self.konabess_apply_step(),
         };
         let body = if is_exec {
             body
-        } else if self.konabess.step == 0 {
+        } else if self.konabess.step == KonaBessStep::Loader {
             self.wizard_picker_step(self.t(title_key).to_string(), body)
         } else {
             wizard_step_body(self.t(title_key).to_string(), body)
         };
 
         let nav: Element<'_, Message> = if konabess_nav_visible(self.konabess.step) {
-            let is_confirm = self.konabess.step == 2;
+            let is_confirm = self.konabess.step == KonaBessStep::Confirm;
             let unsupported = (!ltbox_core::model::capabilities(&self.device.model).konabess)
                 .then(|| tr_args!("model_unsupported", model = self.device.model.as_str()))
                 .or_else(|| {
-                    (self.konabess.step == 0 && !self.device_reachable())
+                    (self.konabess.step == KonaBessStep::Loader && !self.device_reachable())
                         .then(|| self.t("err_no_device_connected").to_string())
                 });
             let label = if is_confirm {
@@ -71,12 +69,12 @@ impl App {
             } else {
                 WizardPrimaryRole::Primary
             };
-            if self.konabess.step == 1 {
+            if self.konabess.step == KonaBessStep::Table {
                 wizard_nav_cancel_generic_with_disabled_next_tooltip(
                     label,
                     primary_role,
                     self.konabess.can_next()
-                        && (self.konabess.step != 0 || self.device_reachable())
+                        && (self.konabess.step != KonaBessStep::Loader || self.device_reachable())
                         && !self.operation.is_running()
                         && ltbox_core::model::capabilities(&self.device.model).konabess,
                     unsupported,
@@ -86,11 +84,11 @@ impl App {
                 )
             } else {
                 wizard_nav_generic_with_disabled_next_tooltip(
-                    self.konabess.step > 0,
+                    self.konabess.step != KonaBessStep::Loader,
                     label,
                     primary_role,
                     self.konabess.can_next()
-                        && (self.konabess.step != 0 || self.device_reachable())
+                        && (self.konabess.step != KonaBessStep::Loader || self.device_reachable())
                         && !self.operation.is_running()
                         && ltbox_core::model::capabilities(&self.device.model).konabess,
                     unsupported,
@@ -1874,8 +1872,8 @@ fn localized_issue(
     format!("{}: {}", issue.path, app.t(detail_key))
 }
 
-const fn konabess_nav_visible(step: usize) -> bool {
-    step < 3
+const fn konabess_nav_visible(step: KonaBessStep) -> bool {
+    !matches!(step, KonaBessStep::Apply)
 }
 
 fn target_note_style(
@@ -1966,12 +1964,14 @@ mod tests {
 
     #[test]
     fn wizard_nav_is_present_before_exec_and_hidden_during_exec() {
-        for step in 0..3 {
+        for step in [
+            KonaBessStep::Loader,
+            KonaBessStep::Table,
+            KonaBessStep::Confirm,
+        ] {
             assert!(konabess_nav_visible(step));
         }
-        for step in [3, 4, usize::MAX] {
-            assert!(!konabess_nav_visible(step));
-        }
+        assert!(!konabess_nav_visible(KonaBessStep::Apply));
     }
 
     #[test]

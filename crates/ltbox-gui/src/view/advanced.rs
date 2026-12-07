@@ -95,7 +95,8 @@ impl App {
     }
 
     fn adv_nav_detect_arb_step0(&self) -> bool {
-        matches!(self.adv_wizard.action, Some(AdvAction::DetectArb)) && self.adv_wizard.step == 0
+        matches!(self.adv_wizard.action, Some(AdvAction::DetectArb))
+            && self.adv_wizard.step == AdvStep::Source
     }
 
     /// Whether the Advanced wizard footer's Next/Start is enabled.
@@ -147,7 +148,7 @@ impl App {
 
     /// Whether the Simple Firmware Flasher footer's Next/Start is enabled.
     pub(crate) fn simple_flash_nav_can(&self) -> bool {
-        let is_start = self.simple_flash.step == 1;
+        let is_start = self.simple_flash.is_on_confirm_step();
         self.simple_flash.can_next()
             && !(self.operation.is_running() && is_start)
             && (!is_start || self.device_reachable())
@@ -155,7 +156,7 @@ impl App {
 
     /// Why the Simple Firmware Flasher's Start is disabled: the device.
     pub(crate) fn simple_flash_nav_block_reason(&self) -> Option<String> {
-        if self.simple_flash.step != 1
+        if !self.simple_flash.is_on_confirm_step()
             || !self.simple_flash.can_next()
             || self.operation.is_running()
         {
@@ -167,19 +168,19 @@ impl App {
     /// Advanced wizard. PatchDevinfo: source/country/confirm/exec.
     /// Others: source/confirm/exec.
     pub(crate) fn view_adv_wizard(&self) -> Element<'_, Message> {
-        let is_exec = self.adv_wizard.step == self.adv_wizard.exec_step();
+        let is_exec = self.adv_wizard.is_in_exec();
         let shared_exec = is_exec && !self.adv_wizard.is_image_info();
         if self.log_popup_open && is_exec && !self.adv_wizard.is_image_info() {
             return self.log_popup_view();
         }
 
-        let step_labels: Vec<&str> = self.adv_wizard.steps().iter().map(|k| self.t(k)).collect();
+        let step_labels = self.step_labels(&self.adv_wizard);
         let step_bar = if shared_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.adv_wizard.step,
+                self.adv_wizard.step_index(),
                 self.window_size_class(),
                 true,
             )
@@ -190,7 +191,7 @@ impl App {
         let is_confirm = self.adv_wizard.is_confirm_step();
 
         let detect_arb_step0 = matches!(self.adv_wizard.action, Some(AdvAction::DetectArb))
-            && self.adv_wizard.step == 0;
+            && self.adv_wizard.step == AdvStep::Source;
         let detect_arb_loader = detect_arb_step0
             && is_rollback_protected_model(&self.device.model)
             && self.rollback_query_needs_loader();
@@ -202,9 +203,9 @@ impl App {
             self.adv_wiz_detect_arb_step()
         } else if is_confirm {
             self.adv_wiz_confirm_step()
-        } else if needs_country && self.adv_wizard.step == 0 {
+        } else if needs_country && self.adv_wizard.step == AdvStep::Loader {
             self.adv_wiz_loader_step()
-        } else if needs_region_target && self.adv_wizard.step == 1 {
+        } else if needs_region_target && self.adv_wizard.step == AdvStep::RegionTarget {
             self.adv_wiz_region_target_step()
         } else {
             self.adv_wiz_source_step()
@@ -220,7 +221,7 @@ impl App {
         let body = if shared_exec {
             body
         } else {
-            if detect_arb_loader || (!is_confirm && self.adv_wizard.step == 0) {
+            if detect_arb_loader || (!is_confirm && self.adv_wizard.is_first_step()) {
                 self.wizard_picker_step(step_title, body)
             } else {
                 wizard_step_body(step_title, body)
@@ -257,7 +258,7 @@ impl App {
             };
             // Back on the first step closes the wizard, so it is the only
             // leading button there; later steps keep Cancel plus Back.
-            let leading_action = if self.adv_wizard.step == 0 {
+            let leading_action = if self.adv_wizard.is_first_step() {
                 WizardLeadingAction::Cancel
             } else {
                 WizardLeadingAction::Back
@@ -294,13 +295,13 @@ impl App {
 
     fn adv_step_copy(&self) -> Option<(String, Option<String>)> {
         let action = self.adv_wizard.action?;
-        let is_exec = self.adv_wizard.step == self.adv_wizard.exec_step();
+        let is_exec = self.adv_wizard.is_in_exec();
         if is_exec {
             let (title, subtitle) = self.exec_status_copy();
             return Some((title, Some(subtitle)));
         }
         if action == AdvAction::DetectArb
-            && self.adv_wizard.step == 0
+            && self.adv_wizard.step == AdvStep::Source
             && is_rollback_protected_model(&self.device.model)
             && self.rollback_query_needs_loader()
         {
@@ -315,12 +316,14 @@ impl App {
                 self.t(action.label_key()).to_string(),
                 self.t(action.desc_key()).to_string(),
             )
-        } else if self.adv_wizard.needs_country() && self.adv_wizard.step == 0 {
+        } else if self.adv_wizard.needs_country() && self.adv_wizard.step == AdvStep::Loader {
             (
                 self.t("edl_loader_title").to_string(),
                 self.loader_picker_subtitle(),
             )
-        } else if self.adv_wizard.needs_region_target() && self.adv_wizard.step == 1 {
+        } else if self.adv_wizard.needs_region_target()
+            && self.adv_wizard.step == AdvStep::RegionTarget
+        {
             (
                 self.t("adv_region_target_title").to_string(),
                 self.t("adv_region_target_subtitle").to_string(),
@@ -623,25 +626,26 @@ impl App {
 
     /// Simple Firmware Flash wizard: source folder → confirm → exec.
     pub(crate) fn view_simple_flash_wizard(&self) -> Element<'_, Message> {
-        if self.log_popup_open && self.simple_flash.step >= 2 {
+        if self.log_popup_open && self.simple_flash.is_in_exec() {
             return self.log_popup_view();
         }
-        let step_labels: Vec<&str> = SIMPLE_FLASH_STEPS.iter().map(|k| self.t(k)).collect();
-        let is_exec = self.simple_flash.step >= 2;
+        let step_labels = self.step_labels(&self.simple_flash);
+        let is_exec = self.simple_flash.is_in_exec();
+        let on_source = self.simple_flash.step == SimpleFlashStep::Source;
         let step_bar = if is_exec {
             empty_wizard_step_bar()
         } else {
             wizard_step_bar(
                 &step_labels,
-                self.simple_flash.step,
+                self.simple_flash.step_index(),
                 self.window_size_class(),
                 true,
             )
         };
         let body: Element<'_, Message> = match self.simple_flash.step {
-            0 => self.simple_flash_intro_step(),
-            1 => self.simple_flash_confirm_step(),
-            _ => self.exec_step_view(),
+            SimpleFlashStep::Source => self.simple_flash_intro_step(),
+            SimpleFlashStep::Confirm => self.simple_flash_confirm_step(),
+            SimpleFlashStep::Exec => self.exec_step_view(),
         };
         let (step_title, app_bar_subtitle) = self.simple_flash_step_copy();
         let body = if is_exec {
@@ -649,8 +653,8 @@ impl App {
         } else {
             wizard_step_body(step_title, body)
         };
-        let nav = if self.simple_flash.step < 2 {
-            let is_start = self.simple_flash.step == 1;
+        let nav = if !is_exec {
+            let is_start = self.simple_flash.is_on_confirm_step();
             let label = if is_start {
                 self.t("btn_start").to_string()
             } else {
@@ -664,7 +668,7 @@ impl App {
             };
             // Back on the intro step returns to the Advanced grid, so it is the
             // only leading button there.
-            let leading_action = if self.simple_flash.step == 0 {
+            let leading_action = if on_source {
                 WizardLeadingAction::Cancel
             } else {
                 WizardLeadingAction::Back
@@ -676,7 +680,7 @@ impl App {
                 can,
                 self.simple_flash_nav_block_reason(),
                 self.t("btn_back"),
-                if self.simple_flash.step == 0 {
+                if on_source {
                     // Back on the intro step returns to the Advanced grid.
                     Message::SimpleFlash(SimpleFlashMsg::SimpleFlashClose)
                 } else {
@@ -705,16 +709,17 @@ impl App {
 
     fn simple_flash_step_copy(&self) -> (String, Option<String>) {
         let title_key = match self.simple_flash.step {
-            0 => AdvAction::SimpleFlash.source_title_key(),
-            1 => "flash_confirm_title",
-            _ => {
+            SimpleFlashStep::Source => AdvAction::SimpleFlash.source_title_key(),
+            SimpleFlashStep::Confirm => "flash_confirm_title",
+            SimpleFlashStep::Exec => {
                 let (title, _) = self.exec_status_copy();
                 return (title, self.exec_app_bar_subtitle());
             }
         };
         (
             self.t(title_key).to_string(),
-            (self.simple_flash.step == 0).then(|| self.t("flash_folder_desc").to_string()),
+            (self.simple_flash.step == SimpleFlashStep::Source)
+                .then(|| self.t("flash_folder_desc").to_string()),
         )
     }
 

@@ -114,21 +114,21 @@ impl App {
 
     pub(crate) fn advanced_inline_exec_surface_active(&self) -> bool {
         if self.advanced_wizard_open.is_flash_parts() {
-            return self.flash_parts.step >= 3;
+            return self.flash_parts.is_in_exec();
         }
         if self.advanced_wizard_open.is_dump_parts() {
-            return self.dump_parts.step >= 2;
+            return self.dump_parts.is_in_exec();
         }
         if self.advanced_wizard_open.is_dump_phys() {
-            return self.dump_phys.step >= 2;
+            return self.dump_phys.is_in_exec();
         }
         if self.advanced_wizard_open.is_flash_phys() {
-            return self.flash_phys.step >= 3;
+            return self.flash_phys.is_in_exec();
         }
         if self.advanced_wizard_open.is_simple_flash() {
-            return self.simple_flash.step >= 2;
+            return self.simple_flash.is_in_exec();
         }
-        self.adv_wizard.action.is_some() && self.adv_wizard.step == self.adv_wizard.exec_step()
+        self.adv_wizard.action.is_some() && self.adv_wizard.is_in_exec()
     }
 
     pub(crate) fn current_view_has_inline_exec_surface(&self) -> bool {
@@ -137,7 +137,7 @@ impl App {
             View::SystemUpdate => self.sysupdate.is_in_exec(),
             View::Root => self.root.is_in_exec(),
             View::Unroot => self.unroot.is_in_exec(),
-            View::KonaBess => self.konabess.step >= 3,
+            View::KonaBess => self.konabess.is_in_exec(),
             View::Advanced => self.advanced_inline_exec_surface_active(),
             View::Dashboard | View::Reboot | View::Settings | View::About => false,
         }
@@ -191,10 +191,10 @@ impl App {
             }
             // Physical storage: preserve the confirm screen (FlashPhys);
             // DumpPhys runs Select → Exec with no confirm screen to preserve.
-            W::FlashPhys => self.flash_phys.step + 2 == FLASH_PHYS_STEPS.len(),
+            W::FlashPhys => self.flash_phys.is_on_confirm_step(),
             W::DumpPhys => false,
             // Simple Flash: preserve the confirm screen (folder already picked).
-            W::SimpleFlash => self.simple_flash.step == 1,
+            W::SimpleFlash => self.simple_flash.is_on_confirm_step(),
         }
     }
 
@@ -203,7 +203,10 @@ impl App {
     pub(crate) fn konabess_in_progress(&self) -> bool {
         self.device.connection == ConnectionStatus::Edl
             && self.konabess.prepared.is_some()
-            && matches!(self.konabess.step, 1 | 2)
+            && matches!(
+                self.konabess.step,
+                KonaBessStep::Table | KonaBessStep::Confirm
+            )
     }
 
     pub(crate) fn should_show_busy_progress_dialog(&self) -> bool {

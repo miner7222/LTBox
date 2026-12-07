@@ -212,10 +212,10 @@ impl App {
         self.flash_serial_prompt = None;
         self.confirm_edit_field = None;
         // Pre-execution scans and probes read the previous device.
-        if self.flash_parts.step < 3 {
+        if !self.flash_parts.is_in_exec() {
             self.flash_parts.reset();
         }
-        if self.dump_parts.step < 2 {
+        if !self.dump_parts.is_in_exec() {
             self.dump_parts.reset();
         }
         // An automatic region came from the previous serial and the PRC-only
@@ -227,7 +227,7 @@ impl App {
         // would now reach the new target, so only the local copy goes.
         if self.konabess.prepared.is_some() {
             self.konabess.cleanup_prepared();
-            self.konabess.step = 0;
+            self.konabess.step = KonaBessStep::Loader;
         }
         if !self.root.kernel_version_manual {
             self.root.kernel_version = None;
@@ -287,10 +287,10 @@ impl App {
         {
             // Preserve execution/results across the worker's reboot or disconnect.
             // Only pre-execution scans belong to the previous device context.
-            if self.flash_parts.step < 3 {
+            if !self.flash_parts.is_in_exec() {
                 self.flash_parts.reset();
             }
-            if self.dump_parts.step < 2 {
+            if !self.dump_parts.is_in_exec() {
                 self.dump_parts.reset();
             }
         }
@@ -513,7 +513,10 @@ impl App {
                 }
                 if v == View::KonaBess
                     && !busy
-                    && self.konabess.step < 2
+                    && matches!(
+                        self.konabess.step,
+                        KonaBessStep::Loader | KonaBessStep::Table
+                    )
                     && !self.konabess_in_progress()
                 {
                     self.konabess.reset();
@@ -612,7 +615,7 @@ impl App {
                     self.adv_needs_country = false;
                     self.adv_wizard.reset();
                     self.adv_confirm_path = None;
-                } else if self.flash.current_step() == FlashStep::Folder
+                } else if self.flash.step() == FlashStep::Folder
                     && matches!(self.wf_config.country_action, CountryAction::Unset)
                 {
                     // Flash wizard — back to Data so user can switch wipe off.
@@ -744,7 +747,10 @@ impl App {
                 // through the same entry-mode-aware path as the table's Cancel.
                 if self.current_view == View::Advanced
                     && self.advanced_wizard_open == AdvancedWizardOpen::FlashParts
-                    && matches!(self.flash_parts.step, 1 | 2)
+                    && matches!(
+                        self.flash_parts.step,
+                        FlashPartsStep::Select | FlashPartsStep::Confirm
+                    )
                 {
                     return self.update(Message::FlashParts(FlashPartsMsg::FlashPartsClose));
                 }
@@ -1504,7 +1510,7 @@ mod feedback_tests {
         let _ = app.update(Message::SelectCountry("KR".into()));
         let _ = app.update(Message::CountryPopupConfirm);
         assert!(!app.country_popup_open && !app.adv_needs_country);
-        assert_eq!(app.adv_wizard.steps()[0], "edl_loader_label");
+        assert_eq!(app.adv_wizard.steps()[0].label_key(), "edl_loader_label");
         assert!(!app.adv_wizard.can_next());
         app.adv_wizard.file_path = Some("loader.elf".into());
         let _ = app.update(Message::Adv(AdvMsg::AdvWizNext));

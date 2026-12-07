@@ -25,9 +25,11 @@ impl App {
             }
             DumpPhysMsg::DumpPhysNext => {
                 match self.dump_phys.step {
-                    0 => self.dump_phys.step = 1, // loader → select
-                    1 => return self.update(Message::DumpPhys(DumpPhysMsg::DumpPhysSelectFolder)),
-                    _ => {}
+                    DumpPhysStep::Loader => self.dump_phys.step = DumpPhysStep::Select, // loader → select
+                    DumpPhysStep::Select => {
+                        return self.update(Message::DumpPhys(DumpPhysMsg::DumpPhysSelectFolder));
+                    }
+                    DumpPhysStep::Exec => {}
                 };
                 Task::none()
             }
@@ -57,7 +59,7 @@ impl App {
                         };
                     self.remember_recent(pickers::PickerKind::OutputFolder, &folder);
                     self.dump_phys.output_dir = Some(folder.clone());
-                    self.dump_phys.step = 2;
+                    self.dump_phys.step = DumpPhysStep::Exec;
                     let phases =
                         self.begin_phased_op(View::Advanced, OperationPhaseKind::DumpPhysical);
                     self.error_msg = None;
@@ -128,10 +130,12 @@ impl App {
             }
             FlashPhysMsg::FlashPhysNext => {
                 match self.flash_phys.step {
-                    0 => self.flash_phys.step = 1,
-                    1 => self.flash_phys.next(), // → Confirm
-                    2 => return self.update(Message::FlashPhys(FlashPhysMsg::FlashPhysExecStart)),
-                    _ => {}
+                    FlashPhysStep::Loader => self.flash_phys.step = FlashPhysStep::Select,
+                    FlashPhysStep::Select => self.flash_phys.next(), // → Confirm
+                    FlashPhysStep::Confirm => {
+                        return self.update(Message::FlashPhys(FlashPhysMsg::FlashPhysExecStart));
+                    }
+                    FlashPhysStep::Exec => {}
                 };
                 Task::none()
             }
@@ -196,17 +200,19 @@ impl App {
             }
             DumpPartsMsg::DumpPartsNext => {
                 match self.dump_parts.step {
-                    0 => return self.update(Message::DumpParts(DumpPartsMsg::DumpPartsScanStart)),
-                    1 => {
+                    DumpPartsStep::Loader => {
+                        return self.update(Message::DumpParts(DumpPartsMsg::DumpPartsScanStart));
+                    }
+                    DumpPartsStep::Select => {
                         return self
                             .update(Message::DumpParts(DumpPartsMsg::DumpPartsSelectFolder));
                     }
-                    _ => {}
+                    DumpPartsStep::Exec => {}
                 };
                 Task::none()
             }
             DumpPartsMsg::DumpPartsBack => {
-                if self.dump_parts.step == 1
+                if self.dump_parts.step == DumpPartsStep::Select
                     && partition_table_leading_action(self.dump_parts.entry_connection)
                         == WizardLeadingAction::Cancel
                 {
@@ -266,7 +272,7 @@ impl App {
                 self.dump_parts.scan_error =
                     self.parts_scan_outcome(result.error, self.dump_parts.rows.is_empty());
                 if self.dump_parts.scan_error.is_none() {
-                    self.dump_parts.step = 1;
+                    self.dump_parts.step = DumpPartsStep::Select;
                     // A successful GPT scan proves the device is in EDL; reflect it
                     // now (the poll may still show ADB/Fastboot) so a sidebar bounce
                     // keeps the loaded table via `advanced_in_progress`.
@@ -303,7 +309,7 @@ impl App {
                 if let Some(folder) = path {
                     self.remember_recent(pickers::PickerKind::OutputFolder, &folder);
                     self.dump_parts.output_dir = Some(folder.clone());
-                    self.dump_parts.step = 2;
+                    self.dump_parts.step = DumpPartsStep::Exec;
                     let phases =
                         self.begin_phased_op(View::Advanced, OperationPhaseKind::DumpPartitions);
                     self.error_msg = None;
@@ -379,21 +385,21 @@ impl App {
             }
             FlashPartsMsg::FlashPartsNext => {
                 match self.flash_parts.step {
-                    0 => {
+                    FlashPartsStep::Loader => {
                         return self
                             .update(Message::FlashParts(FlashPartsMsg::FlashPartsScanStart));
                     }
-                    1 => self.flash_parts.next(), // → Confirm
-                    2 => {
+                    FlashPartsStep::Select => self.flash_parts.next(), // → Confirm
+                    FlashPartsStep::Confirm => {
                         return self
                             .update(Message::FlashParts(FlashPartsMsg::FlashPartsExecStart));
                     }
-                    _ => {}
+                    FlashPartsStep::Exec => {}
                 };
                 Task::none()
             }
             FlashPartsMsg::FlashPartsBack => {
-                if self.flash_parts.step == 1
+                if self.flash_parts.step == FlashPartsStep::Select
                     && partition_table_leading_action(self.flash_parts.entry_connection)
                         == WizardLeadingAction::Cancel
                 {
@@ -403,9 +409,11 @@ impl App {
                 Task::none()
             }
             FlashPartsMsg::FlashPartsClose => {
-                if matches!(self.flash_parts.step, 1 | 2)
-                    && partition_table_leading_action(self.flash_parts.entry_connection)
-                        == WizardLeadingAction::Cancel
+                if matches!(
+                    self.flash_parts.step,
+                    FlashPartsStep::Select | FlashPartsStep::Confirm
+                ) && partition_table_leading_action(self.flash_parts.entry_connection)
+                    == WizardLeadingAction::Cancel
                 {
                     let loader =
                         match self.validate_loader_path(&self.flash_parts.loader_path.clone()) {
@@ -485,7 +493,8 @@ impl App {
                 Task::none()
             }
             FlashPartsMsg::FlashPartsExecStart => {
-                if self.flash_parts.step != 2 || !self.flash_parts.can_next() {
+                if self.flash_parts.step != FlashPartsStep::Confirm || !self.flash_parts.can_next()
+                {
                     return Task::none();
                 }
                 self.flash_parts.next(); // advance to Exec screen
@@ -534,11 +543,11 @@ impl App {
             SimpleFlashMsg::SimpleFlashNext => {
                 match self.simple_flash.step {
                     // Source → Confirm once a firmware folder is selected.
-                    0 if self.simple_flash.firmware_folder.is_some() => {
+                    SimpleFlashStep::Source if self.simple_flash.firmware_folder.is_some() => {
                         self.simple_flash.next();
                     }
                     // Confirm → start the flash.
-                    1 => {
+                    SimpleFlashStep::Confirm => {
                         return self
                             .update(Message::SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart));
                     }
@@ -652,7 +661,7 @@ impl App {
                 Task::none()
             }
             AdvMsg::AdvWizBack => {
-                if self.adv_wizard.step == 0 {
+                if self.adv_wizard.is_first_step() {
                     // Back on step 0 closes the wizard.
                     self.adv_wizard.reset();
                     self.adv_confirm_path = None;
@@ -667,23 +676,23 @@ impl App {
                 {
                     return Task::none();
                 }
-                if self.adv_wizard.is_image_info() && self.adv_wizard.step == 0 {
+                if self.adv_wizard.is_image_info() && self.adv_wizard.step == AdvStep::Source {
                     self.adv_wizard.next();
                     return self.update(Message::Adv(AdvMsg::AdvImageInfoExecStart));
                 }
                 // DetectArb source step jumps straight to exec.
                 if matches!(self.adv_wizard.action, Some(AdvAction::DetectArb))
-                    && self.adv_wizard.step == 0
+                    && self.adv_wizard.step == AdvStep::Source
                 {
                     if !self.can_query_rollback() {
                         return Task::none();
                     }
-                    self.adv_wizard.step = 1;
+                    self.adv_wizard.set_step(AdvStep::Execute);
                     return self.update(Message::Adv(AdvMsg::AdvDetectArbExecStart));
                 }
                 // PatchArb source step inspects rollback indices.
                 if matches!(self.adv_wizard.action, Some(AdvAction::PatchArb))
-                    && self.adv_wizard.step == 0
+                    && self.adv_wizard.step == AdvStep::Source
                 {
                     let Some(folder) = self.adv_wizard.file_path.clone() else {
                         return Task::none();
@@ -738,7 +747,7 @@ impl App {
                 // loader as the dedicated EDL wizards do (fill and skip the Loader
                 // step).
                 if matches!(self.adv_wizard.action, Some(AdvAction::PatchDevinfo))
-                    && self.adv_wizard.step == 0
+                    && self.adv_wizard.step == AdvStep::Loader
                 {
                     self.adv_wizard.next(); // Country → Loader
                     if let Some(path) = self.remembered_loader_for_model() {

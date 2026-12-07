@@ -96,7 +96,7 @@ impl App {
                 Task::none()
             }
             UnrootMsg::UnrootNext => {
-                if self.unroot.step == 3 {
+                if self.unroot.step == UnrootStep::Confirm {
                     self.unroot.next();
                     return self.update(Message::Unroot(UnrootMsg::UnrootExecStart));
                 }
@@ -104,7 +104,7 @@ impl App {
                 // Every route that picks a folder (list, browse, recent) passes
                 // through this Next, so the manifest is read here, once, for
                 // the folder the confirm step will show.
-                self.unroot.selected_manifest = (self.unroot.step == 3)
+                self.unroot.selected_manifest = (self.unroot.step == UnrootStep::Confirm)
                     .then_some(self.unroot.folder_path.as_deref())
                     .flatten()
                     .map(|folder| backup::read_backup_manifest(std::path::Path::new(folder)));
@@ -112,14 +112,14 @@ impl App {
                 // pre-fill it and skip to the folder step (as `RootNext` does at
                 // step 5). Back returns to the skipped step; `is_none()` keeps a
                 // loader picked there from being overwritten.
-                if self.unroot.step == 1
+                if self.unroot.step == UnrootStep::Loader
                     && self.unroot.loader_path.is_none()
                     && let Some(path) = self.remembered_loader_for_model()
                 {
                     self.unroot.loader_path = Some(path);
                     self.unroot.next();
                 }
-                if self.unroot.step == 2 {
+                if self.unroot.step == UnrootStep::Folder {
                     return self.refresh_unroot_backups();
                 }
                 Task::none()
