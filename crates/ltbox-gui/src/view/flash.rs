@@ -280,8 +280,8 @@ impl App {
             } else {
                 WizardPrimaryRole::Primary
             };
-            wizard_nav_generic_with_disabled_next_tooltip(
-                current_step != FlashStep::Region,
+            wizard_nav(
+                WizardLeadingAction::back_if(current_step != FlashStep::Region),
                 &label_owned,
                 primary_role,
                 can,

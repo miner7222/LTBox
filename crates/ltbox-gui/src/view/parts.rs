@@ -302,7 +302,7 @@ impl App {
             } else {
                 self.t("btn_back")
             };
-            let nav = wizard_nav_generic_with_leading_action(
+            let nav = wizard_nav(
                 step.leading,
                 self.t(step.next_label_key),
                 if step.destructive {

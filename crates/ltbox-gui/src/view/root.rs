@@ -97,12 +97,14 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             wizard_nav(
-                self.root.step != RootStep::Family,
+                WizardLeadingAction::back_if(self.root.step != RootStep::Family),
                 &label_owned,
                 primary_role,
                 can,
                 self.root_nav_block_reason(),
                 self.t("btn_back"),
+                Message::Root(RootMsg::RootBack),
+                Message::Root(RootMsg::RootNext),
             )
         } else {
             empty_wizard_nav()

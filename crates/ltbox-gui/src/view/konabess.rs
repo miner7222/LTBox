@@ -70,7 +70,8 @@ impl App {
                 WizardPrimaryRole::Primary
             };
             if self.konabess.step == KonaBessStep::Table {
-                wizard_nav_cancel_generic_with_disabled_next_tooltip(
+                wizard_nav(
+                    WizardLeadingAction::Cancel,
                     label,
                     primary_role,
                     self.konabess.can_next()
@@ -83,8 +84,8 @@ impl App {
                     Message::KonaBess(KonaBessMsg::KonaBessNext),
                 )
             } else {
-                wizard_nav_generic_with_disabled_next_tooltip(
-                    self.konabess.step != KonaBessStep::Loader,
+                wizard_nav(
+                    WizardLeadingAction::back_if(self.konabess.step != KonaBessStep::Loader),
                     label,
                     primary_role,
                     self.konabess.can_next()

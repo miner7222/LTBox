@@ -540,6 +540,14 @@ pub(crate) enum WizardLeadingAction {
     Cancel,
 }
 
+impl WizardLeadingAction {
+    /// Back once the wizard has a step to return to; before that the footer
+    /// offers Cancel alone.
+    pub(crate) fn back_if(can_back: bool) -> Self {
+        if can_back { Self::Back } else { Self::None }
+    }
+}
+
 /// Widest the inline disabled-Next reason may grow before it wraps, so the
 /// footer buttons keep their size.
 const DISABLED_REASON_MAX_WIDTH: f32 = 320.0;
@@ -550,7 +558,7 @@ fn visible_disabled_reason(can_next: bool, hint: Option<&str>) -> Option<&str> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn wizard_nav_actions<'a>(
+pub(crate) fn wizard_nav<'a>(
     leading_action: WizardLeadingAction,
     next_label: &str,
     primary_role: WizardPrimaryRole,
@@ -619,30 +627,6 @@ fn wizard_nav_actions<'a>(
     ));
 
     wizard_action_footer(leading, trailing)
-}
-
-pub(crate) fn wizard_nav<'a>(
-    can_back: bool,
-    next_label: &str,
-    primary_role: WizardPrimaryRole,
-    can_next: bool,
-    disabled_next_hint: Option<String>,
-    back_label: &str,
-) -> Element<'a, Message> {
-    wizard_nav_actions(
-        if can_back {
-            WizardLeadingAction::Back
-        } else {
-            WizardLeadingAction::None
-        },
-        next_label,
-        primary_role,
-        can_next,
-        disabled_next_hint,
-        back_label,
-        Message::Root(RootMsg::RootBack),
-        Message::Root(RootMsg::RootNext),
-    )
 }
 
 /// A disabled Start's reason as the leading notice above a confirm summary,
@@ -1136,77 +1120,6 @@ impl App {
     pub(crate) fn wizard_list_text(&self, label_base: f32, desc_base: f32) -> (f32, f32) {
         (label_base, desc_base)
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wizard_nav_generic_with_leading_action<'a>(
-    leading_action: WizardLeadingAction,
-    next_label: &str,
-    primary_role: WizardPrimaryRole,
-    can_next: bool,
-    disabled_next_hint: Option<String>,
-    leading_label: &str,
-    leading_msg: Message,
-    next_msg: Message,
-) -> Element<'a, Message> {
-    wizard_nav_actions(
-        leading_action,
-        next_label,
-        primary_role,
-        can_next,
-        disabled_next_hint,
-        leading_label,
-        leading_msg,
-        next_msg,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wizard_nav_generic_with_disabled_next_tooltip<'a>(
-    can_back: bool,
-    next_label: &str,
-    primary_role: WizardPrimaryRole,
-    can_next: bool,
-    disabled_next_hint: Option<String>,
-    back_label: &str,
-    back_msg: Message,
-    next_msg: Message,
-) -> Element<'a, Message> {
-    wizard_nav_actions(
-        if can_back {
-            WizardLeadingAction::Back
-        } else {
-            WizardLeadingAction::None
-        },
-        next_label,
-        primary_role,
-        can_next,
-        disabled_next_hint,
-        back_label,
-        back_msg,
-        next_msg,
-    )
-}
-
-pub(crate) fn wizard_nav_cancel_generic_with_disabled_next_tooltip<'a>(
-    next_label: &str,
-    primary_role: WizardPrimaryRole,
-    can_next: bool,
-    disabled_next_hint: Option<String>,
-    cancel_label: &str,
-    cancel_msg: Message,
-    next_msg: Message,
-) -> Element<'a, Message> {
-    wizard_nav_actions(
-        WizardLeadingAction::Cancel,
-        next_label,
-        primary_role,
-        can_next,
-        disabled_next_hint,
-        cancel_label,
-        cancel_msg,
-        next_msg,
-    )
 }
 
 #[cfg(test)]

@@ -90,8 +90,8 @@ impl App {
             } else {
                 WizardPrimaryRole::Primary
             };
-            wizard_nav_generic_with_disabled_next_tooltip(
-                self.sysupdate.step() != SysUpdateStep::Action,
+            wizard_nav(
+                WizardLeadingAction::back_if(self.sysupdate.step() != SysUpdateStep::Action),
                 &label_owned,
                 primary_role,
                 can,

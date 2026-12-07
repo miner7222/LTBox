@@ -263,7 +263,7 @@ impl App {
             } else {
                 WizardLeadingAction::Back
             };
-            wizard_nav_generic_with_leading_action(
+            wizard_nav(
                 leading_action,
                 &label,
                 primary_role,
@@ -673,7 +673,7 @@ impl App {
             } else {
                 WizardLeadingAction::Back
             };
-            wizard_nav_generic_with_leading_action(
+            wizard_nav(
                 leading_action,
                 &label,
                 primary_role,

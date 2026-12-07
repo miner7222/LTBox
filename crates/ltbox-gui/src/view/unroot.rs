@@ -53,8 +53,8 @@ impl App {
             } else {
                 WizardPrimaryRole::Primary
             };
-            wizard_nav_generic_with_disabled_next_tooltip(
-                self.unroot.step != UnrootStep::Method,
+            wizard_nav(
+                WizardLeadingAction::back_if(self.unroot.step != UnrootStep::Method),
                 &label_owned,
                 primary_role,
                 can,
