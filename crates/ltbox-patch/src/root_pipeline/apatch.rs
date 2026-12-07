@@ -13,12 +13,7 @@ use super::magisk::fetch_nightly_apk_outer_zip;
 use super::{RootProvider, provider_repo, resolve_nightly_run};
 
 /// Pull `assets/kpimg` out of a staged APatch/FolkPatch APK into `work_dir/kpimg`.
-fn extract_kpimg_from_apk(
-    repo: &str,
-    apk_path: &Path,
-    work_dir: &Path,
-    log: &mut Vec<String>,
-) -> Result<()> {
+fn extract_kpimg_from_apk(repo: &str, apk_path: &Path, work_dir: &Path) -> Result<()> {
     let kpimg_dst = work_dir.join("kpimg");
     let f = fs::File::open(apk_path)?;
     let mut archive = zip::ZipArchive::new(f)
@@ -33,7 +28,6 @@ fn extract_kpimg_from_apk(
         "assets/kpimg",
     )?;
     live_tr!(
-        log,
         "APatch",
         "log_apatch_extracted_kpimg",
         path = kpimg_dst.display(),
@@ -44,19 +38,14 @@ fn extract_kpimg_from_apk(
 
 /// Fetch APatch/FolkPatch Stable APK → stash at `work_dir/apatch.apk`,
 /// extract `assets/kpimg` → `work_dir/kpimg`.
-pub fn download_apatch_payload(
-    provider: RootProvider,
-    work_dir: &Path,
-    log: &mut Vec<String>,
-) -> Result<String> {
-    download_apatch_release_payload(provider, None, work_dir, log)
+pub fn download_apatch_payload(provider: RootProvider, work_dir: &Path) -> Result<String> {
+    download_apatch_release_payload(provider, None, work_dir)
 }
 
 pub(super) fn download_apatch_release_payload(
     provider: RootProvider,
     release_tag: Option<&str>,
     work_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<String> {
     let repo = provider_repo(provider).ok_or_else(|| {
         LtboxError::Patch(format!(
@@ -70,7 +59,6 @@ pub(super) fn download_apatch_release_payload(
         .find(|(n, _)| n.to_lowercase().ends_with(".apk"))
         .ok_or_else(|| LtboxError::Download(format!("No release APK on latest {repo}")))?;
     live_tr!(
-        log,
         "APatch",
         "log_release_latest_asset",
         repo = repo,
@@ -79,8 +67,8 @@ pub(super) fn download_apatch_release_payload(
     );
 
     let apk_path = work_dir.join("apatch.apk");
-    download_to_file(&url, &apk_path, log)?;
-    extract_kpimg_from_apk(repo, &apk_path, work_dir, log)?;
+    download_to_file(&url, &apk_path)?;
+    extract_kpimg_from_apk(repo, &apk_path, work_dir)?;
     Ok(tag)
 }
 
@@ -90,9 +78,8 @@ pub fn download_apatch_payload_nightly(
     provider: RootProvider,
     manual_run_id: Option<u64>,
     work_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<u64> {
-    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id, log)?;
+    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
     let client = GitHubClient::new(repo)?;
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
@@ -111,7 +98,6 @@ pub fn download_apatch_payload_nightly(
             ))
         })?;
     live_tr!(
-        log,
         "APatch",
         "log_nightly_artifact",
         repo = repo,
@@ -127,9 +113,8 @@ pub fn download_apatch_payload_nightly(
         "apatch_nightly",
         work_dir,
         &apk_path,
-        log,
     )?;
-    extract_kpimg_from_apk(repo, &apk_path, work_dir, log)?;
+    extract_kpimg_from_apk(repo, &apk_path, work_dir)?;
     Ok(run_id)
 }
 

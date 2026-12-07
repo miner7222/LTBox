@@ -20,19 +20,18 @@ fn should_reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot: boo
     !started_in_fastboot
 }
 
-fn reboot_fastboot_to_system_after_pre_edl_abort(log: &mut Vec<String>, started_in_fastboot: bool) {
+fn reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot: bool) {
     if !should_reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot) {
         return;
     }
     if !ltbox_device::fastboot::FastbootDevice::check_device() {
         return;
     }
-    live_tr!(log, "Fastboot", "live_fastboot_rebooting_system");
+    live_tr!("Fastboot", "live_fastboot_rebooting_system");
     match ltbox_device::fastboot::FastbootDevice::open() {
         Ok(mut dev) => {
             if let Err(e) = dev.reboot() {
                 live_tr!(
-                    log,
                     "Fastboot",
                     "live_fastboot_reboot_failed",
                     error = e.to_string()
@@ -41,7 +40,6 @@ fn reboot_fastboot_to_system_after_pre_edl_abort(log: &mut Vec<String>, started_
         }
         Err(e) => {
             live_tr!(
-                log,
                 "Fastboot",
                 "err_fastboot_open_failed",
                 error = e.to_string()
@@ -192,7 +190,6 @@ fn edl_probe_floor_error(xiaoxin: bool) -> EdlProbeError {
 fn read_edl_start_device(
     session: &mut ltbox_device::edl::EdlSession,
     firmware_fp: Option<&str>,
-    log: &mut Vec<String>,
 ) -> std::result::Result<EdlStartProbe, EdlProbeError> {
     let work_dir = ltbox_core::app_paths::work_dir_for("flash_edl_probe");
     let _ = std::fs::remove_dir_all(&work_dir);
@@ -212,7 +209,7 @@ fn read_edl_start_device(
         // As in `read_device_vbmeta`, a failed dump is not evidence that the
         // slot is absent — the model and the ARB floor are both derived from
         // whichever slots answer here.
-        if let Some(info) = dump_avb_info(session, &part, lun, &work_dir, log)? {
+        if let Some(info) = dump_avb_info(session, &part, lun, &work_dir)? {
             if let Some(fp) = ltbox_patch::avb::build_fingerprint(&info) {
                 device_fps.push(fp);
             }
@@ -252,7 +249,6 @@ fn read_edl_start_device(
         .unwrap_or(false);
     if model_token.is_empty() || !firmware_matches {
         live_tr!(
-            log,
             "Flash",
             "live_rescue_model_mismatch_abort",
             device = if model_token.is_empty() {
@@ -264,7 +260,7 @@ fn read_edl_start_device(
         );
         return Err(ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl").into());
     }
-    live_tr!(log, "Flash", "live_rescue_model_check_ok");
+    live_tr!("Flash", "live_rescue_model_check_ok");
 
     // Models without rollback protection (TB322FC, TB324ZC) have no index to read.
     if !capabilities(&model_token).rollback.is_protected() {
@@ -278,15 +274,15 @@ fn read_edl_start_device(
     // per-location MAX across slots. Indices are per-location and the slots can hold different
     // images, so one slot can underestimate a location (GBL models re-sign each location to its
     // own floor). Each location must parse on at least one slot.
-    live_tr!(log, "ARB", "live_arb_edl_dump");
+    live_tr!("ARB", "live_arb_edl_dump");
     let mut boot_idx: [Option<u64>; 2] = [None, None];
     for (i, slot) in ["_a", "_b"].into_iter().enumerate() {
         let boot = format!("boot{slot}");
         let Some(boot_lun) = ltbox_core::partition_lun::lun_for_partition(&boot) else {
             continue;
         };
-        boot_idx[i] = dump_avb_info(session, &boot, boot_lun, &work_dir, log)?
-            .map(|info| info.rollback_index);
+        boot_idx[i] =
+            dump_avb_info(session, &boot, boot_lun, &work_dir)?.map(|info| info.rollback_index);
     }
     let Some(floors) = rollback_floors(boot_idx, vbs_idx) else {
         return Err(edl_probe_floor_error(
@@ -347,10 +343,9 @@ pub(super) fn dump_avb_info(
     part: &str,
     lun: u8,
     work_dir: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> std::result::Result<Option<ltbox_patch::avb::AvbImageInfo>, String> {
     let out = work_dir.join(format!("dev_{part}.img"));
-    let dumped = dump_presence(part, session.dump_partition(part, &out, 0, lun, log));
+    let dumped = dump_presence(part, session.dump_partition(part, &out, 0, lun));
     let result = dumped.map(|present| {
         present
             .then(|| ltbox_patch::avb::extract_image_avb_info(&out).ok())
@@ -385,7 +380,6 @@ fn read_device_vbmeta(
     session: &mut ltbox_device::edl::EdlSession,
     known_active: Option<&str>,
     work_dir: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> std::result::Result<DeviceVbmeta, String> {
     let vbs_lun = ltbox_core::partition_lun::lun_for_partition("vbmeta_system")
         .ok_or_else(|| "no LUN for vbmeta_system".to_string())?;
@@ -400,14 +394,8 @@ fn read_device_vbmeta(
         // A dump failure aborts instead of falling through as "absent": the
         // active-slot inference and the rollback floor below both read a
         // missing slot as a fact about the device.
-        vbs_info[i] = dump_avb_info(
-            session,
-            &format!("vbmeta_system{slot}"),
-            vbs_lun,
-            work_dir,
-            log,
-        )?;
-        boot_idx[i] = dump_avb_info(session, &format!("boot{slot}"), boot_lun, work_dir, log)?
+        vbs_info[i] = dump_avb_info(session, &format!("vbmeta_system{slot}"), vbs_lun, work_dir)?;
+        boot_idx[i] = dump_avb_info(session, &format!("boot{slot}"), boot_lun, work_dir)?
             .map(|info| info.rollback_index);
     }
 
@@ -455,16 +443,15 @@ fn backup_device_abl(
     session: &mut ltbox_device::edl::EdlSession,
     slot: &str,
     work_dir: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(u8, std::path::PathBuf), String> {
     let abl_part = format!("abl{slot}");
     // Static LUN map (abl is mapped to LUN 4) with a GPT-scan fallback.
     let lun = session
-        .lun_for(&abl_part, log)
+        .lun_for(&abl_part)
         .map_err(|e| format!("resolve LUN for {abl_part}: {e}"))?;
     let out = work_dir.join("dev_abl_backup.img");
     session
-        .dump_partition(&abl_part, &out, 0, lun, log)
+        .dump_partition(&abl_part, &out, 0, lun)
         .map_err(|e| format!("dump device {abl_part}: {e}"))?;
     Ok((lun, out))
 }
@@ -477,11 +464,10 @@ fn backup_device_abl(
 fn restore_abl_best_effort(
     session: &mut ltbox_device::edl::EdlSession,
     abl_restore: &Option<(u8, std::path::PathBuf)>,
-    log: &mut Vec<String>,
 ) {
     if let Some((lun, abl_img)) = abl_restore {
-        live_tr!(log, "ARB", "live_flash_abl_restore");
-        let _ = session.flash_partition("abl_a", abl_img, 0, *lun, log);
+        live_tr!("ARB", "live_flash_abl_restore");
+        let _ = session.flash_partition("abl_a", abl_img, 0, *lun);
     }
 }
 
@@ -489,10 +475,7 @@ fn restore_abl_best_effort(
 /// catalog scan can resolve image paths. The encrypted Sahara manifest
 /// (`qsahara_device_programmer.x`) is a loader, not a flash image; `EdlSession::open` decrypts it.
 /// Returns the decrypted count. Unpacking is not a content modification.
-fn decrypt_rawprogram_x_files(
-    fw_dir: &std::path::Path,
-    log: &mut Vec<String>,
-) -> std::result::Result<usize, String> {
+fn decrypt_rawprogram_x_files(fw_dir: &std::path::Path) -> std::result::Result<usize, String> {
     let x_entries: Vec<std::path::PathBuf> = std::fs::read_dir(fw_dir)
         .map_err(|e| {
             tr_args!(
@@ -528,7 +511,6 @@ fn decrypt_rawprogram_x_files(
         decrypted += 1;
     }
     live_tr!(
-        log,
         "XML",
         "live_xml_decrypt_done",
         count = decrypted.to_string()
@@ -575,10 +557,7 @@ fn collect_zst_files(
 /// rawprogram can reference `images/super.img`. A `*.zst` whose target already exists is skipped;
 /// the source `.zst` is kept (LTBox never deletes user files). Streamed with periodic live-log
 /// progress, since the output can be tens of GB. Returns the number of files decompressed.
-fn decompress_zst_images(
-    fw_dir: &std::path::Path,
-    log: &mut Vec<String>,
-) -> std::result::Result<usize, String> {
+fn decompress_zst_images(fw_dir: &std::path::Path) -> std::result::Result<usize, String> {
     let mut zst_entries: Vec<std::path::PathBuf> = Vec::new();
     collect_zst_files(fw_dir, 0, &mut zst_entries)?;
     if zst_entries.is_empty() {
@@ -595,15 +574,15 @@ fn decompress_zst_images(
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        live_tr!(log, "Flash", "live_flash_zst_decompress", name = &name);
-        decompress_zst_file(src, &target, &name, log).map_err(|e| {
+        live_tr!("Flash", "live_flash_zst_decompress", name = &name);
+        decompress_zst_file(src, &target, &name).map_err(|e| {
             tr_args!(
                 "err_flash_zst_decompress_failed",
                 path = src.display().to_string(),
                 error = e
             )
         })?;
-        live_tr!(log, "Flash", "live_flash_zst_done", name = name);
+        live_tr!("Flash", "live_flash_zst_done", name = name);
         count += 1;
     }
     Ok(count)
@@ -628,7 +607,6 @@ fn stream_zstd_decoder<R: std::io::Read, W: std::io::Write>(
     mut decoder: R,
     mut out: W,
     name: &str,
-    _log: &mut Vec<String>,
     output_limit: u64,
 ) -> std::result::Result<W, String> {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
@@ -679,7 +657,6 @@ fn decompress_zst_file(
     src: &std::path::Path,
     dst: &std::path::Path,
     name: &str,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(), String> {
     // The temporary is a sibling of `dst` (created in its directory) so the
     // persist/rename stays on one filesystem; it is removed on any early
@@ -707,7 +684,7 @@ fn decompress_zst_file(
             .tempfile_in(dst_parent)
             .map_err(|e| e.to_string())?;
         let out = std::io::BufWriter::new(tmp);
-        let out = stream_zstd_decoder(decoder, out, name, log, output_limit)?;
+        let out = stream_zstd_decoder(decoder, out, name, output_limit)?;
         // Drain the buffer and fsync BEFORE publishing the name: `flush` only reaches the OS cache, so
         // a crash after the rename could leave `dst` pointing at truncated bytes that a later run would
         // skip (`target.exists()`) and then flash.
@@ -782,7 +759,6 @@ fn run_country_change(
     flip_proinfo_channel: bool,
     only_partitions: Option<&'static [&'static str]>,
     ll: &LiveLabels,
-    log: &mut Vec<String>,
     phases: Option<&PhaseReporter>,
 ) -> Result<(), String> {
     use ltbox_patch::region::{EU_COUNTRY_CODES as EU_CODES, KNOWN_COUNTRY_CODES as KNOWN_CODES};
@@ -798,14 +774,13 @@ fn run_country_change(
         .unwrap_or_else(|| country_partitions_for(device_model, firmware_fingerprint));
     let mut country_progress = CountryPatchProgress::new(country_partitions);
     if let Some(phases) = phases {
-        live!(log, "[Country] {}", phases.marker(3));
+        live!("[Country] {}", phases.marker(3));
     }
     let mut staged = Vec::with_capacity(country_partitions.len());
     for label in country_partitions.iter().copied() {
         let Some(lun) = ltbox_core::partition_lun::lun_for_partition(label) else {
             let reason = ltbox_core::i18n::tr("country_reason_no_lun");
             live_tr!(
-                log,
                 "Country",
                 "live_country_partition_status",
                 label = label,
@@ -816,16 +791,14 @@ fn run_country_change(
         };
         let dump_path = work_dir.join(format!("{label}.img"));
         live_tr!(
-            log,
             "Country",
             "live_country_dump_partition",
             label = label,
             lun = lun.to_string()
         );
-        if let Err(e) = session.dump_partition(label, &dump_path, 0, lun, log) {
+        if let Err(e) = session.dump_partition(label, &dump_path, 0, lun) {
             let reason = tr_args!("country_reason_dump_failed", error = e);
             live_tr!(
-                log,
                 "Country",
                 "live_country_partition_status",
                 label = label,
@@ -838,7 +811,6 @@ fn run_country_change(
         if let Err(e) = std::fs::copy(&dump_path, critical_backup.join(format!("{label}.img"))) {
             let reason = tr_args!("country_reason_backup_failed", error = e);
             live_tr!(
-                log,
                 "Country",
                 "live_country_partition_status",
                 label = label,
@@ -857,7 +829,6 @@ fn run_country_change(
                 Err(e) => {
                     let reason = tr_args!("country_reason_detect_failed", error = e);
                     live_tr!(
-                        log,
                         "Country",
                         "live_country_partition_status",
                         label = label,
@@ -886,11 +857,11 @@ fn run_country_change(
         backup_fingerprint,
         None,
     ) {
-        live_tr!(log, "Backup", "log_backup_manifest_failed", error = error);
+        live_tr!("Backup", "log_backup_manifest_failed", error = error);
     }
 
     if let Some(phases) = phases {
-        live!(log, "[Country] {}", phases.marker(4));
+        live!("[Country] {}", phases.marker(4));
     }
     for work in staged {
         let CountryPartitionWork {
@@ -907,7 +878,6 @@ fn run_country_change(
             match detected {
                 Some(ref old_code) => {
                     live_tr!(
-                        log,
                         "Country",
                         "live_country_patch_transition",
                         label = label,
@@ -926,7 +896,6 @@ fn run_country_change(
                         Err(e) => {
                             let reason = tr_args!("country_reason_patch_failed", error = e);
                             live_tr!(
-                                log,
                                 "Country",
                                 "live_country_partition_status",
                                 label = label,
@@ -941,7 +910,6 @@ fn run_country_change(
                     if label != "persist" {
                         let reason = ltbox_core::i18n::tr("country_reason_no_known_code");
                         live_tr!(
-                            log,
                             "Country",
                             "live_country_partition_status",
                             label = label,
@@ -966,7 +934,6 @@ fn run_country_change(
                 Ok(channel_changed) => {
                     changed |= channel_changed;
                     ltbox_core::live!(
-                        log,
                         "[Country] {}",
                         ltbox_core::i18n::tr(if channel_changed {
                             "live_proinfo_channel_transition"
@@ -978,7 +945,6 @@ fn run_country_change(
                 Err(e) => {
                     let reason = tr_args!("country_reason_channel_patch_failed", error = e);
                     live_tr!(
-                        log,
                         "Country",
                         "live_country_partition_status",
                         label = label,
@@ -1001,11 +967,9 @@ fn run_country_change(
                 &patched_path,
                 &work_dir.join(format!("{label}.verify.img")),
                 &mut country_progress,
-                log,
             );
         } else if target_code.is_some_and(|target| detected.as_deref() == Some(target)) {
             live_tr!(
-                log,
                 "Country",
                 "live_country_partition_already",
                 label = label,
@@ -1020,7 +984,6 @@ fn run_country_change(
         } else {
             let reason = "no replacements";
             live_tr!(
-                log,
                 "Country",
                 "live_country_partition_status",
                 label = label,
@@ -1037,7 +1000,7 @@ fn run_country_change(
         .map(|mut it| it.next().is_some())
         .unwrap_or(false)
     {
-        live!(log, "[Country] {}", ll.backup_saved(critical_backup));
+        live!("[Country] {}", ll.backup_saved(critical_backup));
     }
     outcome
 }
@@ -1327,9 +1290,8 @@ mod tests {
         let original = vec![0xAB; 1024];
         let compressed = zstd::stream::encode_all(&original[..], 1).unwrap();
         let decoder = zstd::stream::Decoder::new(&compressed[..]).unwrap();
-        let mut log = Vec::new();
 
-        let err = stream_zstd_decoder(decoder, Vec::new(), "test.img.zst", &mut log, 1023)
+        let err = stream_zstd_decoder(decoder, Vec::new(), "test.img.zst", 1023)
             .expect_err("an over-limit decompression must fail");
 
         assert!(err.contains("output limit"), "got: {err}");

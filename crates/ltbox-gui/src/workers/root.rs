@@ -13,14 +13,12 @@ use ltbox_core::{i18n::tr, live, live_tr, tr_args};
 /// carry the SKRoot key shown only in the dedicated result area.
 #[derive(Clone)]
 pub(crate) struct RootWorkerResult {
-    pub(crate) log: Vec<String>,
     pub(crate) skroot_root_key: Option<String>,
 }
 
 impl std::fmt::Debug for RootWorkerResult {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RootWorkerResult")
-            .field("log", &self.log)
             .field(
                 "skroot_root_key",
                 &self.skroot_root_key.as_ref().map(|_| "[REDACTED]"),
@@ -159,7 +157,6 @@ pub(crate) fn root_worker(
     ll: LiveLabels,
     phases: PhaseReporter,
 ) -> Result<RootWorkerResult, String> {
-    let mut log = Vec::new();
     if !ltbox_core::model::capabilities(&device_model).root {
         return Err(tr_args!("model_unsupported", model = device_model.as_str()));
     }
@@ -244,7 +241,6 @@ pub(crate) fn root_worker(
     // Signing key: the pipeline resolves it via KEY_MAP + `public_key_sha1` (PEMs are
     // `include_str!`'d in avbtool-rs); no on-disk key is consulted here.
     live_tr!(
-        log,
         "Root",
         "log_root_loader",
         path = loader.display().to_string()
@@ -261,12 +257,12 @@ pub(crate) fn root_worker(
 
     // Phase 1/8 — Inspect the device, slot, and kernel. Front-loaded so the user sees progress
     // before the long manager-APK / payload download.
-    live!(log, "[Root] {}", phases.marker(1));
+    live!("[Root] {}", phases.marker(1));
     // Slot detection must succeed: root flashes the resolved target + vbmeta_<slot>, and defaulting
     // to `_a` would write the wrong slot on a `_b` device. Poll ADB + Fastboot up to 30 s; on failure
     // the helper's diagnostic names the transport that last failed and what to do.
     let slot_suffix =
-        ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30), &mut log)
+        ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
             .map_err(|e| e.to_string())?;
     // The kernel version probe (KSU LKM) needs an ADB shell and runs only when ADB is usable, so
     // the Fastboot-resolved-slot path doesn't wait 30 s for a shell that won't come.
@@ -280,7 +276,6 @@ pub(crate) fn root_worker(
             if let Ok(Some(kv)) = adb.get_kernel_version() {
                 let normalized = ltbox_patch::root_pipeline::normalize_ksu_kernel_version(&kv);
                 live_tr!(
-                    log,
                     "ADB",
                     "live_adb_kernel_version",
                     version = normalized.as_deref().unwrap_or(&kv)
@@ -290,10 +285,10 @@ pub(crate) fn root_worker(
                 }
                 kernel_gki_branch = ltbox_patch::root_pipeline::ksu_gki_branch(&kv);
                 if let Some(branch) = &kernel_gki_branch {
-                    live_tr!(log, "ADB", "live_adb_kernel_branch", branch = branch);
+                    live_tr!("ADB", "live_adb_kernel_branch", branch = branch);
                 }
             } else {
-                live!(log, "[ADB] {}", ll.adb_no_kver);
+                live!("[ADB] {}", ll.adb_no_kver);
             }
         }
     }
@@ -334,7 +329,7 @@ pub(crate) fn root_worker(
         release_tag,
     };
     // Phase 2/8 — Resolve and download root files before EDL.
-    live!(log, "[Root] {}", phases.marker(2));
+    live!("[Root] {}", phases.marker(2));
     if pipe_version == RootVersion::Nightly
         && nightly_run_id.is_none()
         && !is_gki_route
@@ -348,10 +343,9 @@ pub(crate) fn root_worker(
             error = tr("nightly_manual_invalid")
         ));
     }
-    let mut manager_apk = stage_root_manager_apk(&manager_cfg, &mut log)
+    let mut manager_apk = stage_root_manager_apk(&manager_cfg)
         .map_err(|e| tr_args!("err_root_manager_apk_failed", error = e))?;
-    stage_root_payload(&manager_cfg, &mut log)
-        .map_err(|e| tr_args!("err_root_payload_failed", error = e))?;
+    stage_root_payload(&manager_cfg).map_err(|e| tr_args!("err_root_payload_failed", error = e))?;
     // Manager install is non-fatal; keep the path for the post-run manual-install reminder (the
     // on-device /sdcard copy if the push fallback worked, else the local staged file).
     // `keep_staging` keeps the work dir only in the latter case, the user's last resort.
@@ -361,16 +355,15 @@ pub(crate) fn root_worker(
     let manager_installed_pre_edl = if adb_ready_at_start {
         if let Some(path) = manager_apk.as_ref() {
             phases.mark_writes_started();
-            match install_root_manager_apk(path, &mut log) {
+            match install_root_manager_apk(path) {
                 Ok(()) => true,
                 Err(e) => {
                     live_tr!(
-                        log,
                         "Root",
                         "log_root_manager_apk_install_failed_manual",
                         error = e
                     );
-                    let (reminder, keep) = stage_manager_apk_for_manual_install(path, &mut log);
+                    let (reminder, keep) = stage_manager_apk_for_manual_install(path);
                     manager_install_failed_path = Some(reminder);
                     keep_staging |= keep;
                     false
@@ -390,8 +383,8 @@ pub(crate) fn root_worker(
     let device_phase_result: std::result::Result<(), String> =
         (|| -> std::result::Result<(), String> {
             // Phase 3/8 — Enter EDL mode.
-            live!(log, "[Root] {}", phases.marker(3));
-            transition_to_edl(conn, &mut log)?;
+            live!("[Root] {}", phases.marker(3));
+            transition_to_edl(conn)?;
 
             // The target was resolved once before payload staging. Geometry
             // resolves from GPT by its partition label.
@@ -410,10 +403,10 @@ pub(crate) fn root_worker(
                     details = details
                 )
             };
-            live!(log, "[Root] {}", ll.root_resolved(&root_primary, root_lun));
+            live!("[Root] {}", ll.root_resolved(&root_primary, root_lun));
 
             // Phase 4/8 — Read stock AVB-protected root images.
-            live!(log, "[Root] {}", phases.marker(4));
+            live!("[Root] {}", phases.marker(4));
             // Hoisted so Phase 6 can echo the path. The directory is reserved
             // only after every required dump has been verified, immediately
             // before the first patch/write operation.
@@ -430,7 +423,7 @@ pub(crate) fn root_worker(
             // region GBL here and flash it with the patched root target image at Phase 6.
             let mut root_efisp_efi: Option<std::path::PathBuf> = None;
             {
-                let mut session = open_edl_session(&loader, &mut log)?;
+                let mut session = open_edl_session(&loader)?;
                 let dumped_root_image = work_dir.join(root_image_name);
                 let dumped_vbmeta = work_dir.join("vbmeta.img");
                 // `dump_partition` scans the LUN's GPT for the named partition. The root target is read first:
@@ -438,7 +431,7 @@ pub(crate) fn root_worker(
                 // (`com.android.build.<part>.fingerprint`), so the model cross-check below needs no separate
                 // vbmeta dump on devices that chain the target.
                 session
-                    .dump_partition(&root_primary, &dumped_root_image, 0, root_lun, &mut log)
+                    .dump_partition(&root_primary, &dumped_root_image, 0, root_lun)
                     .map_err(|e| {
                         tr_args!(
                             "err_root_dump_partition_failed",
@@ -470,7 +463,6 @@ pub(crate) fn root_worker(
                     check_dumped_root_image(&root_image_fingerprint, &device_model, is_gki_route)?;
                 if let Some(model) = dumped.unidentified_as {
                     live_tr!(
-                        log,
                         "Root",
                         "live_image_fingerprint_unidentified",
                         fingerprint = root_image_fingerprint,
@@ -486,9 +478,9 @@ pub(crate) fn root_worker(
                     let lun = ltbox_patch::avb::VbmetaOwner::Vbmeta
                         .lun()
                         .map_err(|e| owner_unresolved(e.to_string()))?;
-                    live!(log, "[Root] {}", ll.root_resolved(&vbmeta_primary, lun));
+                    live!("[Root] {}", ll.root_resolved(&vbmeta_primary, lun));
                     session
-                        .dump_partition(&vbmeta_primary, &dumped_vbmeta, 0, lun, &mut log)
+                        .dump_partition(&vbmeta_primary, &dumped_vbmeta, 0, lun)
                         .map_err(|e| {
                             tr_args!(
                                 "err_root_dump_partition_failed",
@@ -509,15 +501,9 @@ pub(crate) fn root_worker(
                         let lun = candidate
                             .lun()
                             .map_err(|e| owner_unresolved(e.to_string()))?;
-                        live!(log, "[Root] {}", ll.root_resolved(&label, lun));
+                        live!("[Root] {}", ll.root_resolved(&label, lun));
                         session
-                            .dump_partition(
-                                &label,
-                                &work_dir.join(candidate.filename()),
-                                0,
-                                lun,
-                                &mut log,
-                            )
+                            .dump_partition(&label, &work_dir.join(candidate.filename()), 0, lun)
                             .map_err(|e| {
                                 tr_args!(
                                     "err_root_dump_partition_failed",
@@ -529,26 +515,15 @@ pub(crate) fn root_worker(
                     let owner = ltbox_patch::avb::detect_root_vbmeta_owner(&work_dir, base_name)
                         .map_err(|e| owner_unresolved(e.to_string()))?;
                     manager_cfg.vbmeta_owner = Some(owner);
-                    live_tr!(
-                        log,
-                        "Root",
-                        "live_root_vbmeta_owner",
-                        image = owner.filename()
-                    );
+                    live_tr!("Root", "live_root_vbmeta_owner", image = owner.filename());
                 }
 
                 // GBL root needs a provisioned efisp; once present, skip AVB footer and vbmeta writes. Keep the
                 // verified fingerprint so an empty efisp can fetch the matching region GBL.
                 if uses_gbl {
                     let efi_dir = ltbox_core::app_paths::work_dir_for("root_efisp");
-                    root_efisp_efi = prepare_canoe_efisp(
-                        &mut session,
-                        &slot_suffix,
-                        None,
-                        &work_dir,
-                        &efi_dir,
-                        &mut log,
-                    )?;
+                    root_efisp_efi =
+                        prepare_canoe_efisp(&mut session, &slot_suffix, None, &work_dir, &efi_dir)?;
                 }
                 // Stock-image safety net for Unroot, captured before the irreversible patch + flash. A copy
                 // failure aborts the run. A fresh directory per root operation means no earlier backup is
@@ -591,11 +566,10 @@ pub(crate) fn root_worker(
                     Some(root_image_fingerprint.as_str()),
                     Some(slot_suffix.as_str()),
                 ) {
-                    live_tr!(log, "Backup", "log_backup_manifest_failed", error = error);
+                    live_tr!("Backup", "log_backup_manifest_failed", error = error);
                 }
                 if vbmeta_backed_up {
                     live!(
-                        log,
                         "[Root] {}",
                         ll.root_backup_copy(
                             &format!(
@@ -612,7 +586,6 @@ pub(crate) fn root_worker(
                     );
                 } else {
                     live!(
-                        log,
                         "[Root] {}",
                         ll.root_backup_copy(root_image_name, &actual_backup_dir)
                     );
@@ -621,19 +594,19 @@ pub(crate) fn root_worker(
                 // Bounce to Sahara: the second session's sahara_run would time out while the device is still in
                 // Firehose.
                 session
-                    .reset_to_edl(&mut log)
+                    .reset_to_edl()
                     .map_err(|e| tr_args!("err_reboot_edl_reset_failed", error = e))?;
-                live!(log, "[EDL] {}", ll.closing_dump);
+                live!("[EDL] {}", ll.closing_dump);
                 // Dropping the session closes the serial port so the post-patch open gets a fresh handle.
             }
 
             // Phase 5/8 — Offline root target patch + AVB metadata rebuild. Downloads happen in Phase 2, so
             // this step never touches the network.
-            live!(log, "[Root] {}", phases.marker(5));
+            live!("[Root] {}", phases.marker(5));
 
             // Reuse the staged inputs and the owner detected from the dumps.
             let cfg = manager_cfg.clone();
-            let artifacts = build_patched_artifacts(&cfg, uses_gbl, &mut log)
+            let artifacts = build_patched_artifacts(&cfg, uses_gbl)
                 .map_err(|e| tr_args!("err_root_patch_failed", error = e))?;
             skroot_root_key = artifacts.skroot_root_key.clone();
             if let Some(key) = skroot_root_key.as_deref() {
@@ -646,8 +619,8 @@ pub(crate) fn root_worker(
                 manager_apk = artifacts.manager_apk.clone();
             }
             // Phase 6/8 — Write patched images.
-            live!(log, "[Root] {}", phases.marker(6));
-            let mut session = open_edl_session(&loader, &mut log)?;
+            live!("[Root] {}", phases.marker(6));
+            let mut session = open_edl_session(&loader)?;
             // Keep efisp first for GBL provisioning, but validate and retain
             // every image before any member of the boot chain is written.
             let mut requests = Vec::new();
@@ -682,8 +655,7 @@ pub(crate) fn root_worker(
             session
                 .flash_partition_batch(
                     &requests,
-                    &mut log,
-                    |_, _, _| {},
+                    |_, _| {},
                     || {
                         phases.mark_writes_started();
                         writes_started = true;
@@ -698,50 +670,45 @@ pub(crate) fn root_worker(
                 })?;
             // Surface the backup folder before the reset
             // so the user doesn't have to scroll.
-            live!(log, "[Root] {}", ll.backup_saved(&backup_dir));
+            live!("[Root] {}", ll.backup_saved(&backup_dir));
             // Phase 7/8 — Reboot to Android.
-            live!(log, "[Root] {}", phases.marker(7));
-            session.reset_tolerant(&mut log);
+            live!("[Root] {}", phases.marker(7));
+            session.reset_tolerant();
             // Phase 8/8 — Finish Android setup and manager installation.
-            live!(log, "[Root] {}", phases.marker(8));
+            live!("[Root] {}", phases.marker(8));
             // Skip the post-reboot retry if the pre-EDL install already failed deterministically (e.g.
             // `INSTALL_FAILED_VERSION_DOWNGRADE`): the 60 s wait + reinstall would hit the same error. The
             // end-of-run reminder still fires from the `manager_install_failed_path` stamp.
             if !manager_installed_pre_edl
                 && manager_install_failed_path.is_none()
                 && let Some(path) = manager_apk.as_ref()
-                && let Err(e) = wait_and_install_root_manager_apk(
-                    path,
-                    std::time::Duration::from_secs(60),
-                    &mut log,
-                )
+                && let Err(e) =
+                    wait_and_install_root_manager_apk(path, std::time::Duration::from_secs(60))
             {
                 // Same non-fatal handling as the pre-EDL path: log the warning and record the donor path for the
                 // post-run reminder, so the success summary survives a failed auto-install.
                 live_tr!(
-                    log,
                     "Root",
                     "log_root_manager_apk_install_failed_manual",
                     error = e
                 );
-                let (reminder, keep) = stage_manager_apk_for_manual_install(path, &mut log);
+                let (reminder, keep) = stage_manager_apk_for_manual_install(path);
                 manager_install_failed_path = Some(reminder);
                 keep_staging |= keep;
             }
             if let Some(path) = manager_install_failed_path.as_ref() {
                 live_tr!(
-                    log,
                     "Root",
                     "log_root_manager_apk_manual_reminder",
                     path = path.display().to_string()
                 );
             }
-            live_tr!(log, "Root", "live_image_flash_completed");
+            live_tr!("Root", "live_image_flash_completed");
             // Manager apps flash boot/init_boot without LTBox's AVB rebuild.
             // GBL routes (efisp) do not verify that image, so in-app flashing is
             // safe there; SKRoot has no manager that rewrites boot.
             if !uses_gbl && !is_skroot_route {
-                live_tr!(log, "Root", "log_root_manager_app_flash_warning");
+                live_tr!("Root", "log_root_manager_app_flash_warning");
             }
             Ok(())
         })();
@@ -753,10 +720,7 @@ pub(crate) fn root_worker(
             if !keep_staging {
                 let _ = std::fs::remove_dir_all(&base);
             }
-            Ok(RootWorkerResult {
-                log,
-                skroot_root_key,
-            })
+            Ok(RootWorkerResult { skroot_root_key })
         }
         Err(e) => {
             if !should_reset_after_root_device_error(writes_started) {
@@ -769,17 +733,15 @@ pub(crate) fn root_worker(
                 // Pre-write failure: best-effort open a fresh session on the same loader and ask the device to
                 // boot. `reset_tolerant` swallows the post-handoff error some devices return; failures here are
                 // only logged.
-                let mut reset_log: Vec<String> = Vec::new();
                 live_tr!(
-                    reset_log,
                     "EDL",
                     "log_edl_attempt_reset_after_error",
                     error = e.to_string()
                 );
-                if let Ok(mut s) = ltbox_device::edl::EdlSession::open(&loader, &mut reset_log) {
-                    s.reset_tolerant(&mut reset_log);
+                if let Ok(mut s) = ltbox_device::edl::EdlSession::open(&loader) {
+                    s.reset_tolerant();
                 } else {
-                    live_tr!(reset_log, "EDL", "log_edl_reset_reopen_skipped");
+                    live_tr!("EDL", "log_edl_reset_reopen_skipped");
                 }
                 Err(e)
             }
@@ -801,7 +763,6 @@ mod tests {
     fn skroot_result_debug_redacts_key_and_backup_preserves_it() {
         let key = "test-secret-key";
         let result = RootWorkerResult {
-            log: vec![],
             skroot_root_key: Some(key.into()),
         };
         assert!(!format!("{result:?}").contains(key));

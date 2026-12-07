@@ -14,9 +14,8 @@ pub(crate) fn simple_flash_worker(
     conn: ConnectionStatus,
     fw_folder: String,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
-    live!(log, "[SimpleFlash] {}", phases.marker(1));
+) -> Result<(), String> {
+    live!("[SimpleFlash] {}", phases.marker(1));
     let fw_dir = std::path::Path::new(&fw_folder);
 
     if !fw_dir.exists() {
@@ -26,7 +25,6 @@ pub(crate) fn simple_flash_worker(
         ));
     }
     live_tr!(
-        log,
         "SimpleFlash",
         "live_flash_firmware_folder",
         path = fw_folder
@@ -35,11 +33,11 @@ pub(crate) fn simple_flash_worker(
     // Decrypt the firmware's own `rawprogram*.x` pack to `.xml` so the catalog scan below can read
     // it. The encrypted Sahara manifest (`qsahara_device_programmer.x`) is a loader, not a flash
     // image; `EdlSession::open` decrypts it. Unpacking is not a content modification.
-    decrypt_rawprogram_x_files(fw_dir, &mut log)?;
+    decrypt_rawprogram_x_files(fw_dir)?;
 
     // Decompress `*.zst` images (e.g. `super.img.zst`) so rawprogram references resolve, as in the
     // full flash, and before EDL so a multi-GB decompress doesn't hold the session open.
-    decompress_zst_images(fw_dir, &mut log)?;
+    decompress_zst_images(fw_dir)?;
 
     // Locate the EDL loader in the firmware folder (or its parent). A missing loader is a hard
     // error: nothing can be flashed, so the run must fail rather than report success.
@@ -55,15 +53,14 @@ pub(crate) fn simple_flash_worker(
 
     // Transition to EDL via the shared live-probe path (re-probes the current transport rather than
     // trusting the captured snapshot), then open the session, as normal firmware flashing does.
-    live!(log, "[SimpleFlash] {}", phases.marker(2));
-    transition_to_edl(conn, &mut log)?;
-    let mut session = open_edl_session(&loader, &mut log)?;
+    live!("[SimpleFlash] {}", phases.marker(2));
+    transition_to_edl(conn)?;
+    let mut session = open_edl_session(&loader)?;
 
     // Flash verbatim: no fingerprint or signing-key check, no region / ARB / country edits, no
     // keep-data skip.
-    live!(log, "[SimpleFlash] {}", phases.marker(3));
+    live!("[SimpleFlash] {}", phases.marker(3));
     live_tr!(
-        log,
         "SimpleFlash",
         "live_flash_phase3_xml_counts",
         raw = raw_xmls.len().to_string(),
@@ -71,22 +68,22 @@ pub(crate) fn simple_flash_worker(
     );
     phases.mark_writes_started();
     session
-        .flash_rawprogram_verbatim(&raw_xmls, &patch_xmls, &mut log)
+        .flash_rawprogram_verbatim(&raw_xmls, &patch_xmls)
         .map_err(|e| tr_args!("err_flash_firmware_failed", error = e.to_string()))?;
 
     // Mark `_a` active before reset (Lenovo rawprograms only target `_a`), as in the stock script
     // and the full flash, so the device boots the freshly written slot.
-    live!(log, "[SimpleFlash] {}", phases.marker(4));
+    live!("[SimpleFlash] {}", phases.marker(4));
     phases.mark_writes_started();
-    if let Err(e) = session.set_active_slot_a(&mut log) {
+    if let Err(e) = session.set_active_slot_a() {
         return Err(tr_args!(
             "err_flash_set_bootable_lun_failed",
             error = e.to_string()
         ));
     }
-    live!(log, "[SimpleFlash] {}", phases.marker(5));
-    session.reset_tolerant(&mut log);
-    live_tr!(log, "SimpleFlash", "live_flash_completed");
+    live!("[SimpleFlash] {}", phases.marker(5));
+    session.reset_tolerant();
+    live_tr!("SimpleFlash", "live_flash_completed");
     ltbox_core::app_paths::clean_work_dirs();
-    Ok(log)
+    Ok(())
 }

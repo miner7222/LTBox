@@ -185,7 +185,6 @@ fn call_builder(
     force_resign: bool,
     vbmeta_base: Option<&Path>,
 ) -> (Vec<ArbOverlay>, bool) {
-    let mut log = Vec::new();
     build_testkey_arb_overlays_for_floors(
         &fixture.firmware,
         work,
@@ -193,7 +192,6 @@ fn call_builder(
         manual,
         force_resign,
         vbmeta_base,
-        &mut log,
     )
     .unwrap_or_else(|error| panic!("overlay builder failed: {error}"))
 }
@@ -405,7 +403,6 @@ fn automatic_and_manual_targets_are_exact() {
 fn below_floor_fails_before_staging_any_output() {
     let fixture = Fixture::new();
     let work = fixture.fresh_work("invalid-floor");
-    let mut log = Vec::new();
     let error = build_testkey_arb_overlays_for_floors(
         &fixture.firmware,
         &work,
@@ -416,7 +413,6 @@ fn below_floor_fails_before_staging_any_output() {
         }),
         false,
         None,
-        &mut log,
     )
     .expect_err("below-floor manual target must be rejected");
     assert!(

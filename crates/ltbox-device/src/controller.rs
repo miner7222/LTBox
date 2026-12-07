@@ -19,16 +19,13 @@ pub enum ControllerError {
 /// unmodified slot while reporting success.
 ///
 /// ADB answers in normal / recovery, Fastboot in bootloader. EDL has no
-/// slot query, so callers must probe BEFORE entering EDL. `log` gets the
-/// per-attempt lines.
+/// slot query, so callers must probe BEFORE entering EDL.
 pub fn poll_active_slot(
     timeout: std::time::Duration,
-    log: &mut Vec<String>,
 ) -> std::result::Result<String, ControllerError> {
     let started = std::time::Instant::now();
     poll_active_slot_with(
         timeout,
-        log,
         &mut DeviceSlotProbe {
             adb: AdbManager::new(),
             fastboot: None,
@@ -74,7 +71,6 @@ impl SlotProbe for DeviceSlotProbe {
 
 fn poll_active_slot_with(
     timeout: std::time::Duration,
-    log: &mut Vec<String>,
     probe: &mut impl SlotProbe,
     mut elapsed: impl FnMut() -> std::time::Duration,
     mut sleep: impl FnMut(),
@@ -91,13 +87,7 @@ fn poll_active_slot_with(
                 adb_attempted = true;
                 match probe.adb_slot() {
                     Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        live_tr!(
-                            log,
-                            "Slot",
-                            "log_slot_resolved_adb",
-                            state = state,
-                            slot = s
-                        );
+                        live_tr!("Slot", "log_slot_resolved_adb", state = state, slot = s);
                         return Ok(s);
                     }
                     Ok(Some(other)) => {
@@ -137,7 +127,7 @@ fn poll_active_slot_with(
                 fastboot_attempted = true;
                 match probe.fastboot_slot() {
                     Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        live_tr!(log, "Slot", "log_slot_resolved_fastboot", slot = s);
+                        live_tr!("Slot", "log_slot_resolved_fastboot", slot = s);
                         return Ok(s);
                     }
                     Ok(Some(other)) => {
@@ -241,7 +231,6 @@ mod tests {
         let ticks = Cell::new(0);
         let result = poll_active_slot_with(
             Duration::from_secs(polls),
-            &mut Vec::new(),
             &mut script,
             || Duration::from_secs(ticks.get()),
             || ticks.set(ticks.get() + 1),

@@ -52,15 +52,11 @@ fn target_reached_edl(targeted: bool, refused: &mut Option<String>) -> bool {
 
 /// Wait for the EDL (9008) port to appear and log the outcome. `Err` means it never did; the
 /// caller aborts after the no-port notice.
-pub(crate) fn wait_for_edl_ready(tag: &str, log: &mut Vec<String>) -> Result<(), ()> {
-    ltbox_core::live!(
-        log,
-        "[{tag}] {}",
-        ltbox_core::i18n::tr("live_wait_edl_port")
-    );
+pub(crate) fn wait_for_edl_ready(tag: &str) -> Result<(), ()> {
+    ltbox_core::live!("[{tag}] {}", ltbox_core::i18n::tr("live_wait_edl_port"));
     match ltbox_device::edl::wait_for_device() {
         Ok(_) => {
-            ltbox_core::live!(log, "[{tag}] {}", ltbox_core::i18n::tr("live_edl_ready"));
+            ltbox_core::live!("[{tag}] {}", ltbox_core::i18n::tr("live_edl_ready"));
             Ok(())
         }
         Err(e) => {
@@ -75,18 +71,10 @@ pub(crate) fn wait_for_edl_ready(tag: &str, log: &mut Vec<String>) -> Result<(),
                 }
                 other => other.to_string(),
             };
-            ltbox_core::live!(
-                log,
-                "[{tag}] {}",
-                tr_args!("live_edl_not_found", error = detail)
-            );
+            ltbox_core::live!("[{tag}] {}", tr_args!("live_edl_not_found", error = detail));
             // Only the reboot / manual-wait paths reach here, so the device was sent toward EDL but its port
             // never appeared. No write has happened yet; reassure the user before the caller aborts.
-            ltbox_core::live!(
-                log,
-                "{}",
-                ltbox_core::i18n::tr("live_edl_reboot_no_port_notice")
-            );
+            ltbox_core::live!("{}", ltbox_core::i18n::tr("live_edl_reboot_no_port_notice"));
             Err(())
         }
     }
@@ -99,13 +87,11 @@ pub(crate) fn wait_for_edl_ready(tag: &str, log: &mut Vec<String>) -> Result<(),
 /// before the caller aborts. Use for the FIRST session open of any operation.
 pub(crate) fn open_edl_session(
     loader: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> Result<ltbox_device::edl::EdlSession, String> {
-    match ltbox_device::edl::EdlSession::open(loader, log) {
+    match ltbox_device::edl::EdlSession::open(loader) {
         Ok(session) => Ok(session),
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
@@ -117,18 +103,16 @@ pub(crate) fn open_edl_session(
     }
 }
 
-pub(crate) fn wait_for_manual_edl(tag: &str, log: &mut Vec<String>) -> Result<(), ()> {
+pub(crate) fn wait_for_manual_edl(tag: &str) -> Result<(), ()> {
     ltbox_core::live!(
-        log,
         "[{tag}] {}",
         ltbox_core::i18n::tr("live_manual_reboot_edl_wait")
     );
-    wait_for_edl_ready(tag, log)
+    wait_for_edl_ready(tag)
 }
 
 pub(crate) fn reboot_adb_to_edl(
     tag: &str,
-    log: &mut Vec<String>,
     mgr: &mut ltbox_device::adb::AdbManager,
 ) -> Result<(), ()> {
     // The command echo (`adb reboot edl`) is suppressed; the user only sees the outcome (waiting /
@@ -144,83 +128,76 @@ pub(crate) fn reboot_adb_to_edl(
         Ok(s) => s,
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 tr_args!("live_adb_state_probe_failed", error = e.to_string())
             );
             if is_adb_selection_error(&e) {
                 return Err(());
             }
-            return wait_for_manual_edl(tag, log);
+            return wait_for_manual_edl(tag);
         }
     };
     match state {
         Some("device") | Some("recovery") => {}
         Some(other) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 tr_args!("live_adb_state_cannot_reboot_edl", state = other)
             );
-            return wait_for_manual_edl(tag, log);
+            return wait_for_manual_edl(tag);
         }
         None => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 ltbox_core::i18n::tr("live_no_adb_device_found")
             );
-            return wait_for_manual_edl(tag, log);
+            return wait_for_manual_edl(tag);
         }
     }
     match mgr.reboot("edl") {
-        Ok(_) => wait_for_edl_ready(tag, log),
+        Ok(_) => wait_for_edl_ready(tag),
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 tr_args!("live_adb_reboot_edl_failed", error = e.to_string())
             );
             if is_adb_selection_error(&e) {
                 return Err(());
             }
-            wait_for_manual_edl(tag, log)
+            wait_for_manual_edl(tag)
         }
     }
 }
 
-pub(crate) fn fastboot_reboot_then_adb_edl(tag: &str, log: &mut Vec<String>) -> Result<(), ()> {
+pub(crate) fn fastboot_reboot_then_adb_edl(tag: &str) -> Result<(), ()> {
     // The device boots into the OS so ADB comes up for the following `adb reboot edl`. `oem edl` is
     // deliberately not used (it misbehaves on some devices).
     match ltbox_device::fastboot::FastbootDevice::open() {
         Ok(mut dev) => {
             if let Err(e) = dev.reboot() {
                 ltbox_core::live!(
-                    log,
                     "[{tag}] {}",
                     tr_args!("live_fastboot_reboot_failed", error = e.to_string())
                 );
                 if is_fastboot_selection_error(&e) {
                     return Err(());
                 }
-                return wait_for_manual_edl(tag, log);
+                return wait_for_manual_edl(tag);
             }
         }
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 tr_args!("err_fastboot_open_failed", error = e.to_string())
             );
             if is_fastboot_selection_error(&e) {
                 return Err(());
             }
-            return wait_for_manual_edl(tag, log);
+            return wait_for_manual_edl(tag);
         }
     }
 
     ltbox_core::live!(
-        log,
         "[{tag}] {}",
         ltbox_core::i18n::tr("live_adb_wait_after_fastboot")
     );
@@ -233,56 +210,50 @@ pub(crate) fn fastboot_reboot_then_adb_edl(tag: &str, log: &mut Vec<String>) -> 
     let waited = mgr.wait_for_device_or(|| target_reached_edl(targeted, &mut refused));
     if let Some(error) = refused {
         // The EDL device that appeared cannot be proven to be the chosen one.
-        ltbox_core::live!(log, "[{tag}] {error}");
+        ltbox_core::live!("[{tag}] {error}");
         return Err(());
     }
     match waited {
         // ADB device came up — reuse the same `mgr` (it already holds the
         // cached `ADBUSBDevice`) for `reboot_adb_to_edl` instead of opening a
         // second one — see that fn's doc comment for the USB-claim race.
-        Ok(true) => reboot_adb_to_edl(tag, log, &mut mgr),
+        Ok(true) => reboot_adb_to_edl(tag, &mut mgr),
         // EDL appeared before ADB — skip the ADB wait entirely.
         Ok(false) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 ltbox_core::i18n::tr("live_edl_detected_skip_adb")
             );
-            wait_for_edl_ready(tag, log)
+            wait_for_edl_ready(tag)
         }
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{tag}] {}",
                 tr_args!("live_adb_wait_after_fastboot_failed", error = e.to_string())
             );
             if is_adb_selection_error(&e) {
                 return Err(());
             }
-            wait_for_manual_edl(tag, log)
+            wait_for_manual_edl(tag)
         }
     }
 }
 
-pub(crate) fn ensure_edl(
-    conn: ConnectionStatus,
-    tag: &str,
-    log: &mut Vec<String>,
-) -> Result<(), ()> {
+pub(crate) fn ensure_edl(conn: ConnectionStatus, tag: &str) -> Result<(), ()> {
     if let Err(error) = ltbox_device::selection::ensure_unambiguous_target() {
-        ltbox_core::live!(log, "[{tag}] {error}");
+        ltbox_core::live!("[{tag}] {error}");
         return Err(());
     }
     match edl_entry_action(conn) {
         EdlEntryAction::AlreadyEdl => {
-            ltbox_core::live!(log, "[{tag}] {}", ltbox_core::i18n::tr("live_edl_already"));
+            ltbox_core::live!("[{tag}] {}", ltbox_core::i18n::tr("live_edl_already"));
             Ok(())
         }
         EdlEntryAction::AdbReboot => {
             let mut mgr = ltbox_device::adb::AdbManager::new();
-            reboot_adb_to_edl(tag, log, &mut mgr)
+            reboot_adb_to_edl(tag, &mut mgr)
         }
-        EdlEntryAction::FastbootRebootThenAdb => fastboot_reboot_then_adb_edl(tag, log),
-        EdlEntryAction::ManualWait => wait_for_manual_edl(tag, log),
+        EdlEntryAction::FastbootRebootThenAdb => fastboot_reboot_then_adb_edl(tag),
+        EdlEntryAction::ManualWait => wait_for_manual_edl(tag),
     }
 }

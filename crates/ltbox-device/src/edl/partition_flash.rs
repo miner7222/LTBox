@@ -110,8 +110,7 @@ impl EdlSession {
     pub fn flash_partition_batch(
         &mut self,
         partitions: &[PartitionFlash<'_>],
-        log: &mut Vec<String>,
-        mut on_partition: impl FnMut(&str, &Path, &mut Vec<String>),
+        mut on_partition: impl FnMut(&str, &Path),
         mut on_write_start: impl FnMut(),
     ) -> std::result::Result<(), PartitionFlashError> {
         let operations: Vec<_> = partitions
@@ -125,10 +124,9 @@ impl EdlSession {
             .collect();
         self.apply_partition_batch(
             &operations,
-            log,
-            |request, log| {
+            |request| {
                 if let Some(path) = request.image {
-                    on_partition(request.label, path, log);
+                    on_partition(request.label, path);
                 }
             },
             &mut on_write_start,
@@ -141,8 +139,7 @@ impl EdlSession {
     pub fn apply_partition_batch(
         &mut self,
         partitions: &[PartitionOperation<'_>],
-        log: &mut Vec<String>,
-        mut on_partition: impl FnMut(&PartitionOperation<'_>, &mut Vec<String>),
+        mut on_partition: impl FnMut(&PartitionOperation<'_>),
         mut on_write_start: impl FnMut(),
     ) -> std::result::Result<(), PartitionFlashError> {
         let mut prepared = Vec::with_capacity(partitions.len());
@@ -156,7 +153,6 @@ impl EdlSession {
                     )));
                 }
                 live_debug_tr!(
-                    log,
                     "EDL",
                     "log_edl_lookup_partition",
                     part = request.label,
@@ -199,7 +195,7 @@ impl EdlSession {
 
         for mut image in prepared {
             let request = image.request;
-            on_partition(request, log);
+            on_partition(request);
             let Some(file) = image.file.as_mut() else {
                 on_write_start();
                 self.erase_partition_at(
@@ -207,7 +203,6 @@ impl EdlSession {
                     request.lun,
                     &image.start.to_string(),
                     image.num_sectors,
-                    log,
                 )
                 .map_err(|source| PartitionFlashError {
                     partition: request.label.into(),
@@ -225,7 +220,6 @@ impl EdlSession {
             begin_partition_progress(request.label, transfer_bytes, false);
             let mut last_percent = None;
             live_tr!(
-                log,
                 "EDL",
                 "log_edl_flash_image",
                 part = request.label,
@@ -254,7 +248,7 @@ impl EdlSession {
                 partition: request.label.to_string(),
                 source: EdlError::Session(format!("Partition write failed: {error}")),
             })?;
-            live_tr!(log, "EDL", "log_edl_flashed", part = request.label);
+            live_tr!("EDL", "log_edl_flashed", part = request.label);
         }
         Ok(())
     }

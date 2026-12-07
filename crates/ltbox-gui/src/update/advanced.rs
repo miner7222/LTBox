@@ -995,23 +995,19 @@ impl App {
                 let i_reboot_system = self.t("live_arb_reboot_to_system").to_string();
                 let i_edl_dump = self.t("live_arb_edl_dump").to_string();
                 task_heavy(
-                    move || {
-                        let mut log = Vec::new();
-                        match detect_arb_run(
-                            conn,
-                            device_model,
-                            loader_path,
-                            &i_anti,
-                            &i_not,
-                            &i_reboot_fastboot,
-                            &i_reboot_system,
-                            &i_edl_dump,
-                            phases,
-                            &mut log,
-                        ) {
-                            Ok(()) => Ok(log),
-                            Err(e) => Err(e),
-                        }
+                    move || match detect_arb_run(
+                        conn,
+                        device_model,
+                        loader_path,
+                        &i_anti,
+                        &i_not,
+                        &i_reboot_fastboot,
+                        &i_reboot_system,
+                        &i_edl_dump,
+                        phases,
+                    ) {
+                        Ok(()) => Ok(()),
+                        Err(e) => Err(e),
                     },
                     |__v| Message::Adv(AdvMsg::AdvDetectArbExecDone(__v)),
                     Err,

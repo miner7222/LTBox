@@ -673,13 +673,10 @@ pub(crate) fn install_release_and_restart(tag: String) -> Result<(), SelfUpdateF
     })?;
     let archive_path = work.path().join("release-archive");
     let checksum_path = work.path().join("release-archive.sha256");
-    let mut log = Vec::new();
-    ltbox_core::downloader::download_to_file(&archive_url, &archive_path, &mut log).map_err(
-        |error| SelfUpdateFailure::new(SelfUpdateFailureKind::Download, error.to_string()),
-    )?;
-    if let Err(error) =
-        ltbox_core::downloader::download_to_file(&checksum_url, &checksum_path, &mut log)
-    {
+    ltbox_core::downloader::download_to_file(&archive_url, &archive_path).map_err(|error| {
+        SelfUpdateFailure::new(SelfUpdateFailureKind::Download, error.to_string())
+    })?;
+    if let Err(error) = ltbox_core::downloader::download_to_file(&checksum_url, &checksum_path) {
         cleanup_downloads(&archive_path, &checksum_path);
         return Err(SelfUpdateFailure::new(
             SelfUpdateFailureKind::Download,
@@ -893,10 +890,9 @@ mod tests {
                 let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
                 let archive_path = temp.path().join("archive");
                 let checksum_path = temp.path().join("archive.sha256");
-                let mut log = Vec::new();
-                ltbox_core::downloader::download_to_file(archive_url, &archive_path, &mut log)
+                ltbox_core::downloader::download_to_file(archive_url, &archive_path)
                     .map_err(|error| error.to_string())?;
-                ltbox_core::downloader::download_to_file(checksum_url, &checksum_path, &mut log)
+                ltbox_core::downloader::download_to_file(checksum_url, &checksum_path)
                     .map_err(|error| error.to_string())?;
                 let expected = parse_sha256_sidecar(
                     &fs::read_to_string(&checksum_path).map_err(|error| error.to_string())?,

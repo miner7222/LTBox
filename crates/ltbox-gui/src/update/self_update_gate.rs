@@ -243,7 +243,6 @@ mod tests {
         assert!(app.operation.is_running());
         drop(app.update(Message::Root(RootMsg::RootExecDone(
             crate::workers::root::RootWorkerResult {
-                log: Vec::new(),
                 skroot_root_key: None,
             },
         ))));

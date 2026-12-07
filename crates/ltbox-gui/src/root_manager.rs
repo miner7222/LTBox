@@ -5,7 +5,6 @@ use crate::*;
 
 pub(crate) fn install_root_manager_apk(
     manager_apk: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(), String> {
     let mut adb = ltbox_device::adb::AdbManager::new();
     if !adb.check_device().unwrap_or(false) {
@@ -13,31 +12,28 @@ pub(crate) fn install_root_manager_apk(
     }
     let path = manager_apk.to_string_lossy().to_string();
     live_tr!(
-        log,
         "Root",
         "log_root_installing_manager_apk",
         path = manager_apk.display().to_string()
     );
     adb.install(&path)
         .map_err(|e| format!("Manager APK install failed: {e}"))?;
-    live_tr!(log, "Root", "log_root_manager_apk_installed");
+    live_tr!("Root", "log_root_manager_apk_installed");
     Ok(())
 }
 
 pub(crate) fn wait_and_install_root_manager_apk(
     manager_apk: &std::path::Path,
     timeout: std::time::Duration,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(), String> {
     let deadline = std::time::Instant::now() + timeout;
     live_tr!(
-        log,
         "Root",
         "live_root_wait_adb_for_apk",
         seconds = timeout.as_secs().to_string()
     );
     loop {
-        match install_root_manager_apk(manager_apk, log) {
+        match install_root_manager_apk(manager_apk) {
             Ok(()) => return Ok(()),
             // Return the raw error: the caller adds the manual-install hint.
             Err(last) if std::time::Instant::now() >= deadline => return Err(last),
@@ -60,15 +56,14 @@ pub(crate) fn wait_and_install_root_manager_apk(
 /// install is re-claimed cleanly.
 pub(crate) fn stage_manager_apk_for_manual_install(
     apk: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> (std::path::PathBuf, bool) {
     const REMOTE: &str = "/sdcard/manager.apk";
     let mut adb = ltbox_device::adb::AdbManager::new();
     if adb.check_device().unwrap_or(false) && adb.push_file(apk, REMOTE).is_ok() {
-        live_tr!(log, "Root", "log_root_manager_apk_pushed", path = REMOTE);
+        live_tr!("Root", "log_root_manager_apk_pushed", path = REMOTE);
         (std::path::PathBuf::from(REMOTE), false)
     } else {
-        live_tr!(log, "Root", "log_root_manager_apk_push_failed");
+        live_tr!("Root", "log_root_manager_apk_push_failed");
         (apk.to_path_buf(), true)
     }
 }

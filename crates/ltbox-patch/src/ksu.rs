@@ -43,11 +43,7 @@ fn check_ksu_input(
 /// Patch the selected root image with KernelSU. `work_dir` must contain the
 /// image, `init` (ksuinit), and `kernelsu.ko`.
 /// Writes `work_dir/new-boot.img`; caller handles AVB resign + flash.
-pub fn patch_root_image(
-    work_dir: &Path,
-    target: RootImageTarget,
-    log: &mut Vec<String>,
-) -> Result<PathBuf> {
+pub fn patch_root_image(work_dir: &Path, target: RootImageTarget) -> Result<PathBuf> {
     let img_name = target.filename();
     let img_path = work_dir.join(img_name);
     if !img_path.exists() {
@@ -65,7 +61,7 @@ pub fn patch_root_image(
         }
     }
 
-    live_debug_tr!(log, "KSU", "log_root_unpack_image", image = img_name);
+    live_debug_tr!("KSU", "log_root_unpack_image", image = img_name);
     boot::unpack(&img_path, work_dir)?;
 
     let ramdisk_name = boot::root_ramdisk_name(work_dir)?;
@@ -81,13 +77,13 @@ pub fn patch_root_image(
     // images have no top-level init, so skip the rename there.
     let has_init = boot::cpio(work_dir, ramdisk_name, &["exists init"])?;
     if has_init == 0 {
-        live_debug_tr!(log, "KSU", "log_ksu_cpio_mv_init");
+        live_debug_tr!("KSU", "log_ksu_cpio_mv_init");
         boot::cpio_checked(work_dir, ramdisk_name, &["mv init init.real"])?;
     } else {
-        live_tr!(log, "KSU", "log_ksu_no_stock_init");
+        live_tr!("KSU", "log_ksu_no_stock_init");
     }
 
-    live_debug_tr!(log, "KSU", "log_ksu_cpio_add");
+    live_debug_tr!("KSU", "log_ksu_cpio_add");
     boot::cpio_checked(work_dir, ramdisk_name, &["add 0755 init init"])?;
     boot::cpio_checked(
         work_dir,
@@ -95,7 +91,7 @@ pub fn patch_root_image(
         &["add 0755 kernelsu.ko kernelsu.ko"],
     )?;
 
-    live_debug_tr!(log, "KSU", "log_root_repack_image", image = img_name);
+    live_debug_tr!("KSU", "log_root_repack_image", image = img_name);
     boot::repack(img_name, work_dir)?;
 
     let new_boot = work_dir.join("new-boot.img");
@@ -104,7 +100,7 @@ pub fn patch_root_image(
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    live_tr!(log, "KSU", "log_patch_complete");
+    live_tr!("KSU", "log_patch_complete");
     Ok(new_boot)
 }
 

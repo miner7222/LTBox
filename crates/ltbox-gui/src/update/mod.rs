@@ -1415,16 +1415,10 @@ impl App {
                 return Task::perform(
                     async {
                         tokio::task::spawn_blocking(|| {
-                            let mut log = Vec::new();
-                            match ltbox_device::driver::download_and_install(&mut log) {
-                                Ok(()) => Ok(log),
+                            match ltbox_device::driver::download_and_install() {
+                                Ok(()) => Ok(()),
                                 Err(e) => {
-                                    live_tr!(
-                                        log,
-                                        "Driver",
-                                        "live_driver_failed",
-                                        error = e.to_string()
-                                    );
+                                    live_tr!("Driver", "live_driver_failed", error = e.to_string());
                                     Err(format!("{e}"))
                                 }
                             }
@@ -1472,7 +1466,7 @@ impl App {
                 // completion line, so push no second one.
                 let _ = self.drain_pending_log_streams();
                 match result {
-                    Ok(_log) => {
+                    Ok(()) => {
                         // The driver is now at the latest release: drop any update banner. The
                         // presence re-check below clears the missing-driver banner.
                         self.driver_update = None;

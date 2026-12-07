@@ -315,8 +315,7 @@ impl Fixture {
         let events = &self.events;
         self.session.flash_partition_batch(
             &requests,
-            &mut Vec::new(),
-            |label, _, _| events.lock().unwrap().push(Event::Partition(label.into())),
+            |label, _| events.lock().unwrap().push(Event::Partition(label.into())),
             || events.lock().unwrap().push(Event::Start),
         )
     }
@@ -549,10 +548,9 @@ fn mixed_batch_validates_later_sources_before_erasing_and_preserves_order() {
                 lun: 4,
             },
         ];
-        let result =
-            fixture
-                .session
-                .apply_partition_batch(&requests, &mut Vec::new(), |_, _| {}, || {});
+        let result = fixture
+            .session
+            .apply_partition_batch(&requests, |_| {}, || {});
         assert_eq!(result.is_ok(), valid);
         let events = fixture.events.lock().unwrap();
         if valid {
@@ -574,24 +572,20 @@ fn single_image_apis_reject_empty_sources_without_programming() {
     for api in ["partition", "coordinates", "physical"] {
         let mut fixture = Fixture::new(512, false, None);
         std::fs::write(&fixture.images[0], []).unwrap();
-        let mut log = Vec::new();
         let result = match api {
-            "partition" => {
-                fixture
-                    .session
-                    .flash_partition(LABELS[0], &fixture.images[0], 0, 4, &mut log)
-            }
+            "partition" => fixture
+                .session
+                .flash_partition(LABELS[0], &fixture.images[0], 0, 4),
             "coordinates" => fixture.session.flash_partition_at(
                 LABELS[0],
                 &fixture.images[0],
                 4,
                 "64",
                 CAPACITIES[0],
-                &mut log,
             ),
             _ => fixture
                 .session
-                .flash_physical_storage(4, &fixture.images[0], &mut log),
+                .flash_physical_storage(4, &fixture.images[0]),
         };
         assert!(result.is_err(), "{api}");
         assert!(fixture.events.lock().unwrap().is_empty());
@@ -604,7 +598,7 @@ fn efisp_erase_programs_exact_zero_image_without_readback() {
         let mut fixture = Fixture::new(sector_size, false, None);
         fixture
             .session
-            .erase_partition_at("efisp", 4, "64", 3, &mut Vec::new())
+            .erase_partition_at("efisp", 4, "64", 3)
             .unwrap();
         let events = fixture.events.lock().unwrap();
         assert_eq!(events[0], Event::Program(64, 3));
@@ -629,13 +623,10 @@ fn efisp_zero_write_propagates_transfer_failures_and_does_not_report_completion(
         Fault::FinalTimeout(1),
     ] {
         let mut fixture = Fixture::new(4096, false, Some(fault));
-        let mut log = Vec::new();
-        assert!(
-            fixture
-                .session
-                .erase_partition_at("efisp", 4, "64", 3, &mut log)
-                .is_err()
-        );
+        let (result, log) = ltbox_core::live_sink::capture(|| {
+            fixture.session.erase_partition_at("efisp", 4, "64", 3)
+        });
+        assert!(result.is_err());
         assert!(!log.iter().any(|line| line
             == &format!(
                 "[EDL] {}",
@@ -650,7 +641,7 @@ fn efisp_zero_write_rejects_empty_geometry_before_commands() {
     assert!(
         fixture
             .session
-            .erase_partition_at("efisp", 4, "64", 0, &mut Vec::new())
+            .erase_partition_at("efisp", 4, "64", 0)
             .is_err()
     );
     assert!(fixture.events.lock().unwrap().is_empty());
@@ -665,10 +656,7 @@ fn rawprogram_efisp_erase_uses_zero_program_but_other_labels_keep_erase() {
         );
         let doc = roxmltree::Document::parse(&xml).unwrap();
         let node = doc.root_element().first_element_child().unwrap();
-        fixture
-            .session
-            .erase_program_node(&node, &mut Vec::new())
-            .unwrap();
+        fixture.session.erase_program_node(&node).unwrap();
         let events = fixture.events.lock().unwrap();
         if label == "efisp" {
             assert_eq!(events[0], Event::Program(64, 3));
@@ -694,7 +682,7 @@ fn dropping_a_session_without_a_reset_returns_the_device_to_edl() {
 fn an_explicit_reset_is_not_followed_by_a_drop_time_reset() {
     let mut fixture = Fixture::new(512, false, None);
     let events = Arc::clone(&fixture.events);
-    fixture.session.reset_tolerant(&mut Vec::new());
+    fixture.session.reset_tolerant();
     drop(fixture);
     assert_eq!(*events.lock().unwrap(), vec![Event::Reset("reset".into())]);
 }
@@ -719,15 +707,10 @@ fn run_rawprogram(
     patches: &[PathBuf],
 ) -> super::Result<()> {
     match mode {
-        "verbatim" => fixture
+        "verbatim" => fixture.session.flash_rawprogram_verbatim(programs, patches),
+        _ => fixture
             .session
-            .flash_rawprogram_verbatim(programs, patches, &mut Vec::new()),
-        _ => fixture.session.flash_rawprogram_with_wipe(
-            programs,
-            patches,
-            mode == "wipe",
-            &mut Vec::new(),
-        ),
+            .flash_rawprogram_with_wipe(programs, patches, mode == "wipe"),
     }
 }
 

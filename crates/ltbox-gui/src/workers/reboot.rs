@@ -9,14 +9,13 @@ pub(crate) fn reboot_worker(
     conn: ConnectionStatus,
     target: RebootTarget,
     reboot_cmd_sent: String,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
+) -> Result<(), String> {
     match (conn, target) {
         (ConnectionStatus::Adb | ConnectionStatus::AdbRecovery, RebootTarget::Edl) => {
             // Unlike the other one-shot reboot targets, EDL entry is not done
             // until the 9008 port appears. Reuse the shared transition worker
             // so the tracked Reboot operation stays live for the wait dialog.
-            ensure_edl(conn, "Reboot", &mut log)
+            ensure_edl(conn, "Reboot")
                 .map_err(|()| ltbox_core::i18n::tr("err_edl_transition_failed"))?;
         }
         (
@@ -68,7 +67,7 @@ pub(crate) fn reboot_worker(
                 }
                 RebootTarget::Edl => {
                     drop(dev);
-                    ensure_edl(ConnectionStatus::Fastboot, "Reboot", &mut log)
+                    ensure_edl(ConnectionStatus::Fastboot, "Reboot")
                         .map_err(|()| ltbox_core::i18n::tr("err_edl_transition_failed"))?;
                 }
                 RebootTarget::Recovery => {
@@ -90,25 +89,24 @@ pub(crate) fn reboot_worker(
             return Err(tr("err_adb_server_blocking_retry"));
         }
     }
-    ltbox_core::live!(log, "[Reboot] {}", reboot_cmd_sent);
-    Ok(log)
+    ltbox_core::live!("[Reboot] {}", reboot_cmd_sent);
+    Ok(())
 }
 
 pub(crate) fn reboot_edl_with_loader_worker(
     loader: PathBuf,
     target: RebootTarget,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
-    let mut session = open_edl_session(&loader, &mut log)?;
+) -> Result<(), String> {
+    let mut session = open_edl_session(&loader)?;
     match target {
         RebootTarget::System => {
             // The session reports a sent request or the handoff error itself.
             // A scratch Vec does not suppress the process-wide live sink.
-            session.reset_tolerant(&mut log);
+            session.reset_tolerant();
         }
         RebootTarget::Edl => {
             session
-                .reset_to_edl(&mut log)
+                .reset_to_edl()
                 .map_err(|e| tr_args!("err_reboot_edl_reset_failed", error = e))?;
         }
         other => {
@@ -118,5 +116,5 @@ pub(crate) fn reboot_edl_with_loader_worker(
             ));
         }
     }
-    Ok(log)
+    Ok(())
 }

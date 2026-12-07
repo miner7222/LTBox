@@ -766,7 +766,7 @@ fn driver_restart_recommendation_tracks_success_and_close() {
     let mut app = App::default();
     assert!(!app.driver_restart_recommended);
 
-    let _ = app.update(Message::InstallDriversDone(Ok(Vec::new())));
+    let _ = app.update(Message::InstallDriversDone(Ok(())));
     assert!(app.driver_restart_recommended);
 
     let _ = app.update(Message::CloseDriverRestartRecommended);

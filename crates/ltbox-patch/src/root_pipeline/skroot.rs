@@ -23,11 +23,11 @@ pub struct SkrootPatchedBoot {
     pub root_key: String,
 }
 
-pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatchedBoot> {
+pub fn patch_boot(work_dir: &Path) -> Result<SkrootPatchedBoot> {
     let boot_in = work_dir.join("boot.img");
     let kernel_path = work_dir.join("kernel");
 
-    live_tr!(log, "SKRoot", "log_skroot_unpack_boot");
+    live_tr!("SKRoot", "log_skroot_unpack_boot");
     boot::unpack(&boot_in, work_dir)?;
     if !kernel_path.exists() {
         return Err(LtboxError::Patch(
@@ -39,7 +39,6 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
     let plan = build_core_patch_plan(&kernel)
         .map_err(|e| LtboxError::Patch(format!("SKRoot patch plan: {e}")))?;
     live_tr!(
-        log,
         "SKRoot",
         "log_skroot_patch_plan",
         version = plan.version.clone(),
@@ -47,12 +46,12 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
         root_key_addr = format!("0x{:x}", plan.root_key_addr)
     );
 
-    live_tr!(log, "SKRoot", "log_skroot_patch_kernel");
+    live_tr!("SKRoot", "log_skroot_patch_kernel");
     apply_kernel_writes(&mut kernel, &plan)?;
     let root_key = generate_root_key()?;
     write_root_key(&mut kernel, plan.root_key_addr, &root_key)?;
     fs::write(&kernel_path, &kernel)?;
-    live_tr!(log, "SKRoot", "log_skroot_repack_boot");
+    live_tr!("SKRoot", "log_skroot_repack_boot");
     boot::repack("boot.img", work_dir)?;
     let new_boot = work_dir.join("new-boot.img");
     if !new_boot.exists() {
@@ -60,7 +59,7 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    live_tr!(log, "SKRoot", "log_patch_complete");
+    live_tr!("SKRoot", "log_patch_complete");
     Ok(SkrootPatchedBoot {
         image: new_boot,
         root_key,

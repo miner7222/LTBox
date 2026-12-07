@@ -256,7 +256,6 @@ pub fn patch_root_image(
     work_dir: &Path,
     target: RootImageTarget,
     preinit_device: &str,
-    log: &mut Vec<String>,
 ) -> Result<PathBuf> {
     let img_name = target.filename();
     let img_path = work_dir.join(img_name);
@@ -267,14 +266,14 @@ pub fn patch_root_image(
         )));
     }
 
-    live_tr!(log, "Magisk", "log_root_unpack_image", image = img_name);
+    live_tr!("Magisk", "log_root_unpack_image", image = img_name);
     boot::unpack(&img_path, work_dir)?;
 
     let ramdisk_name = boot::root_ramdisk_name(work_dir)?;
     let ramdisk = work_dir.join(ramdisk_name);
 
     // magiskboot cpio test: 0=stock, 1=already-patched, 2=unsupported.
-    live_tr!(log, "Magisk", "log_magisk_cpio_test");
+    live_tr!("Magisk", "log_magisk_cpio_test");
     let status = boot::cpio(work_dir, ramdisk_name, &["test"])?;
     match status {
         0 => {}
@@ -292,12 +291,12 @@ pub fn patch_root_image(
 
     // SHA-1 of stock boot for Magisk config.
     let sha1 = boot::sha1(&img_path)?;
-    live_tr!(log, "Magisk", "log_magisk_stock_sha1", sha1 = sha1);
+    live_tr!("Magisk", "log_magisk_stock_sha1", sha1 = sha1);
 
     // Back up stock ramdisk so Magisk can restore on unroot.
     fs::copy(&ramdisk, work_dir.join("ramdisk.cpio.orig"))?;
 
-    live_tr!(log, "Magisk", "log_magisk_compressing_payload");
+    live_tr!("Magisk", "log_magisk_compressing_payload");
     // Mirror the APK's own boot_patch.sh: v31.0 and older embed the stub,
     // v31.1+ ship no stub and their magiskinit ignores one.
     let embed_stub = work_dir.join(STUB_APK).is_file();
@@ -339,7 +338,7 @@ pub fn patch_root_image(
     // Patch ramdisk in one cpio pass. `KEEPVERITY` / `KEEPFORCEENCRYPT` must be
     // set or magiskboot strips dm-verity and forceencrypt from fstab, which
     // bricks devices that expect AVB + metadata encryption.
-    live_tr!(log, "Magisk", "log_magisk_cpio_patch");
+    live_tr!("Magisk", "log_magisk_cpio_patch");
     let mut cpio_cmds: Vec<&str> = vec![
         "add 0750 init magiskinit",
         "mkdir 0750 overlay.d",
@@ -381,7 +380,7 @@ pub fn patch_root_image(
         let _ = fs::remove_file(work_dir.join(name));
     }
 
-    live_tr!(log, "Magisk", "log_root_repack_image", image = img_name);
+    live_tr!("Magisk", "log_root_repack_image", image = img_name);
     boot::repack(img_name, work_dir)?;
 
     let new_boot = work_dir.join("new-boot.img");
@@ -390,7 +389,7 @@ pub fn patch_root_image(
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    live_tr!(log, "Magisk", "log_patch_complete");
+    live_tr!("Magisk", "log_patch_complete");
     Ok(new_boot)
 }
 

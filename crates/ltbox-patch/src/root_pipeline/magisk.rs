@@ -17,19 +17,14 @@ use super::{
 };
 
 /// Download latest Magisk APK into `dst_path`; returns the tag name.
-pub fn download_latest_magisk_apk(
-    provider: RootProvider,
-    dst_path: &Path,
-    log: &mut Vec<String>,
-) -> Result<String> {
-    download_magisk_release_apk(provider, None, dst_path, log)
+pub fn download_latest_magisk_apk(provider: RootProvider, dst_path: &Path) -> Result<String> {
+    download_magisk_release_apk(provider, None, dst_path)
 }
 
 pub(super) fn download_magisk_release_apk(
     provider: RootProvider,
     release_tag: Option<&str>,
     dst_path: &Path,
-    log: &mut Vec<String>,
 ) -> Result<String> {
     let repo = provider_repo(provider)
         .ok_or_else(|| LtboxError::Patch("Magisk forks need a local APK for patching".into()))?;
@@ -43,14 +38,13 @@ pub(super) fn download_magisk_release_apk(
         })
         .ok_or_else(|| LtboxError::Download(format!("No release APK on latest {repo}")))?;
     live_tr!(
-        log,
         "Magisk",
         "log_release_latest_asset",
         repo = repo,
         tag = tag,
         name = name
     );
-    download_to_file(&url, dst_path, log)?;
+    download_to_file(&url, dst_path)?;
     Ok(tag)
 }
 
@@ -65,11 +59,10 @@ pub(super) fn fetch_nightly_apk_outer_zip(
     staging_name: &str,
     work_dir: &Path,
     dst_apk: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     let outer_zip_path = work_dir.join(format!("{staging_name}.zip"));
     let url = nightly_artifact_url(repo, artifact_id);
-    download_to_file(&url, &outer_zip_path, log)?;
+    download_to_file(&url, &outer_zip_path)?;
 
     let staging = work_dir.join(staging_name);
     if staging.exists() {
@@ -134,7 +127,6 @@ pub(super) fn fetch_nightly_apk_outer_zip(
     }
     fs::rename(&apk_src, dst_apk).or_else(|_| fs::copy(&apk_src, dst_apk).map(|_| ()))?;
     ltbox_core::live!(
-        log,
         "[{log_tag}] {}",
         tr_args!("log_staged_nightly_apk", path = dst_apk.display())
     );
@@ -149,9 +141,8 @@ pub fn download_magisk_apk_nightly(
     manual_run_id: Option<u64>,
     work_dir: &Path,
     dst_path: &Path,
-    log: &mut Vec<String>,
 ) -> Result<u64> {
-    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id, log)?;
+    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
     let client = GitHubClient::new(repo)?;
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
@@ -169,7 +160,6 @@ pub fn download_magisk_apk_nightly(
         ))
     })?;
     live_tr!(
-        log,
         "Magisk",
         "log_nightly_artifact",
         repo = repo,
@@ -183,7 +173,6 @@ pub fn download_magisk_apk_nightly(
         "magisk_nightly",
         work_dir,
         dst_path,
-        log,
     )?;
     Ok(run_id)
 }

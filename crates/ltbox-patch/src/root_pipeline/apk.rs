@@ -163,7 +163,6 @@ pub(super) fn extract_first_apk_from_zip(
     archive_path: &Path,
     output_path: &Path,
     log_tag: &str,
-    log: &mut Vec<String>,
 ) -> Result<bool> {
     let f = fs::File::open(archive_path)?;
     let mut archive = zip::ZipArchive::new(f).map_err(|e| {
@@ -206,7 +205,6 @@ pub(super) fn extract_first_apk_from_zip(
         &member_name,
     )?;
     ltbox_core::live!(
-        log,
         "[{log_tag}] {}",
         tr_args!(
             "log_extracted_manager_apk",
@@ -221,7 +219,6 @@ pub(super) fn stage_manager_from_downloaded_asset(
     asset_path: &Path,
     manager_apk: &Path,
     log_tag: &str,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     if asset_path
         .extension()
@@ -230,13 +227,12 @@ pub(super) fn stage_manager_from_downloaded_asset(
     {
         copy_apk_to(asset_path, manager_apk)?;
         ltbox_core::live!(
-            log,
             "[{log_tag}] {}",
             tr_args!("log_staged_manager_apk", path = manager_apk.display())
         );
         return Ok(());
     }
-    if extract_first_apk_from_zip(asset_path, manager_apk, log_tag, log)? {
+    if extract_first_apk_from_zip(asset_path, manager_apk, log_tag)? {
         return Ok(());
     }
     Err(LtboxError::Patch(format!(

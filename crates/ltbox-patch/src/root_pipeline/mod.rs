@@ -33,16 +33,11 @@ pub use magisk::{download_latest_magisk_apk, download_magisk_apk_nightly};
 
 /// Pick the avbtool-rs key_spec for re-signing.
 /// Missing pubkey means unsigned; unknown signed pubkeys abort before writes.
-fn resolve_signing_key(
-    pubkey_sha1: Option<&str>,
-    image_name: &str,
-    log: &mut Vec<String>,
-) -> Result<Option<String>> {
+fn resolve_signing_key(pubkey_sha1: Option<&str>, image_name: &str) -> Result<Option<String>> {
     match key_map::key_spec_for_signed_pubkey(pubkey_sha1) {
         Ok(Some(spec)) => {
             let sha = pubkey_sha1.unwrap_or("").trim();
             live_tr!(
-                log,
                 "AVB",
                 "log_avb_signing_key",
                 image = image_name,
@@ -52,7 +47,7 @@ fn resolve_signing_key(
             Ok(Some(spec.to_string()))
         }
         Ok(None) => {
-            live_tr!(log, "AVB", "log_avb_unsigned_skip_key", image = image_name);
+            live_tr!("AVB", "log_avb_unsigned_skip_key", image = image_name);
             Ok(None)
         }
         Err(sha) => Err(LtboxError::Avb(key_map::unresolved_signing_key_error(
@@ -284,7 +279,6 @@ pub fn provider_has_nightly_manager(
 pub(super) fn resolve_nightly_run(
     provider: RootProvider,
     manual_run_id: Option<u64>,
-    log: &mut Vec<String>,
 ) -> Result<(&'static str, u64)> {
     let repo = provider_repo(provider).ok_or_else(|| {
         LtboxError::Patch(format!(
@@ -301,7 +295,6 @@ pub(super) fn resolve_nightly_run(
     let run_id = match manual_run_id {
         Some(id) => {
             live_tr!(
-                log,
                 "Nightly",
                 "log_nightly_validating_manual",
                 repo = repo,
@@ -318,7 +311,6 @@ pub(super) fn resolve_nightly_run(
         }
         None => {
             live_tr!(
-                log,
                 "Nightly",
                 "log_nightly_auto_detect",
                 repo = repo,
@@ -335,7 +327,6 @@ pub(super) fn resolve_nightly_run(
         }
     };
     live_tr!(
-        log,
         "Nightly",
         "log_nightly_using_run_id",
         repo = repo,
@@ -345,7 +336,7 @@ pub(super) fn resolve_nightly_run(
 }
 
 /// Resolve and cache one nightly run ID so all artifacts match.
-pub fn ensure_nightly_run_id(cfg: &mut RootPipelineConfig, log: &mut Vec<String>) -> Result<()> {
+pub fn ensure_nightly_run_id(cfg: &mut RootPipelineConfig) -> Result<()> {
     if !matches!(cfg.version, RootVersion::Nightly) {
         return Ok(());
     }
@@ -358,7 +349,7 @@ pub fn ensure_nightly_run_id(cfg: &mut RootPipelineConfig, log: &mut Vec<String>
     ) {
         return Ok(());
     }
-    let (_repo, run_id) = resolve_nightly_run(cfg.provider, None, log)?;
+    let (_repo, run_id) = resolve_nightly_run(cfg.provider, None)?;
     cfg.nightly_run_id = Some(run_id);
     Ok(())
 }
@@ -412,7 +403,7 @@ pub fn provider_repo(provider: RootProvider) -> Option<&'static str> {
 }
 
 /// Pre-fetch root payloads before EDL; `build_patched_artifacts` runs offline.
-pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Result<()> {
+pub fn stage_root_payload(cfg: &RootPipelineConfig) -> Result<()> {
     fs::create_dir_all(&cfg.work_dir)?;
     if cfg.gki_mode {
         return Ok(());
@@ -450,7 +441,6 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
                                 cfg.provider,
                                 cfg.release_tag.as_deref(),
                                 &apk_path,
-                                log,
                             )?;
                         }
                         RootVersion::Nightly => {
@@ -459,13 +449,12 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
                                 cfg.nightly_run_id,
                                 &cfg.work_dir,
                                 &apk_path,
-                                log,
                             )?;
                         }
                     }
                 }
             }
-            live_tr!(log, "Magisk", "log_magisk_extracting_payload");
+            live_tr!("Magisk", "log_magisk_extracting_payload");
             crate::magisk::extract_apk_payload(&apk_path, &cfg.work_dir)?;
         }
         RootFamily::KernelSU => {
@@ -495,19 +484,17 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
             }
             match cfg.version {
                 RootVersion::Stable => {
-                    live_tr!(log, "KSU", "log_ksu_fetching_stable");
+                    live_tr!("KSU", "log_ksu_fetching_stable");
                     ksu::download_ksu_release_payload(
                         cfg.provider,
                         cfg.release_tag.as_deref(),
                         cfg.kernel_version.as_deref(),
                         cfg.kernel_gki_branch.as_deref(),
                         &cfg.work_dir,
-                        log,
                     )?;
                 }
                 RootVersion::Nightly => {
                     live_tr!(
-                        log,
                         "KSU",
                         "log_ksu_fetching_nightly",
                         run_id = cfg
@@ -520,7 +507,6 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
                         cfg.kernel_gki_branch.as_deref(),
                         cfg.nightly_run_id,
                         &cfg.work_dir,
-                        log,
                     )?;
                 }
             }
@@ -557,7 +543,6 @@ pub struct PatchedArtifacts {
 pub fn build_patched_artifacts(
     cfg: &RootPipelineConfig,
     uses_gbl: bool,
-    log: &mut Vec<String>,
 ) -> Result<PatchedArtifacts> {
     fs::create_dir_all(&cfg.work_dir)?;
     fs::create_dir_all(&cfg.output_dir)?;
@@ -604,10 +589,10 @@ pub fn build_patched_artifacts(
     // Both helpers skip already-staged files.
     let staged_manager_apk = cfg.work_dir.join("manager.apk");
     if !cfg.gki_mode && !staged_manager_apk.exists() {
-        stage_root_manager_apk(cfg, log)?;
+        stage_root_manager_apk(cfg)?;
     }
     if !cfg.gki_mode {
-        stage_root_payload(cfg, log)?;
+        stage_root_payload(cfg)?;
     }
 
     let (patched_root_image, skroot_root_key) = if cfg.gki_mode {
@@ -615,18 +600,12 @@ pub fn build_patched_artifacts(
         let kernel_zip = cfg.gki_kernel_zip.as_ref().ok_or_else(|| {
             LtboxError::Patch("GKI mode requires a custom kernel zip — none supplied".into())
         })?;
-        live_tr!(
-            log,
-            "GKI",
-            "log_gki_kernel_zip",
-            path = kernel_zip.display()
-        );
-        (gki::patch_boot(&cfg.work_dir, kernel_zip, log)?, None)
+        live_tr!("GKI", "log_gki_kernel_zip", path = kernel_zip.display());
+        (gki::patch_boot(&cfg.work_dir, kernel_zip)?, None)
     } else {
         match cfg.family {
             RootFamily::Magisk => {
                 live_tr!(
-                    log,
                     "Magisk",
                     "log_magisk_patching_image",
                     image = stock_filename
@@ -636,22 +615,20 @@ pub fn build_patched_artifacts(
                         &cfg.work_dir,
                         cfg.root_image_target,
                         &cfg.preinit_device,
-                        log,
                     )?,
                     None,
                 )
             }
             RootFamily::KernelSU => {
-                live_tr!(log, "KSU", "log_ksu_patching_image", image = stock_filename);
+                live_tr!("KSU", "log_ksu_patching_image", image = stock_filename);
                 (
-                    crate::ksu::patch_root_image(&cfg.work_dir, cfg.root_image_target, log)?,
+                    crate::ksu::patch_root_image(&cfg.work_dir, cfg.root_image_target)?,
                     None,
                 )
             }
             RootFamily::APatch => {
                 let folkpatch = cfg.provider == RootProvider::FolkPatch;
                 live_tr!(
-                    log,
                     "APatch",
                     "log_apatch_patching_boot",
                     kpm_count = cfg.kpm_paths.len(),
@@ -659,20 +636,15 @@ pub fn build_patched_artifacts(
                 );
                 (
                     if folkpatch {
-                        crate::apatch::patch_folkpatch_boot(&cfg.work_dir, &cfg.kpm_paths, log)?
+                        crate::apatch::patch_folkpatch_boot(&cfg.work_dir, &cfg.kpm_paths)?
                     } else {
-                        crate::apatch::patch_boot(
-                            &cfg.work_dir,
-                            &cfg.kpm_paths,
-                            &cfg.superkey,
-                            log,
-                        )?
+                        crate::apatch::patch_boot(&cfg.work_dir, &cfg.kpm_paths, &cfg.superkey)?
                     },
                     None,
                 )
             }
             RootFamily::Skroot => {
-                let patched = skroot::patch_boot(&cfg.work_dir, log)?;
+                let patched = skroot::patch_boot(&cfg.work_dir)?;
                 (patched.image, Some(patched.root_key))
             }
         }
@@ -684,7 +656,6 @@ pub fn build_patched_artifacts(
     }
     fs::rename(&patched_root_image, &final_root_image)?;
     live_tr!(
-        log,
         "Root",
         "log_root_patched",
         image = stock_filename,
@@ -722,14 +693,13 @@ pub fn build_patched_artifacts(
     let root_image_key = if preserve_stock {
         avb::preserve_stock_vbmeta(&stock_root_image_src, &final_root_image)?;
         live_tr!(
-            log,
             "AVB",
             "log_avb_preserved_stock_vbmeta",
             image = stock_filename
         );
         None
     } else {
-        let key = resolve_signing_key(stock_info.public_key_sha1.as_deref(), stock_filename, log)?;
+        let key = resolve_signing_key(stock_info.public_key_sha1.as_deref(), stock_filename)?;
         avb::add_hash_footer(
             &final_root_image,
             &stock_info,
@@ -737,7 +707,6 @@ pub fn build_patched_artifacts(
             Some(stock_info.rollback_index),
         )?;
         live_tr!(
-            log,
             "AVB",
             "log_avb_hash_footer_added",
             image = stock_filename,
@@ -769,7 +738,6 @@ pub fn build_patched_artifacts(
         // nothing to rebuild and no vbmeta dump.
         if !rebuild_vbmeta {
             live_tr!(
-                log,
                 "AVB",
                 "log_avb_vbmeta_chained_untouched",
                 partition = cfg.root_image_target.partition_base()
@@ -779,11 +747,8 @@ pub fn build_patched_artifacts(
             // Refresh vbmeta from the descriptor in final_root_image. Its pubkey
             // may differ from the root image's, so check it against KEY_MAP.
             let stock_vbmeta_info = avb::extract_image_avb_info(&vbmeta_src)?;
-            let vbmeta_key = resolve_signing_key(
-                stock_vbmeta_info.public_key_sha1.as_deref(),
-                owner_name,
-                log,
-            )?;
+            let vbmeta_key =
+                resolve_signing_key(stock_vbmeta_info.public_key_sha1.as_deref(), owner_name)?;
             let final_vbmeta = cfg.output_dir.join(owner_name);
             match vbmeta_key.as_deref() {
                 Some(key) => {
@@ -795,7 +760,6 @@ pub fn build_patched_artifacts(
                         key,
                     )?;
                     live_tr!(
-                        log,
                         "AVB",
                         "log_avb_rebuilt_vbmeta_from_partition_image",
                         image = owner_name,
@@ -809,7 +773,6 @@ pub fn build_patched_artifacts(
                     // descriptor is fine because NONE-algorithm vbmeta is not verified.
                     fs::copy(&vbmeta_src, &final_vbmeta)?;
                     live_tr!(
-                        log,
                         "AVB",
                         "log_avb_vbmeta_unsigned_copied",
                         image = owner_name,
@@ -924,17 +887,17 @@ mod root_target_tests {
             ksuinit: init,
             module: module.clone(),
         });
-        stage_root_manager_apk(&cfg, &mut Vec::new()).unwrap();
-        stage_root_payload(&cfg, &mut Vec::new()).unwrap();
+        stage_root_manager_apk(&cfg).unwrap();
+        stage_root_payload(&cfg).unwrap();
         assert_eq!(fs::read(cfg.work_dir.join("init")).unwrap(), elf(3));
         assert_eq!(fs::read(cfg.work_dir.join("kernelsu.ko")).unwrap(), elf(1));
         fs::write(&module, elf(3)).unwrap();
         assert!(cfg.local_ksu.as_ref().unwrap().validate().is_err());
         fs::remove_file(&module).unwrap();
         // A second offline patch pass uses the validated staged snapshot.
-        stage_root_payload(&cfg, &mut Vec::new()).unwrap();
+        stage_root_payload(&cfg).unwrap();
         cfg.work_dir = temp.path().join("fresh");
-        assert!(stage_root_payload(&cfg, &mut Vec::new()).is_err());
+        assert!(stage_root_payload(&cfg).is_err());
     }
 
     #[test]
@@ -996,7 +959,7 @@ mod root_target_tests {
                                 .clone(),
                         );
                     }
-                    let manager = stage_root_manager_apk(&cfg, &mut Vec::new())?.unwrap();
+                    let manager = stage_root_manager_apk(&cfg)?.unwrap();
                     let mut apk = zip::ZipArchive::new(fs::File::open(&manager)?)
                         .map_err(|e| LtboxError::Patch(e.to_string()))?;
                     apk.by_name("AndroidManifest.xml")
@@ -1012,7 +975,7 @@ mod root_target_tests {
                             kernel_cfg.work_dir = temp.path().join(kernel);
                             kernel_cfg.kernel_version = Some(kernel.into());
                             kernel_cfg.kernel_gki_branch = Some(branch.into());
-                            if let Err(error) = stage_root_payload(&kernel_cfg, &mut Vec::new()) {
+                            if let Err(error) = stage_root_payload(&kernel_cfg) {
                                 failures.push(format!("{label}/{branch}-{kernel}: {error}"));
                             } else {
                                 let inputs = LocalKsuFiles {
@@ -1029,7 +992,7 @@ mod root_target_tests {
                             }
                         }
                     } else {
-                        stage_root_payload(&cfg, &mut Vec::new())?;
+                        stage_root_payload(&cfg)?;
                     }
                     Ok(())
                 })();

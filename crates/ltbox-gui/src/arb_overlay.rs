@@ -76,13 +76,12 @@ pub(crate) fn dump_verified_active_abl(
     session: &mut ltbox_device::edl::EdlSession,
     slot_suffix: &str,
     destination: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> Result<(), String> {
     let partition = format!("abl{}", active_slot_suffix(Some(slot_suffix)));
     let lun = ltbox_core::partition_lun::lun_for_partition(&partition)
         .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = partition))?;
     session
-        .dump_partition(&partition, destination, 0, lun, log)
+        .dump_partition(&partition, destination, 0, lun)
         .map_err(|error| {
             tr_args!(
                 "err_root_dump_partition_failed",
@@ -103,17 +102,15 @@ pub(crate) fn prepare_canoe_efisp(
     dumped_vendor_boot: Option<&std::path::Path>,
     work_dir: &std::path::Path,
     efi_dir: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> std::result::Result<Option<std::path::PathBuf>, String> {
     prepare_canoe_efisp_with(
         slot_suffix,
         dumped_vendor_boot,
         work_dir,
         efi_dir,
-        log,
-        &mut |partition, path, lun, log| {
+        &mut |partition, path, lun| {
             session
-                .dump_partition(partition, path, 0, lun, log)
+                .dump_partition(partition, path, 0, lun)
                 .map_err(|error| {
                     tr_args!(
                         "err_root_dump_partition_failed",
@@ -122,7 +119,7 @@ pub(crate) fn prepare_canoe_efisp(
                     )
                 })
         },
-        &mut |suffix, dir, log| fetch_efisp_asset(suffix, dir, "[Root]", log),
+        &mut |suffix, dir| fetch_efisp_asset(suffix, dir, "[Root]"),
     )
 }
 
@@ -131,27 +128,22 @@ fn prepare_canoe_efisp_with(
     dumped_vendor_boot: Option<&std::path::Path>,
     work_dir: &std::path::Path,
     efi_dir: &std::path::Path,
-    log: &mut Vec<String>,
-    dump: &mut impl FnMut(&str, &std::path::Path, u8, &mut Vec<String>) -> Result<(), String>,
-    fetch: &mut impl FnMut(
-        &str,
-        &std::path::Path,
-        &mut Vec<String>,
-    ) -> Result<std::path::PathBuf, String>,
+    dump: &mut impl FnMut(&str, &std::path::Path, u8) -> Result<(), String>,
+    fetch: &mut impl FnMut(&str, &std::path::Path) -> Result<std::path::PathBuf, String>,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    live_tr!(log, "Root", "log_root_efisp_check");
+    live_tr!("Root", "log_root_efisp_check");
     let abl_partition = format!("abl{}", active_slot_suffix(Some(slot_suffix)));
     let abl_lun = ltbox_core::partition_lun::lun_for_partition(&abl_partition)
         .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = abl_partition))?;
     let abl_path = work_dir.join("abl.img");
-    dump(&abl_partition, &abl_path, abl_lun, log)?;
+    dump(&abl_partition, &abl_path, abl_lun)?;
     verify_abl_efisp(&abl_path)?;
     let dumped_efisp = work_dir.join("efisp.img");
     let efisp_lun = ltbox_core::partition_lun::lun_for_partition("efisp").unwrap_or(4);
-    dump("efisp", &dumped_efisp, efisp_lun, log)?;
+    dump("efisp", &dumped_efisp, efisp_lun)?;
     let efisp_empty = read_efisp_is_empty(&dumped_efisp)?;
     if !efisp_empty {
-        live_tr!(log, "Root", "log_root_efisp_ok");
+        live_tr!("Root", "log_root_efisp_ok");
         return Ok(None);
     }
 
@@ -164,10 +156,10 @@ fn prepare_canoe_efisp_with(
         let path = work_dir.join("vendor_boot.img");
         let lun = ltbox_core::partition_lun::lun_for_partition(&partition)
             .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = partition))?;
-        dump(&partition, &path, lun, log)?;
+        dump(&partition, &path, lun)?;
         efisp_suffix_for_vendor_boot(&path, false)?
     };
-    fetch(suffix, efi_dir, log).map(Some)
+    fetch(suffix, efi_dir).map(Some)
 }
 
 /// Download the pinned efisp GBL for `suffix` into `efi_dir` and verify it.
@@ -180,7 +172,6 @@ pub(crate) fn fetch_efisp_asset(
     suffix: &str,
     efi_dir: &std::path::Path,
     log_tag: &str,
-    log: &mut Vec<String>,
 ) -> std::result::Result<std::path::PathBuf, String> {
     let expected_name = efisp_expected_asset(suffix).ok_or_else(|| {
         tr_args!(
@@ -190,7 +181,6 @@ pub(crate) fn fetch_efisp_asset(
         )
     })?;
     live!(
-        log,
         "{} {}",
         log_tag,
         tr_args!("live_flash_efisp_fetch", variant = suffix)
@@ -214,11 +204,10 @@ pub(crate) fn fetch_efisp_asset(
     std::fs::create_dir_all(efi_dir)
         .map_err(|e| tr_args!("err_efisp_work_dir_failed", error = e))?;
     let efi_path = efi_dir.join(&asset_name);
-    ltbox_core::downloader::download_to_file(&asset_url, &efi_path, log)
+    ltbox_core::downloader::download_to_file(&asset_url, &efi_path)
         .map_err(|e| tr_args!("err_efisp_download_failed", asset = asset_name, error = e))?;
     verify_efisp_asset(&efi_path, &asset_name)?;
     live!(
-        log,
         "{} {}",
         log_tag,
         tr_args!("live_flash_efisp_fetched", name = asset_name)
@@ -295,17 +284,16 @@ pub(crate) fn verify_efisp_asset(path: &std::path::Path, asset_name: &str) -> Re
 pub(crate) fn provision_canoe_efisp(
     session: &mut ltbox_device::edl::EdlSession,
     efi: Option<&std::path::Path>,
-    log: &mut Vec<String>,
 ) -> std::result::Result<bool, String> {
     let Some(efi) = efi else {
         return Ok(false);
     };
     let efisp_lun = ltbox_core::partition_lun::lun_for_partition("efisp").unwrap_or(4);
-    live_tr!(log, "Root", "live_flash_efisp_flash");
+    live_tr!("Root", "live_flash_efisp_flash");
     session
-        .flash_partition("efisp", efi, 0, efisp_lun, log)
+        .flash_partition("efisp", efi, 0, efisp_lun)
         .map_err(|e| tr_args!("err_root_efisp_provision_failed", error = e))?;
-    live_debug_tr!(log, "Root", "live_flash_efisp_flashed");
+    live_debug_tr!("Root", "live_flash_efisp_flashed");
     Ok(true)
 }
 
@@ -351,7 +339,6 @@ fn build_testkey_arb_overlays_from_images(
     inst_vbmeta: &std::path::Path,
     chain_descriptors: &[ltbox_patch::avb::ChainPartitionDescriptor],
     rollback_targets: ltbox_patch::rollback::RollbackIndices,
-    log: &mut Vec<String>,
 ) -> std::result::Result<Vec<ArbOverlay>, String> {
     const KEY: &str = "testkey_rsa4096";
     const ALGO: &str = "SHA256_RSA4096";
@@ -443,7 +430,6 @@ fn build_testkey_arb_overlays_from_images(
     .map_err(|e| format!("rebuild vbmeta: {e}"))?;
     overlays.push(("vbmeta_a".to_string(), lun_of("vbmeta_a")?, out_vbmeta));
     live_tr!(
-        log,
         "ARB",
         "live_arb_tb323_resigned",
         boot = rollback_targets.boot.to_string(),
@@ -485,7 +471,6 @@ pub(crate) fn build_testkey_arb_overlays(
     manual_targets: Option<ltbox_patch::rollback::RollbackIndices>,
     force_resign: bool,
     vbmeta_base: Option<&std::path::Path>,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(Vec<ArbOverlay>, bool), String> {
     let lun_of = |label: &str| -> std::result::Result<u8, String> {
         ltbox_core::partition_lun::lun_for_partition(label)
@@ -508,10 +493,10 @@ pub(crate) fn build_testkey_arb_overlays(
             let dev_boot_img = work_dir.join(format!("dev_{dev_boot}.img"));
             let dev_vbs_img = work_dir.join(format!("dev_{dev_vbs}.img"));
             session
-                .dump_partition(&dev_boot, &dev_boot_img, 0, lun_of(&dev_boot)?, log)
+                .dump_partition(&dev_boot, &dev_boot_img, 0, lun_of(&dev_boot)?)
                 .map_err(|e| format!("dump device {dev_boot}: {e}"))?;
             session
-                .dump_partition(&dev_vbs, &dev_vbs_img, 0, lun_of(&dev_vbs)?, log)
+                .dump_partition(&dev_vbs, &dev_vbs_img, 0, lun_of(&dev_vbs)?)
                 .map_err(|e| format!("dump device {dev_vbs}: {e}"))?;
             let b = idx_of(&dev_boot_img)?;
             let v = idx_of(&dev_vbs_img)?;
@@ -528,7 +513,6 @@ pub(crate) fn build_testkey_arb_overlays(
         manual_targets,
         force_resign,
         vbmeta_base,
-        log,
     )
 }
 
@@ -540,7 +524,6 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
     manual_targets: Option<ltbox_patch::rollback::RollbackIndices>,
     force_resign: bool,
     vbmeta_base: Option<&std::path::Path>,
-    log: &mut Vec<String>,
 ) -> std::result::Result<(Vec<ArbOverlay>, bool), String> {
     let idx_of = |path: &std::path::Path| -> std::result::Result<u64, String> {
         Ok(ltbox_patch::avb::extract_image_avb_info(path)
@@ -589,7 +572,6 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
         0
     };
     live_tr!(
-        log,
         "ARB",
         "live_arb_tb323_indices",
         boot_i = firmware_boot_idx.to_string(),
@@ -613,7 +595,7 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
         manual_targets,
     )?;
     if !need && !force_resign {
-        live_tr!(log, "ARB", "live_arb_tb323_skip_uptodate");
+        live_tr!("ARB", "live_arb_tb323_skip_uptodate");
         return Ok((Vec::new(), false));
     }
 
@@ -623,7 +605,6 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
         &inst_vbmeta,
         &chain_descriptors,
         rollback_targets,
-        log,
     )?;
     Ok((overlays, need))
 }
@@ -826,7 +807,7 @@ mod abl_preparation_tests {
                     .ok_or_else(|| format!("release lacks {asset_name}"))?;
                 let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
                 let path = temp.path().join(asset_name);
-                ltbox_core::downloader::download_to_file(asset_url, &path, &mut Vec::new())
+                ltbox_core::downloader::download_to_file(asset_url, &path)
                     .map_err(|error| error.to_string())?;
                 verify_efisp_asset(&path, asset_name)
             })();
@@ -851,13 +832,12 @@ mod abl_preparation_tests {
                 None,
                 dir.path(),
                 dir.path(),
-                &mut Vec::new(),
-                &mut |partition, path, lun, _| {
+                &mut |partition, path, lun| {
                     reads.push((partition.to_owned(), lun));
                     std::fs::write(path, b"unrecognized ABL").unwrap();
                     Ok(())
                 },
-                &mut |_, _, _| panic!("unverified ABL must not fetch GBL"),
+                &mut |_, _| panic!("unverified ABL must not fetch GBL"),
             );
             assert!(result.is_err());
             let partition = format!("abl{slot}");

@@ -57,7 +57,7 @@ fn gbl_gki_pipeline_matches_reference_image() {
         nightly_run_id: None,
         release_tag: None,
     };
-    let artifacts = build_patched_artifacts(&config, true, &mut Vec::new()).unwrap();
+    let artifacts = build_patched_artifacts(&config, true).unwrap();
     assert_eq!(artifacts.root_partition, "boot_b");
     assert!(artifacts.patched_vbmeta.is_none());
     assert!(artifacts.vbmeta_partition.is_none());
@@ -104,7 +104,7 @@ fn skip_avb_rejects_missing_empty_and_unrecognized_abl_before_patching() {
             nightly_run_id: None,
             release_tag: None,
         };
-        let error = match build_patched_artifacts(&config, true, &mut Vec::new()) {
+        let error = match build_patched_artifacts(&config, true) {
             Ok(_) => panic!("unverified ABL accepted"),
             Err(error) => error,
         };

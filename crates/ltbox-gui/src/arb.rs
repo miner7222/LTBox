@@ -63,17 +63,16 @@ pub(crate) fn detect_arb_run(
     i_reboot_system: &str,
     i_edl_dump: &str,
     phases: PhaseReporter,
-    log: &mut Vec<String>,
 ) -> Result<(), String> {
     use ltbox_device::adb::AdbManager;
     use ltbox_device::fastboot::FastbootDevice;
     if !crate::model::device::is_rollback_protected_model(&device_model) {
         return Err(i_not.to_string());
     }
-    ltbox_core::live!(log, "[ARB] {}", phases.marker(1));
+    ltbox_core::live!("[ARB] {}", phases.marker(1));
     if rollback_query_uses_fastboot(conn, &device_model) {
         if conn != ConnectionStatus::Fastboot {
-            ltbox_core::live!(log, "[ARB] {i_reboot_fastboot}");
+            ltbox_core::live!("[ARB] {i_reboot_fastboot}");
             // The reboot call often reports a dropped transport although the
             // device did reboot, so its error only counts if Fastboot never appears.
             let reboot = AdbManager::new().reboot("bootloader");
@@ -84,17 +83,17 @@ pub(crate) fn detect_arb_run(
                 },
             )?;
         }
-        ltbox_core::live!(log, "[ARB] {}", phases.marker(2));
+        ltbox_core::live!("[ARB] {}", phases.marker(2));
         let mut dev = FastbootDevice::open().map_err(|e| e.to_string())?;
         let vars = dev.get_all_vars().map_err(|e| e.to_string())?;
         let mut indices: Vec<_> = vars.rollback_indices.into_iter().collect();
         indices.sort_by_key(|(index, _)| *index);
-        ltbox_core::live!(log, "[ARB] {}", phases.marker(4));
+        ltbox_core::live!("[ARB] {}", phases.marker(4));
         for (index, value) in &indices {
-            ltbox_core::live!(log, "[ARB] stored_rollback_index:{index} = {value}");
+            ltbox_core::live!("[ARB] stored_rollback_index:{index} = {value}");
         }
-        ltbox_core::live!(log, "[ARB] {}", phases.marker(5));
-        ltbox_core::live!(log, "[ARB] {i_reboot_system}");
+        ltbox_core::live!("[ARB] {}", phases.marker(5));
+        ltbox_core::live!("[ARB] {i_reboot_system}");
         dev.reboot().map_err(|e| e.to_string())?;
         if indices.is_empty() {
             return Err("fastboot did not report rollback indices".into());
@@ -112,31 +111,31 @@ pub(crate) fn detect_arb_run(
         ConnectionStatus::Adb | ConnectionStatus::AdbRecovery | ConnectionStatus::Fastboot
     ) {
         vec![
-            ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30), log)
+            ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
                 .map_err(|e| e.to_string())?,
         ]
     } else {
         vec!["_a".to_string(), "_b".to_string()]
     };
-    ltbox_core::live!(log, "[ARB] {}", phases.marker(3));
-    ensure_edl(conn, "ARB", log).map_err(|()| "Failed to enter EDL".to_string())?;
+    ltbox_core::live!("[ARB] {}", phases.marker(3));
+    ensure_edl(conn, "ARB").map_err(|()| "Failed to enter EDL".to_string())?;
     let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut session = open_edl_session(std::path::Path::new(&loader), log)?;
-    ltbox_core::live!(log, "[ARB] {i_edl_dump}");
+    let mut session = open_edl_session(std::path::Path::new(&loader))?;
+    ltbox_core::live!("[ARB] {i_edl_dump}");
     let both_slots = slots.len() > 1;
-    if let Err(error) = dump_slot_rollback_indices(&mut session, &slots, temporary.path(), log) {
+    if let Err(error) = dump_slot_rollback_indices(&mut session, &slots, temporary.path()) {
         // An EDL start stays in EDL for a retry (dropping the session). Otherwise
         // nothing was written, so reboot to where the query started.
         if !both_slots {
-            session.reset_tolerant(log);
+            session.reset_tolerant();
         }
         return Err(error);
     }
-    ltbox_core::live!(log, "[ARB] {}", phases.marker(4));
-    live_tr!(log, "ARB", "arb_edl_index_trust_warning");
-    ltbox_core::live!(log, "[ARB] {}", phases.marker(5));
-    ltbox_core::live!(log, "[ARB] {i_reboot_system}");
-    session.reset_tolerant(log);
+    ltbox_core::live!("[ARB] {}", phases.marker(4));
+    live_tr!("ARB", "arb_edl_index_trust_warning");
+    ltbox_core::live!("[ARB] {}", phases.marker(5));
+    ltbox_core::live!("[ARB] {i_reboot_system}");
+    session.reset_tolerant();
     Ok(())
 }
 
@@ -151,7 +150,6 @@ fn dump_slot_rollback_indices(
     session: &mut ltbox_device::edl::EdlSession,
     slots: &[String],
     temporary: &std::path::Path,
-    log: &mut Vec<String>,
 ) -> Result<(), String> {
     let tolerate_unreadable_slot = slots.len() > 1;
     let mut readable_slots = 0usize;
@@ -161,14 +159,14 @@ fn dump_slot_rollback_indices(
             let partition = format!("{name}{slot}");
             let output = temporary.join(format!("{partition}.img"));
             session
-                .dump_partition(&partition, &output, 0, lun, log)
+                .dump_partition(&partition, &output, 0, lun)
                 .map_err(|e| format!("dump {partition}: {e}"))?;
             match ltbox_patch::avb::extract_image_avb_info(&output) {
                 Ok(info) => {
-                    ltbox_core::live!(log, "[ARB] {partition} = {}", info.rollback_index);
+                    ltbox_core::live!("[ARB] {partition} = {}", info.rollback_index);
                 }
                 Err(e) if tolerate_unreadable_slot => {
-                    ltbox_core::live!(log, "[ARB] {partition}: {e}");
+                    ltbox_core::live!("[ARB] {partition}: {e}");
                     slot_readable = false;
                 }
                 Err(e) => return Err(format!("{partition} AVB: {e}")),

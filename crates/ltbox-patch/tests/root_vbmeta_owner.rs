@@ -375,7 +375,7 @@ fn a17_root_pipeline_outputs_only_the_detected_system_owner() {
         nightly_run_id: None,
         release_tag: None,
     };
-    let artifacts = build_patched_artifacts(&config, false, &mut Vec::new()).unwrap();
+    let artifacts = build_patched_artifacts(&config, false).unwrap();
     assert_eq!(
         artifacts.vbmeta_partition.as_deref(),
         Some("vbmeta_system_b")

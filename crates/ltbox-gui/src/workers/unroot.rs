@@ -27,8 +27,7 @@ pub(crate) fn unroot_worker(
     device_model: String,
     conn: ConnectionStatus,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
+) -> Result<(), String> {
     // Where an abort has to leave the device. Captured before `transition_to_edl`
     // moves it: a user who was already in EDL stays there, anyone else goes back
     // to system.
@@ -41,7 +40,7 @@ pub(crate) fn unroot_worker(
     }
     let dir = std::path::Path::new(&folder);
 
-    live!(log, "[Unroot] {}", phases.marker(1));
+    live!("[Unroot] {}", phases.marker(1));
 
     let backup = resolve_backup_contents(dir, unroot_type, &device_model)?;
     let root_target = backup.root_target;
@@ -102,14 +101,13 @@ pub(crate) fn unroot_worker(
     } else {
         root_image_name.to_string()
     };
-    live!(log, "[Unroot] {}", restored_label);
+    live!("[Unroot] {}", restored_label);
 
     // Slot resolution must succeed: unroot writes the root target + vbmeta_<slot> from the backup
     // folder, and defaulting to `_a` on a `_b` device would restore stale stock blobs to the wrong
     // slot and leave the active slot rooted.
-    let slot =
-        ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30), &mut log)
-            .map_err(|e| tr_args!("err_unroot_slot_resolve_failed", error = e))?;
+    let slot = ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
+        .map_err(|e| tr_args!("err_unroot_slot_resolve_failed", error = e))?;
 
     // An explicit picker or remembered choice takes priority. Fall back to
     // scanning the backup folder only when no override was set, for users
@@ -121,7 +119,6 @@ pub(crate) fn unroot_worker(
             .ok_or_else(|| tr_args!("err_unroot_loader_missing_under", path = dir.display()))?,
     };
     live_tr!(
-        log,
         "Unroot",
         "live_unroot_loader_path",
         path = loader.display().to_string()
@@ -144,7 +141,6 @@ pub(crate) fn unroot_worker(
         .map_err(|e| e.to_string())?;
     if vbmeta_path.is_some() {
         live_tr!(
-            log,
             "Unroot",
             "log_unroot_lun_resolved",
             root_image_label = root_image_label,
@@ -154,7 +150,6 @@ pub(crate) fn unroot_worker(
         );
     } else {
         live_tr!(
-            log,
             "Unroot",
             "log_unroot_lun_resolved_root_only",
             root_image_label = root_image_label,
@@ -162,19 +157,19 @@ pub(crate) fn unroot_worker(
         );
     }
 
-    live!(log, "[Unroot] {}", phases.marker(2));
-    transition_to_edl(conn, &mut log)?;
+    live!("[Unroot] {}", phases.marker(2));
+    transition_to_edl(conn)?;
 
-    live!(log, "[Unroot] {}", phases.marker(3));
-    let mut session = open_edl_session(&loader, &mut log)?;
+    live!("[Unroot] {}", phases.marker(3));
+    let mut session = open_edl_session(&loader)?;
 
-    live!(log, "[Unroot] {}", phases.marker(4));
+    live!("[Unroot] {}", phases.marker(4));
     // Nothing to compare on the testkey efisp/GBL route: its root run never ran
     // AVB post-processing, so the backup images hold no AVB metadata and the
     // pre-verification restore path is the correct one.
     let (root_image_path, vbmeta_path) =
         if ltbox_core::model::capabilities(&device_model).root_uses_gbl {
-            live_tr!(log, "Unroot", "live_unroot_verify_skipped");
+            live_tr!("Unroot", "live_unroot_verify_skipped");
             (root_image_path, vbmeta_path)
         } else {
             match verify_against_device(
@@ -183,21 +178,20 @@ pub(crate) fn unroot_worker(
                 &slot,
                 &root_image_path,
                 vbmeta_path.as_deref(),
-                &mut log,
             ) {
                 Ok(verified) => verified,
                 Err(error) => {
                     if edl_start {
-                        let _ = session.reset_to_edl(&mut log);
+                        let _ = session.reset_to_edl();
                     } else {
-                        let _ = session.reset(&mut log);
+                        let _ = session.reset();
                     }
                     return Err(error);
                 }
             }
         };
 
-    live!(log, "[Unroot] {} ({restored_label})", phases.marker(5));
+    live!("[Unroot] {} ({restored_label})", phases.marker(5));
     let mut requests = vec![ltbox_device::edl::PartitionFlash {
         label: &root_image_label,
         image: &root_image_path,
@@ -215,8 +209,7 @@ pub(crate) fn unroot_worker(
     session
         .flash_partition_batch(
             &requests,
-            &mut log,
-            |_, _, _| {},
+            |_, _| {},
             || {
                 phases.mark_writes_started();
             },
@@ -229,12 +222,12 @@ pub(crate) fn unroot_worker(
             )
         })?;
 
-    live!(log, "[Unroot] {}", phases.marker(6));
-    session.reset_tolerant(&mut log);
+    live!("[Unroot] {}", phases.marker(6));
+    session.reset_tolerant();
     // The comparison dumps are scratch; a failed run keeps them for inspection.
     let _ = std::fs::remove_dir_all(ltbox_core::app_paths::work_dir_for("unroot_verify"));
-    live_tr!(log, "Unroot", "live_image_flash_completed");
-    Ok(log)
+    live_tr!("Unroot", "live_image_flash_completed");
+    Ok(())
 }
 
 /// What the pre-flash comparison against the device concluded.
@@ -351,7 +344,6 @@ fn verify_against_device(
     slot: &str,
     root_image_path: &Path,
     vbmeta_path: Option<&Path>,
-    log: &mut Vec<String>,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     let base = backup.root_target.partition_base();
     let device_label = format!("{base}{slot}");
@@ -363,15 +355,10 @@ fn verify_against_device(
     std::fs::create_dir_all(&work_dir)
         .map_err(|error| tr_args!("err_arb_work_dir_failed", error = error))?;
 
-    live_tr!(
-        log,
-        "Unroot",
-        "live_unroot_verify_dump",
-        label = device_label
-    );
-    let device_info = super::flash::dump_avb_info(session, &device_label, lun, &work_dir, log)
+    live_tr!("Unroot", "live_unroot_verify_dump", label = device_label);
+    let device_info = super::flash::dump_avb_info(session, &device_label, lun, &work_dir)
         .map_err(|error| {
-            live!(log, "[Unroot] {error}");
+            live!("[Unroot] {error}");
             tr_args!("err_unroot_device_dump_failed", label = device_label)
         })?
         .ok_or_else(|| tr_args!("err_unroot_device_dump_failed", label = device_label))?;
@@ -405,7 +392,6 @@ fn verify_against_device(
         }
         UnrootPrep::FlashAsIs => {
             live_tr!(
-                log,
                 "Unroot",
                 "live_unroot_verify_match",
                 label = device_label,
@@ -423,7 +409,6 @@ fn verify_against_device(
             backup.root_target,
             target_index,
             &work_dir,
-            log,
         )?
     } else {
         root_image_path.to_path_buf()
@@ -433,21 +418,15 @@ fn verify_against_device(
     };
     let owner_src = vbmeta_path.ok_or_else(|| tr("err_unroot_vbmeta_missing"))?;
     let owner_label = format!("{}{slot}", owner.partition_base());
-    live_tr!(
-        log,
-        "Unroot",
-        "live_unroot_verify_dump",
-        label = owner_label
-    );
+    live_tr!("Unroot", "live_unroot_verify_dump", label = owner_label);
     let device_owner = super::flash::dump_avb_info(
         session,
         &owner_label,
         owner.lun().map_err(|e| e.to_string())?,
         &work_dir,
-        log,
     )
     .map_err(|error| {
-        live!(log, "[Unroot] {error}");
+        live!("[Unroot] {error}");
         tr_args!("err_unroot_device_dump_failed", label = owner_label)
     })?
     .ok_or_else(|| tr_args!("err_unroot_device_dump_failed", label = owner_label))?;
@@ -458,7 +437,6 @@ fn verify_against_device(
         target_index.map(|_| patched_root.as_path()),
         base,
         &work_dir,
-        log,
     )?;
     Ok((patched_root, Some(restored_owner)))
 }
@@ -469,11 +447,9 @@ fn patch_root_rollback(
     target: BackupRootTarget,
     target_index: u64,
     work_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
     let base = target.partition_base();
     live_tr!(
-        log,
         "Unroot",
         "live_unroot_rollback_patch",
         image = target.filename(),
@@ -539,7 +515,6 @@ fn reconcile_owner(
     patched_root: Option<&Path>,
     base: &str,
     work_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
     let invalid = |error: String| {
         tr_args!(
@@ -594,7 +569,6 @@ fn reconcile_owner(
             )
         })?;
         live_tr!(
-            log,
             "Unroot",
             "live_unroot_vbmeta_rebuilt",
             image = owner.filename()
@@ -606,7 +580,6 @@ fn reconcile_owner(
     if let Some(index) = index {
         let key = key.ok_or_else(|| failed("unsigned image".into()))?;
         live_tr!(
-            log,
             "Unroot",
             "live_unroot_rollback_patch",
             image = owner.filename(),
@@ -718,7 +691,6 @@ mod tests {
             Some(&patched_root),
             "boot",
             &work,
-            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(
@@ -810,16 +782,8 @@ mod tests {
             let before = avbtool_rs::image::inspect_avb_image(&source).unwrap();
             let mut device = avb::extract_image_avb_info(&source).unwrap();
             device.rollback_index = 7;
-            let output = reconcile_owner(
-                owner,
-                &source,
-                &device,
-                None,
-                "init_boot",
-                &work,
-                &mut Vec::new(),
-            )
-            .unwrap();
+            let output =
+                reconcile_owner(owner, &source, &device, None, "init_boot", &work).unwrap();
             assert_eq!(output.file_name().unwrap(), owner.filename());
             let after = avbtool_rs::image::inspect_avb_image(&output).unwrap();
             assert_eq!(after.header.rollback_index, 7);
@@ -851,31 +815,11 @@ mod tests {
             );
             device.rollback_index = 3;
             assert_eq!(
-                reconcile_owner(
-                    owner,
-                    &source,
-                    &device,
-                    None,
-                    "init_boot",
-                    &work,
-                    &mut Vec::new()
-                )
-                .unwrap(),
+                reconcile_owner(owner, &source, &device, None, "init_boot", &work).unwrap(),
                 source
             );
             device.props.clear();
-            assert!(
-                reconcile_owner(
-                    owner,
-                    &source,
-                    &device,
-                    None,
-                    "init_boot",
-                    &work,
-                    &mut Vec::new()
-                )
-                .is_err()
-            );
+            assert!(reconcile_owner(owner, &source, &device, None, "init_boot", &work).is_err());
         }
     }
 

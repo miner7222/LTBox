@@ -10,11 +10,9 @@ pub(crate) fn change_country_worker(
     loader: std::path::PathBuf,
     ll: LiveLabels,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
-    live!(log, "[Country] {}", phases.marker(1));
+) -> Result<(), String> {
+    live!("[Country] {}", phases.marker(1));
     live_tr!(
-        log,
         "Country",
         "live_flash_country_patch_target",
         target = target_code.as_str()
@@ -38,9 +36,9 @@ pub(crate) fn change_country_worker(
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
     };
-    live!(log, "[Country] {}", phases.marker(2));
-    transition_to_edl(conn, &mut log)?;
-    let mut session = open_edl_session(&loader, &mut log)?;
+    live!("[Country] {}", phases.marker(2));
+    transition_to_edl(conn)?;
+    let mut session = open_edl_session(&loader)?;
     let outcome = run_country_change(
         &mut session,
         &work_dir,
@@ -53,18 +51,17 @@ pub(crate) fn change_country_worker(
         false,
         None,
         &ll,
-        &mut log,
         Some(&phases),
     );
     // Reset to system regardless (don't strand the device in EDL). On a country-write failure keep
     // phase 4, so the failed card names the stage that failed rather than the cleanup reboot.
     if let Err(error) = outcome {
-        session.reset_tolerant(&mut log);
+        session.reset_tolerant();
         return Err(error);
     }
-    live!(log, "[Country] {}", phases.marker(5));
-    session.reset_tolerant(&mut log);
-    live_tr!(log, "Country", "live_country_change_done");
+    live!("[Country] {}", phases.marker(5));
+    session.reset_tolerant();
+    live_tr!("Country", "live_country_change_done");
     ltbox_core::app_paths::clean_work_dirs();
-    Ok(log)
+    Ok(())
 }

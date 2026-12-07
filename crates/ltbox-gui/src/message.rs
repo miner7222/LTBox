@@ -132,7 +132,7 @@ pub(crate) enum Message {
     RollbackDetailCycleFormat,
     DriverCheckDone(ltbox_device::driver::DriverStatus),
     InstallDrivers,
-    InstallDriversDone(Result<Vec<String>, String>),
+    InstallDriversDone(Result<(), String>),
     UpdateCheckDone(Option<ltbox_core::github::StableRelease>),
     /// Click the sidebar update pill. Direct installs open the self-updater;
     /// package-managed installs open channel-specific upgrade instructions.
@@ -374,9 +374,8 @@ pub(crate) enum AdvMsg {
     /// DetectArb: starts the fastboot+EDL anti-rollback probe on the heavy pool, from
     /// Next on the source step.
     AdvDetectArbExecStart,
-    /// DetectArb worker result. `Vec<String>` is the live-log lines
-    /// to flush; `Err(_)` carries a banner message.
-    AdvDetectArbExecDone(Result<Vec<String>, String>),
+    /// DetectArb worker result; `Err(_)` carries a banner message.
+    AdvDetectArbExecDone(Result<(), String>),
     AdvWizOpenRegionTarget,
     AdvWizOpenOutputFolder,
 }

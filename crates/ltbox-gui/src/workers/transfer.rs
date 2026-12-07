@@ -19,7 +19,6 @@ fn scan_lun_partitions(
     tag: &str,
     open_failed_key: &str,
     scan_failed_key: &str,
-    log: &mut Vec<String>,
 ) -> Result<
     (
         Vec<ltbox_device::edl::GptPartitionInfo>,
@@ -27,23 +26,21 @@ fn scan_lun_partitions(
     ),
     String,
 > {
-    if ensure_edl(conn, tag, log).is_err() {
+    if ensure_edl(conn, tag).is_err() {
         return Err(ltbox_core::i18n::tr("err_edl_transition_failed"));
     }
 
     std::thread::sleep(std::time::Duration::from_secs(2));
     let loader = std::path::PathBuf::from(loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader, log) {
+    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{}] {}",
                 tag,
                 tr_args!(open_failed_key, error = e.to_string())
             );
             ltbox_core::live!(
-                log,
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
@@ -54,16 +51,15 @@ fn scan_lun_partitions(
         }
     };
 
-    match session.scan_partitions(0..=5, log) {
+    match session.scan_partitions(0..=5) {
         Ok(parts) => Ok((parts, session)),
         Err(e) => {
             ltbox_core::live!(
-                log,
                 "[{}] {}",
                 tag,
                 tr_args!(scan_failed_key, error = e.to_string())
             );
-            let _ = session.reset_to_edl(log);
+            let _ = session.reset_to_edl();
             Err(tr_args!("err_parts_scan_failed", error = e.to_string()))
         }
     }
@@ -77,14 +73,12 @@ pub(crate) fn flash_parts_scan(
     conn: ConnectionStatus,
     loader_path: String,
 ) -> FlashPartsScanResult {
-    let mut log = Vec::new();
     let (parts, mut session) = match scan_lun_partitions(
         conn,
         &loader_path,
         "FlashParts",
         "err_edl_session_open_failed",
         "err_parts_scan_failed",
-        &mut log,
     ) {
         Ok(v) => v,
         Err(error) => {
@@ -108,12 +102,11 @@ pub(crate) fn flash_parts_scan(
         })
         .collect();
 
-    if let Err(e) = session.reset_to_edl(&mut log) {
-        live_tr!(log, "FlashParts", "live_flashparts_reset_failed", error = e);
+    if let Err(e) = session.reset_to_edl() {
+        live_tr!("FlashParts", "live_flashparts_reset_failed", error = e);
     }
 
     live_tr!(
-        log,
         "FlashParts",
         "live_parts_scan_complete",
         count = rows.len().to_string()
@@ -198,28 +191,25 @@ pub(crate) fn flash_parts_execute(
     loader_path: String,
     rows: Vec<FlashPartRow>,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
+) -> Result<(), String> {
     // Fail closed before opening Firehose / writing anything when a
     // selected flash image is missing on disk.
     if let Err(e) = preflight_flash_part_sources(&rows) {
-        ltbox_core::live!(log, "[FlashParts] {e}");
+        ltbox_core::live!("[FlashParts] {e}");
         return Err(e);
     }
-    ltbox_core::live!(log, "[FlashParts] {}", phases.marker(1));
+    ltbox_core::live!("[FlashParts] {}", phases.marker(1));
     std::thread::sleep(std::time::Duration::from_secs(2));
     let loader = std::path::PathBuf::from(&loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
+    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             live_tr!(
-                log,
                 "FlashParts",
                 "err_edl_session_open_failed",
                 error = e.to_string()
             );
             ltbox_core::live!(
-                log,
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
@@ -244,7 +234,7 @@ pub(crate) fn flash_parts_execute(
         .validate_partition_snapshot(&expected)
         .map_err(|error| error.to_string())?;
 
-    ltbox_core::live!(log, "[FlashParts] {}", phases.marker(2));
+    ltbox_core::live!("[FlashParts] {}", phases.marker(2));
     let requests = rows
         .iter()
         .filter(|row| row.state != FlashRowState::Skip)
@@ -269,11 +259,9 @@ pub(crate) fn flash_parts_execute(
     session
         .apply_partition_batch(
             &requests,
-            &mut log,
-            |request, log| {
+            |request| {
                 if let Some(image) = request.image {
                     live_tr!(
-                        log,
                         "FlashParts",
                         "live_flashparts_flashing",
                         label = request.label,
@@ -285,7 +273,6 @@ pub(crate) fn flash_parts_execute(
                     .find(|row| row.label == request.label && row.lun == request.lun)
                 {
                     live_tr!(
-                        log,
                         "FlashParts",
                         "live_flashparts_erasing",
                         label = request.label,
@@ -304,7 +291,6 @@ pub(crate) fn flash_parts_execute(
                 .any(|request| request.label == error.partition && request.image.is_none());
             if erase {
                 live_tr!(
-                    log,
                     "FlashParts",
                     "live_flashparts_erase_failed",
                     label = error.partition,
@@ -317,7 +303,6 @@ pub(crate) fn flash_parts_execute(
                 )
             } else {
                 live_tr!(
-                    log,
                     "FlashParts",
                     "live_flashparts_part_failed",
                     label = error.partition,
@@ -331,25 +316,23 @@ pub(crate) fn flash_parts_execute(
             }
         })?;
 
-    ltbox_core::live!(log, "[FlashParts] {}", phases.marker(3));
-    live_tr!(log, "FlashParts", "live_resetting_system");
-    session.reset_tolerant(&mut log);
-    live_tr!(log, "FlashParts", "live_op_done");
-    Ok(log)
+    ltbox_core::live!("[FlashParts] {}", phases.marker(3));
+    live_tr!("FlashParts", "live_resetting_system");
+    session.reset_tolerant();
+    live_tr!("FlashParts", "live_op_done");
+    Ok(())
 }
 
 /// Scan GPTs on LUNs 0..=5 using the picked loader. Leaves the device
 /// in EDL (bounces through `reset_to_edl`) so the dump pass can re-open
 /// Sahara without a power-cycle.
 pub(crate) fn dump_parts_scan(conn: ConnectionStatus, loader_path: String) -> DumpPartsScanResult {
-    let mut log = Vec::new();
     let (parts, mut session) = match scan_lun_partitions(
         conn,
         &loader_path,
         "DumpParts",
         "err_edl_session_open_failed",
         "err_parts_scan_failed",
-        &mut log,
     ) {
         Ok(v) => v,
         Err(error) => {
@@ -374,12 +357,11 @@ pub(crate) fn dump_parts_scan(conn: ConnectionStatus, loader_path: String) -> Du
 
     // Bounce back to Sahara so the next `open()` on the dump pass gets a fresh Hello; otherwise
     // Sahara times out.
-    if let Err(e) = session.reset_to_edl(&mut log) {
-        live_tr!(log, "DumpParts", "live_dumpparts_reset_failed", error = e);
+    if let Err(e) = session.reset_to_edl() {
+        live_tr!("DumpParts", "live_dumpparts_reset_failed", error = e);
     }
 
     live_tr!(
-        log,
         "DumpParts",
         "live_parts_scan_complete",
         count = rows.len().to_string()
@@ -462,12 +444,6 @@ impl CountryPatchProgress {
     }
 }
 
-/// Drop local copies after `live!` has already streamed them through the sink.
-/// Reprinting these would duplicate diagnostics and errors in the native tap.
-pub(crate) fn discard_streamed_log_copies(log: &mut Vec<String>) {
-    log.clear();
-}
-
 /// Dump selected partitions to `output_folder` as `<label>.img`. Reopens
 /// the EDL session (previous scan left device waiting at Sahara), runs
 /// the reads back-to-back, then reboots to system.
@@ -480,25 +456,22 @@ pub(crate) fn dump_parts_execute(
     output_folder: String,
     rows: Vec<DumpPartRow>,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
+) -> Result<(), String> {
     let out_dir = std::path::PathBuf::from(&output_folder);
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         let msg = tr_args!("live_dumpparts_create_output_failed", error = e.to_string());
-        ltbox_core::live!(log, "[DumpParts] {msg}");
-        discard_streamed_log_copies(&mut log);
+        ltbox_core::live!("[DumpParts] {msg}");
         return Err(msg);
     }
 
-    ltbox_core::live!(log, "[DumpParts] {}", phases.marker(1));
+    ltbox_core::live!("[DumpParts] {}", phases.marker(1));
     std::thread::sleep(std::time::Duration::from_secs(2));
     let loader = std::path::PathBuf::from(&loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
+    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             let msg = tr_args!("err_edl_session_open_failed", error = e.to_string());
-            ltbox_core::live!(log, "[DumpParts] {msg}");
-            discard_streamed_log_copies(&mut log);
+            ltbox_core::live!("[DumpParts] {msg}");
             return Err(msg);
         }
     };
@@ -517,7 +490,7 @@ pub(crate) fn dump_parts_execute(
         .validate_partition_snapshot(&expected)
         .map_err(|error| error.to_string())?;
 
-    ltbox_core::live!(log, "[DumpParts] {}", phases.marker(2));
+    ltbox_core::live!("[DumpParts] {}", phases.marker(2));
     let mut critical_failures: Vec<String> = Vec::new();
     let mut all_failures: Vec<String> = Vec::new();
     for row in &rows {
@@ -529,7 +502,6 @@ pub(crate) fn dump_parts_execute(
                     // would escape the chosen output directory rather than
                     // writing through the traversal.
                     live_tr!(
-                        log,
                         "DumpParts",
                         "live_dumpparts_part_failed",
                         label = row.label,
@@ -543,7 +515,6 @@ pub(crate) fn dump_parts_execute(
                 }
             };
         live_tr!(
-            log,
             "DumpParts",
             "live_dumpparts_dumping",
             label = row.label,
@@ -555,14 +526,7 @@ pub(crate) fn dump_parts_execute(
         // length. Reject out-of-range counts rather than truncating.
         let dump_outcome = match usize::try_from(row.num_sectors) {
             Ok(count) => session
-                .dump_partition_at(
-                    &row.label,
-                    &out_path,
-                    row.lun,
-                    row.start_sector,
-                    count,
-                    &mut log,
-                )
+                .dump_partition_at(&row.label, &out_path, row.lun, row.start_sector, count)
                 .map_err(|e| e.to_string()),
             Err(_) => Err(format!(
                 "partition geometry out of range (start_sector={}, num_sectors={})",
@@ -571,7 +535,6 @@ pub(crate) fn dump_parts_execute(
         };
         if let Err(e) = dump_outcome {
             live_tr!(
-                log,
                 "DumpParts",
                 "live_dumpparts_part_failed",
                 label = row.label,
@@ -584,26 +547,24 @@ pub(crate) fn dump_parts_execute(
         }
     }
 
-    ltbox_core::live!(log, "[DumpParts] {}", phases.marker(3));
+    ltbox_core::live!("[DumpParts] {}", phases.marker(3));
     live_tr!(
-        log,
         "DumpParts",
         "live_dumpparts_stabilizing",
         seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
     );
     std::thread::sleep(EDL_POST_DUMP_STABILIZE);
-    ltbox_core::live!(log, "[DumpParts] {}", phases.marker(4));
-    live_tr!(log, "DumpParts", "live_resetting_system");
-    session.reset_tolerant(&mut log);
+    ltbox_core::live!("[DumpParts] {}", phases.marker(4));
+    live_tr!("DumpParts", "live_resetting_system");
+    session.reset_tolerant();
     // Surface critical/partial failures after reset so the UI can fail the
     // op; a silent "Done." would hide incomplete rescue material.
     if let Some(err) = dump_parts_outcome_error(&critical_failures, &all_failures) {
-        ltbox_core::live!(log, "[DumpParts] {err}");
-        discard_streamed_log_copies(&mut log);
+        ltbox_core::live!("[DumpParts] {err}");
         return Err(err);
     }
-    live_tr!(log, "DumpParts", "live_op_done");
-    Ok(log)
+    live_tr!("DumpParts", "live_op_done");
+    Ok(())
 }
 
 /// Whole-LUN dump. Walks each selected LUN and writes it as
@@ -619,81 +580,68 @@ pub(crate) fn dump_physical_execute(
     output_folder: String,
     luns: Vec<u8>,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
-    ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(1));
-    if ensure_edl(conn, "DumpPhys", &mut log).is_err() {
-        discard_streamed_log_copies(&mut log);
+) -> Result<(), String> {
+    ltbox_core::live!("[DumpPhys] {}", phases.marker(1));
+    if ensure_edl(conn, "DumpPhys").is_err() {
         return Err(ltbox_core::i18n::tr("err_edl_transition_failed"));
     }
-    discard_streamed_log_copies(&mut log);
     let out_dir = std::path::PathBuf::from(&output_folder);
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         let msg = tr_args!("live_dump_phys_create_output_failed", error = e.to_string());
-        ltbox_core::live!(log, "[DumpPhys] {msg}");
-        discard_streamed_log_copies(&mut log);
+        ltbox_core::live!("[DumpPhys] {msg}");
         return Err(msg);
     }
 
-    ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(2));
+    ltbox_core::live!("[DumpPhys] {}", phases.marker(2));
     std::thread::sleep(std::time::Duration::from_secs(2));
     let loader = std::path::PathBuf::from(&loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
+    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             let msg = tr_args!("err_edl_session_open_failed", error = e.to_string());
-            ltbox_core::live!(log, "[DumpPhys] {msg}");
-            discard_streamed_log_copies(&mut log);
+            ltbox_core::live!("[DumpPhys] {msg}");
             return Err(msg);
         }
     };
-    discard_streamed_log_copies(&mut log);
 
-    ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(3));
+    ltbox_core::live!("[DumpPhys] {}", phases.marker(3));
     let mut failure_msgs: Vec<String> = Vec::new();
     for lun in &luns {
         let out_path = out_dir.join(format!("lun_{lun}.img"));
         live_tr!(
-            log,
             "DumpPhys",
             "live_dump_phys_dumping_lun",
             lun = lun.to_string(),
             path = out_path.display().to_string()
         );
-        discard_streamed_log_copies(&mut log);
-        if let Err(e) = session.dump_physical_storage(*lun, &out_path, &mut log) {
+        if let Err(e) = session.dump_physical_storage(*lun, &out_path) {
             let msg = tr_args!(
                 "live_dump_phys_lun_failed",
                 lun = lun.to_string(),
                 error = e.to_string()
             );
-            ltbox_core::live!(log, "[DumpPhys] {msg}");
+            ltbox_core::live!("[DumpPhys] {msg}");
             failure_msgs.push(msg);
         }
-        discard_streamed_log_copies(&mut log);
     }
 
-    ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(4));
+    ltbox_core::live!("[DumpPhys] {}", phases.marker(4));
     live_tr!(
-        log,
         "DumpPhys",
         "live_dump_phys_stabilizing_usb",
         seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
     );
-    discard_streamed_log_copies(&mut log);
     std::thread::sleep(EDL_POST_DUMP_STABILIZE);
-    ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(5));
-    live_tr!(log, "DumpPhys", "live_resetting_system");
-    session.reset_tolerant(&mut log);
+    ltbox_core::live!("[DumpPhys] {}", phases.marker(5));
+    live_tr!("DumpPhys", "live_resetting_system");
+    session.reset_tolerant();
     if !failure_msgs.is_empty() {
         let err = failure_msgs.join("; ");
-        ltbox_core::live!(log, "[DumpPhys] {err}");
-        discard_streamed_log_copies(&mut log);
+        ltbox_core::live!("[DumpPhys] {err}");
         return Err(err);
     }
-    live_tr!(log, "DumpPhys", "live_op_done");
-    discard_streamed_log_copies(&mut log);
-    Ok(log)
+    live_tr!("DumpPhys", "live_op_done");
+    Ok(())
 }
 
 /// Whole-LUN raw flash. Each `(lun, path)` pair is written verbatim
@@ -703,33 +651,30 @@ pub(crate) fn flash_physical_execute(
     loader_path: String,
     pairs: Vec<(u8, String)>,
     phases: PhaseReporter,
-) -> Result<Vec<String>, String> {
-    let mut log = Vec::new();
+) -> Result<(), String> {
     // Fail closed before EDL transition / any write when a selected image
     // is missing on disk.
     if let Err(e) = preflight_flash_phys_sources(&pairs) {
-        ltbox_core::live!(log, "[FlashPhys] {e}");
+        ltbox_core::live!("[FlashPhys] {e}");
         return Err(e);
     }
-    ltbox_core::live!(log, "[FlashPhys] {}", phases.marker(1));
-    if ensure_edl(conn, "FlashPhys", &mut log).is_err() {
+    ltbox_core::live!("[FlashPhys] {}", phases.marker(1));
+    if ensure_edl(conn, "FlashPhys").is_err() {
         return Err(ltbox_core::i18n::tr("err_edl_transition_failed"));
     }
 
-    ltbox_core::live!(log, "[FlashPhys] {}", phases.marker(2));
+    ltbox_core::live!("[FlashPhys] {}", phases.marker(2));
     std::thread::sleep(std::time::Duration::from_secs(2));
     let loader = std::path::PathBuf::from(&loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
+    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             live_tr!(
-                log,
                 "FlashPhys",
                 "err_edl_session_open_failed",
                 error = e.to_string()
             );
             ltbox_core::live!(
-                log,
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
@@ -740,7 +685,7 @@ pub(crate) fn flash_physical_execute(
         }
     };
 
-    ltbox_core::live!(log, "[FlashPhys] {}", phases.marker(3));
+    ltbox_core::live!("[FlashPhys] {}", phases.marker(3));
     for (lun, path) in &pairs {
         let img = std::path::Path::new(path);
         if !img.is_file() {
@@ -755,16 +700,14 @@ pub(crate) fn flash_physical_execute(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.clone());
         live_tr!(
-            log,
             "FlashPhys",
             "live_flashphys_flashing",
             lun = lun.to_string(),
             file = file_name
         );
         phases.mark_writes_started();
-        if let Err(e) = session.flash_physical_storage(*lun, img, &mut log) {
+        if let Err(e) = session.flash_physical_storage(*lun, img) {
             live_tr!(
-                log,
                 "FlashPhys",
                 "live_flashphys_lun_failed",
                 lun = lun.to_string(),
@@ -779,11 +722,11 @@ pub(crate) fn flash_physical_execute(
         }
     }
 
-    ltbox_core::live!(log, "[FlashPhys] {}", phases.marker(4));
-    live_tr!(log, "FlashPhys", "live_resetting_system");
-    session.reset_tolerant(&mut log);
-    live_tr!(log, "FlashPhys", "live_op_done");
-    Ok(log)
+    ltbox_core::live!("[FlashPhys] {}", phases.marker(4));
+    live_tr!("FlashPhys", "live_resetting_system");
+    session.reset_tolerant();
+    live_tr!("FlashPhys", "live_op_done");
+    Ok(())
 }
 
 #[cfg(test)]

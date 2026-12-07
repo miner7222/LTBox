@@ -1,6 +1,7 @@
 //! Typed operation-log events. GUI consumers use the sink directly; console
 //! consumers retain stdout without feeding a second copy through the GUI tap.
 
+use std::cell::RefCell;
 use std::sync::{
     Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -57,7 +58,35 @@ pub fn progress(key: &str, line: String) {
     });
 }
 
+thread_local! {
+    static CAPTURE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Run `f` and return the ordinary lines it logged on this thread, for a test
+/// that pins a log line. The shared buffer cannot serve: tests run in
+/// parallel. Progress updates are left out; an outer capture resumes after.
+pub fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    struct Restore(Option<Vec<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CAPTURE.with(|c| *c.borrow_mut() = self.0.take());
+        }
+    }
+    let outer = Restore(CAPTURE.with(|c| c.borrow_mut().replace(Vec::new())));
+    let value = f();
+    let lines = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    drop(outer);
+    (value, lines)
+}
+
 pub fn emit(entry: Entry) {
+    if !matches!(entry.kind, Kind::Progress { .. }) {
+        CAPTURE.with(|c| {
+            if let Some(lines) = c.borrow_mut().as_mut() {
+                lines.push(entry.line.clone());
+            }
+        });
+    }
     if !GUI_ATTACHED.load(Ordering::Relaxed) {
         match entry.kind {
             Kind::Debug => println!("[Debug] {}", entry.line),

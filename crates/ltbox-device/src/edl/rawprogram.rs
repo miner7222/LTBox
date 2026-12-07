@@ -367,11 +367,11 @@ impl EdlSession {
     /// Memoised [`Self::physical_lun_sector_count`] for the rawprogram bounds
     /// check; probed once per LUN. `None` (no readable GPT header) skips the
     /// bound: a blank or corrupted device is when EDL flashing is the only way back.
-    fn lun_sector_count_for_guard(&mut self, lun: u8, log: &mut Vec<String>) -> Option<u64> {
+    fn lun_sector_count_for_guard(&mut self, lun: u8) -> Option<u64> {
         if let Some(cached) = self.lun_sectors.get(&lun) {
             return *cached;
         }
-        let probed = self.physical_lun_sector_count(lun, log).ok();
+        let probed = self.physical_lun_sector_count(lun).ok();
         self.lun_sectors.insert(lun, probed);
         probed
     }
@@ -383,9 +383,8 @@ impl EdlSession {
         lun: u8,
         start_sector: &str,
         num_sectors: usize,
-        log: &mut Vec<String>,
     ) -> Result<()> {
-        match self.lun_sector_count_for_guard(lun, log) {
+        match self.lun_sector_count_for_guard(lun) {
             Some(total) => ensure_node_within_lun(ctx, lun, start_sector, num_sectors, total),
             None => Ok(()),
         }
@@ -474,7 +473,6 @@ impl EdlSession {
         program_xmls: &[PathBuf],
         patch_xmls: &[PathBuf],
         wipe: bool,
-        log: &mut Vec<String>,
     ) -> Result<()> {
         let patch_plans = patch_xmls
             .iter()
@@ -486,19 +484,19 @@ impl EdlSession {
         } else {
             collect_protected_ranges(program_xmls)?
         };
-        self.preflight_rawprogram_nodes(program_xmls, !wipe, wipe, &protected_ranges, log)?;
+        self.preflight_rawprogram_nodes(program_xmls, !wipe, wipe, &protected_ranges)?;
         register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, wipe)?);
 
         if wipe {
-            live_tr!(log, "Flash", "log_flash_wipe_enabled");
-            self.pre_erase_wipe_labels(program_xmls, log)?;
+            live_tr!("Flash", "log_flash_wipe_enabled");
+            self.pre_erase_wipe_labels(program_xmls)?;
         } else {
-            live_tr!(log, "Flash", "log_flash_wipe_disabled");
+            live_tr!("Flash", "log_flash_wipe_disabled");
         }
 
         for xml_path in program_xmls {
-            live_tr!(log, "EDL", "log_edl_flash_cmd", path = xml_path.display());
-            self.flash_one_rawprogram(xml_path, wipe, &protected_ranges, log)?;
+            live_tr!("EDL", "log_edl_flash_cmd", path = xml_path.display());
+            self.flash_one_rawprogram(xml_path, wipe, &protected_ranges)?;
         }
         for (xml_path, plans) in patch_xmls.iter().zip(&patch_plans) {
             // File name only; the firmware folder is already known.
@@ -506,8 +504,8 @@ impl EdlSession {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| xml_path.display().to_string());
-            live_tr!(log, "EDL", "log_edl_patch_xml_cmd", path = display_name);
-            self.apply_patch_plans(plans, log)?;
+            live_tr!("EDL", "log_edl_patch_xml_cmd", path = display_name);
+            self.apply_patch_plans(plans)?;
         }
         Ok(())
     }
@@ -521,28 +519,27 @@ impl EdlSession {
         &mut self,
         program_xmls: &[PathBuf],
         patch_xmls: &[PathBuf],
-        log: &mut Vec<String>,
     ) -> Result<()> {
         let patch_plans = patch_xmls
             .iter()
             .map(|path| plan_patch_xml(path))
             .collect::<Result<Vec<_>>>()?;
         Self::preflight_rawprogram_super_images(program_xmls)?;
-        self.preflight_rawprogram_nodes(program_xmls, false, false, &[], log)?;
+        self.preflight_rawprogram_nodes(program_xmls, false, false, &[])?;
         register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, true)?);
 
         for xml_path in program_xmls {
-            live_tr!(log, "EDL", "log_edl_flash_cmd", path = xml_path.display());
+            live_tr!("EDL", "log_edl_flash_cmd", path = xml_path.display());
             // `wipe = true` only disables the keep-data skip; no pre-erase runs.
-            self.flash_one_rawprogram(xml_path, true, &[], log)?;
+            self.flash_one_rawprogram(xml_path, true, &[])?;
         }
         for (xml_path, plans) in patch_xmls.iter().zip(&patch_plans) {
             let display_name = xml_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| xml_path.display().to_string());
-            live_tr!(log, "EDL", "log_edl_patch_xml_cmd", path = display_name);
-            self.apply_patch_plans(plans, log)?;
+            live_tr!("EDL", "log_edl_patch_xml_cmd", path = display_name);
+            self.apply_patch_plans(plans)?;
         }
         Ok(())
     }
@@ -585,23 +582,13 @@ impl EdlSession {
 
     /// Erase every `<program>` whose label is in `WIPE_ERASE_BASES`
     /// using XML-reported coordinates. Skips partitions absent from the XMLs.
-    fn pre_erase_wipe_labels(
-        &mut self,
-        program_xmls: &[PathBuf],
-        log: &mut Vec<String>,
-    ) -> Result<()> {
+    fn pre_erase_wipe_labels(&mut self, program_xmls: &[PathBuf]) -> Result<()> {
         for entry in Self::collect_wipe_erase_plan(program_xmls)? {
             // The pre-erase takes the same untrusted XML geometry as the
             // `<program>` pass, so it gets the same capacity bound.
             let ctx = format!("<program label={}> pre-erase", entry.label);
-            self.guard_node_within_lun(
-                &ctx,
-                entry.lun,
-                &entry.start_sector,
-                entry.num_sectors,
-                log,
-            )?;
-            ltbox_core::live!(log, "{}", entry.log_line());
+            self.guard_node_within_lun(&ctx, entry.lun, &entry.start_sector, entry.num_sectors)?;
+            ltbox_core::live!("{}", entry.log_line());
             send_firehose_erase(
                 &mut self.dev,
                 entry.num_sectors,
@@ -656,7 +643,6 @@ impl EdlSession {
         xml_path: &Path,
         wipe: bool,
         protected_ranges: &[ProtectedRange],
-        log: &mut Vec<String>,
     ) -> Result<()> {
         let xml_content = ltbox_core::xml::read(xml_path)?;
         let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
@@ -671,18 +657,18 @@ impl EdlSession {
                     if !wipe {
                         let label = node.attribute("label").unwrap_or("").trim();
                         if Self::keep_data_skip_labels(label) {
-                            live_tr!(log, "EDL", "log_edl_skip_keep_data", label = label);
+                            live_tr!("EDL", "log_edl_skip_keep_data", label = label);
                             continue;
                         }
                     }
-                    self.flash_program_node(&node, xml_dir, log)?;
+                    self.flash_program_node(&node, xml_dir)?;
                 }
                 "erase" => {
                     if let Some(label) = keep_data_erase_label(&node, wipe, protected_ranges)? {
-                        live_tr!(log, "EDL", "log_edl_skip_keep_data", label = label);
+                        live_tr!("EDL", "log_edl_skip_keep_data", label = label);
                         continue;
                     }
-                    self.erase_program_node(&node, log)?;
+                    self.erase_program_node(&node)?;
                 }
                 _ => continue,
             }
@@ -699,7 +685,6 @@ impl EdlSession {
         skip_keep_data: bool,
         pre_erase: bool,
         protected_ranges: &[ProtectedRange],
-        log: &mut Vec<String>,
     ) -> Result<()> {
         let sector_size = self.dev.fh_config().storage_sector_size as u64;
         for xml_path in program_xmls {
@@ -725,7 +710,6 @@ impl EdlSession {
                                 write.lun,
                                 &write.start_sector,
                                 write.num_sectors,
-                                log,
                             )?;
                         }
                     }
@@ -742,7 +726,6 @@ impl EdlSession {
                                 erase.lun,
                                 &erase.start_sector,
                                 erase.num_sectors,
-                                log,
                             )?;
                         }
                     }
@@ -758,25 +741,18 @@ impl EdlSession {
                     entry.lun,
                     &entry.start_sector,
                     entry.num_sectors,
-                    log,
                 )?;
             }
         }
         Ok(())
     }
 
-    fn flash_program_node(
-        &mut self,
-        node: &roxmltree::Node<'_, '_>,
-        xml_dir: &Path,
-        log: &mut Vec<String>,
-    ) -> Result<()> {
+    fn flash_program_node(&mut self, node: &roxmltree::Node<'_, '_>, xml_dir: &Path) -> Result<()> {
         let sector_size = self.dev.fh_config().storage_sector_size as u64;
         let write = match plan_program_node(node, xml_dir, sector_size)? {
             ProgramNodePlan::Skip => return Ok(()),
             ProgramNodePlan::MissingImage { label, image_path } => {
                 live_tr!(
-                    log,
                     "EDL",
                     "log_edl_skip_image_missing",
                     label = label,
@@ -803,7 +779,6 @@ impl EdlSession {
         }
 
         live_tr!(
-            log,
             "EDL",
             "log_edl_flash_program_cmd",
             label = label,
@@ -816,7 +791,7 @@ impl EdlSession {
             sectors = num_sectors
         );
 
-        self.guard_node_within_lun(&ctx, lun, &start_sector, num_sectors, log)?;
+        self.guard_node_within_lun(&ctx, lun, &start_sector, num_sectors)?;
 
         let transfer_bytes =
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
@@ -836,11 +811,7 @@ impl EdlSession {
         Ok(())
     }
 
-    pub(super) fn erase_program_node(
-        &mut self,
-        node: &roxmltree::Node<'_, '_>,
-        log: &mut Vec<String>,
-    ) -> Result<()> {
+    pub(super) fn erase_program_node(&mut self, node: &roxmltree::Node<'_, '_>) -> Result<()> {
         let Some(EraseNodePlan {
             lun,
             start_sector,
@@ -851,15 +822,14 @@ impl EdlSession {
             return Ok(());
         };
 
-        self.guard_node_within_lun("<erase>", lun, &start_sector, num_sectors, log)?;
+        self.guard_node_within_lun("<erase>", lun, &start_sector, num_sectors)?;
 
         // Named EFISP erases are zero-programmed (see `erase_partition_at`).
         if efisp {
-            return self.erase_partition_at("efisp", lun, &start_sector, num_sectors, log);
+            return self.erase_partition_at("efisp", lun, &start_sector, num_sectors);
         }
 
         live_tr!(
-            log,
             "EDL",
             "log_edl_erase_lun_cmd",
             lun = lun,
@@ -871,7 +841,7 @@ impl EdlSession {
         Ok(())
     }
 
-    fn apply_patch_plans(&mut self, plans: &[PatchNodePlan], log: &mut Vec<String>) -> Result<()> {
+    fn apply_patch_plans(&mut self, plans: &[PatchNodePlan]) -> Result<()> {
         for PatchNodePlan {
             byte_off,
             slot,
@@ -882,7 +852,6 @@ impl EdlSession {
         } in plans
         {
             live_debug_tr!(
-                log,
                 "EDL",
                 "log_edl_patch_lun_cmd",
                 lun = lun,

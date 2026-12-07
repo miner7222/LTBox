@@ -47,7 +47,7 @@ const CUSTOM_BOOT_SUBDIR: &str = "custom_kernel_extract";
 /// Any other extension errors up front, before the stock unpack.
 ///
 /// On success, writes `work_dir/new-boot.img`.
-pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> Result<PathBuf> {
+pub fn patch_boot(work_dir: &Path, kernel_src: &Path) -> Result<PathBuf> {
     // Validate the extension before the stock unpack: the GUI picker filters to
     // `.zip` / `.img`, but a typed path or stale recent-paths entry may not.
     let ext = kernel_src
@@ -74,7 +74,7 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
         )));
     }
 
-    live_tr!(log, "GKI", "log_gki_unpack_boot");
+    live_tr!("GKI", "log_gki_unpack_boot");
     boot::unpack(&img_path, work_dir)?;
     let kernel_dst = work_dir.join("kernel");
     if !kernel_dst.exists() {
@@ -85,30 +85,29 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
 
     // Kernel-version sanity check — diagnostic only, catches wrong-kernel-family zips.
     if let Some(ver) = extract_linux_version(&kernel_dst) {
-        live_tr!(log, "GKI", "log_gki_stock_kver", version = ver);
+        live_tr!("GKI", "log_gki_stock_kver", version = ver);
     } else {
-        live_tr!(log, "GKI", "log_gki_stock_kver_missing");
+        live_tr!("GKI", "log_gki_stock_kver_missing");
     }
 
     live_tr!(
-        log,
         "GKI",
         "log_gki_extracting_kernel",
         path = kernel_src.display()
     );
     match ext.as_deref() {
-        Some("zip") => extract_kernel_from_zip(kernel_src, &kernel_dst, log)?,
+        Some("zip") => extract_kernel_from_zip(kernel_src, &kernel_dst)?,
         // Whitelist-validated above; the remaining variant is `.img`.
-        _ => extract_kernel_from_boot_img(kernel_src, &kernel_dst, work_dir, log)?,
+        _ => extract_kernel_from_boot_img(kernel_src, &kernel_dst, work_dir)?,
     }
 
     if let Some(ver) = extract_linux_version(&kernel_dst) {
-        live_tr!(log, "GKI", "log_gki_replacement_kver", version = ver);
+        live_tr!("GKI", "log_gki_replacement_kver", version = ver);
     } else {
-        live_tr!(log, "GKI", "log_gki_replacement_kver_missing");
+        live_tr!("GKI", "log_gki_replacement_kver_missing");
     }
 
-    live_tr!(log, "GKI", "log_gki_repack_boot");
+    live_tr!("GKI", "log_gki_repack_boot");
     boot::repack(img_name, work_dir)?;
     let new_boot = work_dir.join("new-boot.img");
     if !new_boot.exists() {
@@ -116,7 +115,7 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    live_tr!(log, "GKI", "log_patch_complete");
+    live_tr!("GKI", "log_patch_complete");
     Ok(new_boot)
 }
 
@@ -151,12 +150,7 @@ fn extract_linux_version(kernel_path: &Path) -> Option<String> {
 ///
 /// The subdir is wiped on entry, and removed on success; a failure leaves it
 /// for post-mortem.
-fn extract_kernel_from_boot_img(
-    boot_img: &Path,
-    dst: &Path,
-    work_dir: &Path,
-    log: &mut Vec<String>,
-) -> Result<()> {
+fn extract_kernel_from_boot_img(boot_img: &Path, dst: &Path, work_dir: &Path) -> Result<()> {
     let scratch = work_dir.join(CUSTOM_BOOT_SUBDIR);
     if scratch.exists() {
         fs::remove_dir_all(&scratch)
@@ -178,7 +172,6 @@ fn extract_kernel_from_boot_img(
     // Best-effort: a leftover subdir is wiped by the next run.
     let _ = fs::remove_dir_all(&scratch);
     live_tr!(
-        log,
         "GKI",
         "log_gki_staged",
         source = boot_img.display(),
@@ -187,7 +180,7 @@ fn extract_kernel_from_boot_img(
     Ok(())
 }
 
-fn extract_kernel_from_zip(zip_path: &Path, dst: &Path, log: &mut Vec<String>) -> Result<()> {
+fn extract_kernel_from_zip(zip_path: &Path, dst: &Path) -> Result<()> {
     let file =
         fs::File::open(zip_path).map_err(|e| LtboxError::Patch(format!("open kernel zip: {e}")))?;
     let mut archive = zip::ZipArchive::new(file)
@@ -249,7 +242,6 @@ fn extract_kernel_from_zip(zip_path: &Path, dst: &Path, log: &mut Vec<String>) -
     }
     drop(entry);
     live_tr!(
-        log,
         "GKI",
         "log_gki_staged",
         source = name,

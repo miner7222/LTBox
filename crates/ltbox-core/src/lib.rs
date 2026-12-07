@@ -27,42 +27,37 @@ pub mod xml;
 
 pub use error::{LtboxError, Result};
 
-/// Send a line to the in-process sink and the caller's `&mut Vec<String>`.
-/// Echo to stdout only without a GUI consumer, avoiding a second copy through
-/// its native pipe tap. Don't re-extend the closure's Vec post-flow.
+/// Send a line to the in-process log sink. It echoes to stdout only without a
+/// GUI consumer, avoiding a second copy through the GUI's native pipe tap.
 #[macro_export]
 macro_rules! live {
-    ($log:expr, $($arg:tt)*) => {{
-        let _line = format!($($arg)*);
-        $crate::live_sink::emit($crate::live_sink::Entry::info(_line.clone()));
-        $log.push(_line);
-    }};
+    ($($arg:tt)*) => {
+        $crate::live_sink::emit($crate::live_sink::Entry::info(format!($($arg)*)))
+    };
 }
 
 /// Emit diagnostic detail. Saved in the full log, hidden in the normal GUI log.
 #[macro_export]
 macro_rules! live_debug {
-    ($log:expr, $($arg:tt)*) => {{
-        let _line = format!($($arg)*);
-        $crate::live_sink::emit($crate::live_sink::Entry::debug(_line.clone()));
-        $log.push(format!("[Debug] {}", _line));
-    }};
+    ($($arg:tt)*) => {
+        $crate::live_sink::emit($crate::live_sink::Entry::debug(format!($($arg)*)))
+    };
 }
 
-/// [`live!`] with a translated line: `live_tr!(log, "Driver", "key", name = value)`
+/// [`live!`] with a translated line: `live_tr!("Driver", "key", name = value)`
 /// logs `[Driver] <text>`. Key and placeholders are those of [`tr_args!`].
 #[macro_export]
 macro_rules! live_tr {
-    ($log:expr, $tag:literal, $($tr:tt)+) => {
-        $crate::live!($log, concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
+    ($tag:literal, $($tr:tt)+) => {
+        $crate::live!(concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
     };
 }
 
 /// [`live_debug!`] counterpart of [`live_tr!`].
 #[macro_export]
 macro_rules! live_debug_tr {
-    ($log:expr, $tag:literal, $($tr:tt)+) => {
-        $crate::live_debug!($log, concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
+    ($tag:literal, $($tr:tt)+) => {
+        $crate::live_debug!(concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
     };
 }
 

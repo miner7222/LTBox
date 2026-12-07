@@ -16,7 +16,7 @@ pub fn check_driver_update() -> Option<DriverUpdate> {
     None
 }
 
-pub fn download_and_install(_log: &mut Vec<String>) -> Result<()> {
+pub fn download_and_install() -> Result<()> {
     Err(DriverError::NotWindows)
 }
 
@@ -31,9 +31,8 @@ mod tests {
 
     #[test]
     fn unsupported_install_errors_with_not_windows() {
-        let mut log = Vec::new();
         assert!(matches!(
-            download_and_install(&mut log).unwrap_err(),
+            download_and_install().unwrap_err(),
             DriverError::NotWindows
         ));
     }

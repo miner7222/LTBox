@@ -491,7 +491,7 @@ fn scan_production_translation_sources() -> TranslationSourceScan {
             let (is_macro, key_argument) = match name {
                 "tr" => (false, 0),
                 "tr_args" => (true, 0),
-                "live_tr" | "live_debug_tr" => (true, 2),
+                "live_tr" | "live_debug_tr" => (true, 1),
                 "t" if relative.starts_with("crates/ltbox-gui/src/") => (false, 0),
                 _ => continue,
             };

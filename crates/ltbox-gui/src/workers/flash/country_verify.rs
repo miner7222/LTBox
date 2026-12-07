@@ -13,16 +13,9 @@ pub(super) trait CountrySession {
         path: &Path,
         slot: u8,
         lun: u8,
-        log: &mut Vec<String>,
     ) -> Result<(), String>;
-    fn dump_partition(
-        &mut self,
-        label: &str,
-        path: &Path,
-        slot: u8,
-        lun: u8,
-        log: &mut Vec<String>,
-    ) -> Result<(), String>;
+    fn dump_partition(&mut self, label: &str, path: &Path, slot: u8, lun: u8)
+    -> Result<(), String>;
 }
 
 impl CountrySession for ltbox_device::edl::EdlSession {
@@ -32,9 +25,8 @@ impl CountrySession for ltbox_device::edl::EdlSession {
         path: &Path,
         slot: u8,
         lun: u8,
-        log: &mut Vec<String>,
     ) -> Result<(), String> {
-        Self::flash_partition(self, label, path, slot, lun, log).map_err(|e| e.to_string())
+        Self::flash_partition(self, label, path, slot, lun).map_err(|e| e.to_string())
     }
     fn dump_partition(
         &mut self,
@@ -42,9 +34,8 @@ impl CountrySession for ltbox_device::edl::EdlSession {
         path: &Path,
         slot: u8,
         lun: u8,
-        log: &mut Vec<String>,
     ) -> Result<(), String> {
-        Self::dump_partition(self, label, path, slot, lun, log).map_err(|e| e.to_string())
+        Self::dump_partition(self, label, path, slot, lun).map_err(|e| e.to_string())
     }
 }
 
@@ -55,11 +46,9 @@ pub(super) fn flash_and_verify_country(
     patched_path: &Path,
     verify_path: &Path,
     country_progress: &mut CountryPatchProgress,
-    log: &mut Vec<String>,
 ) {
-    if let Err(e) = session.flash_partition(label, patched_path, 0, lun, log) {
+    if let Err(e) = session.flash_partition(label, patched_path, 0, lun) {
         live_tr!(
-            log,
             "Country",
             "live_country_flash_failed",
             label = label,
@@ -67,16 +56,11 @@ pub(super) fn flash_and_verify_country(
         );
         country_progress.mark_failed(label, tr_args!("country_reason_flash_failed", error = e));
     } else {
-        live_tr!(
-            log,
-            "Country",
-            "live_country_patched_flashed",
-            label = label
-        );
+        live_tr!("Country", "live_country_patched_flashed", label = label);
         // Read the partition back: a write the programmer acknowledged
         // is not yet proof the device holds the patched bytes.
         let verified = session
-            .dump_partition(label, verify_path, 0, lun, log)
+            .dump_partition(label, verify_path, 0, lun)
             .map_err(|e| tr_args!("country_reason_verify_failed", error = e))
             .and_then(|_| {
                 super::files_identical(patched_path, verify_path)
@@ -84,13 +68,12 @@ pub(super) fn flash_and_verify_country(
             });
         match verified {
             Ok(true) => {
-                live_tr!(log, "Country", "live_country_verified", label = label);
+                live_tr!("Country", "live_country_verified", label = label);
                 country_progress.mark_flashed(label);
             }
             Ok(false) => {
                 let reason = ltbox_core::i18n::tr("country_reason_verify_mismatch");
                 live_tr!(
-                    log,
                     "Country",
                     "live_country_partition_status",
                     label = label,
@@ -100,7 +83,6 @@ pub(super) fn flash_and_verify_country(
             }
             Err(reason) => {
                 live_tr!(
-                    log,
                     "Country",
                     "live_country_partition_status",
                     label = label,
@@ -147,7 +129,6 @@ mod tests {
             path: &Path,
             slot: u8,
             lun: u8,
-            _: &mut Vec<String>,
         ) -> Result<(), String> {
             self.calls.push(Call {
                 operation: "flash",
@@ -170,7 +151,6 @@ mod tests {
             path: &Path,
             slot: u8,
             lun: u8,
-            _: &mut Vec<String>,
         ) -> Result<(), String> {
             self.calls.push(Call {
                 operation: "dump",
@@ -208,16 +188,16 @@ mod tests {
                 calls: Vec::new(),
             };
             let mut progress = CountryPatchProgress::new(&["proinfo"]);
-            let mut log = Vec::new();
-            flash_and_verify_country(
-                &mut session,
-                "proinfo",
-                4,
-                &patched,
-                &readback,
-                &mut progress,
-                &mut log,
-            );
+            let ((), log) = ltbox_core::live_sink::capture(|| {
+                flash_and_verify_country(
+                    &mut session,
+                    "proinfo",
+                    4,
+                    &patched,
+                    &readback,
+                    &mut progress,
+                )
+            });
 
             let mut expected = vec![Call {
                 operation: "flash",

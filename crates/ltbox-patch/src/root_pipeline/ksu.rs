@@ -30,7 +30,6 @@ fn download_ksu_manager_apk_release(
     release_tag: Option<&str>,
     work_dir: &Path,
     manager_apk: &Path,
-    log: &mut Vec<String>,
 ) -> Result<String> {
     let repo = provider_repo(provider).ok_or_else(|| {
         LtboxError::Patch(format!(
@@ -42,7 +41,6 @@ fn download_ksu_manager_apk_release(
     let (name, url) = select_manager_asset(&assets, ksu_manager_stable_preferences(provider))
         .ok_or_else(|| LtboxError::Download(format!("No manager APK artifact on latest {repo}")))?;
     live_tr!(
-        log,
         "KSU",
         "log_release_latest_asset",
         repo = repo,
@@ -50,8 +48,8 @@ fn download_ksu_manager_apk_release(
         name = name
     );
     let asset_path = work_dir.join(&name);
-    download_to_file(&url, &asset_path, log)?;
-    stage_manager_from_downloaded_asset(&asset_path, manager_apk, "KSU", log)?;
+    download_to_file(&url, &asset_path)?;
+    stage_manager_from_downloaded_asset(&asset_path, manager_apk, "KSU")?;
     Ok(tag)
 }
 
@@ -60,9 +58,8 @@ fn download_ksu_manager_apk_nightly(
     manual_run_id: Option<u64>,
     work_dir: &Path,
     manager_apk: &Path,
-    log: &mut Vec<String>,
 ) -> Result<u64> {
-    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id, log)?;
+    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
     let client = GitHubClient::new(repo)?;
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
@@ -82,7 +79,6 @@ fn download_ksu_manager_apk_nightly(
             },
         )?;
     live_tr!(
-        log,
         "KSU",
         "log_nightly_artifact",
         repo = repo,
@@ -96,7 +92,6 @@ fn download_ksu_manager_apk_nightly(
         "ksu_manager_nightly",
         work_dir,
         manager_apk,
-        log,
     )?;
     Ok(run_id)
 }
@@ -112,11 +107,7 @@ fn select_skroot_manager_asset(assets: &[(String, String)]) -> Option<(String, S
         .or_else(|| assets.iter().find(|(name, _)| is_lite_apk(name)).cloned())
 }
 
-fn download_skroot_manager_apk(
-    work_dir: &Path,
-    manager_apk: &Path,
-    log: &mut Vec<String>,
-) -> Result<String> {
+fn download_skroot_manager_apk(work_dir: &Path, manager_apk: &Path) -> Result<String> {
     let repo = provider_repo(RootProvider::Skroot)
         .ok_or_else(|| LtboxError::Patch("SKRoot provider repo missing".into()))?;
     let client = GitHubClient::new(repo)?;
@@ -124,7 +115,6 @@ fn download_skroot_manager_apk(
     let (name, url) = select_skroot_manager_asset(&assets)
         .ok_or_else(|| LtboxError::Download(format!("No SKRoot Lite APK on latest {repo}")))?;
     live_tr!(
-        log,
         "SKRoot",
         "log_release_latest_asset",
         repo = repo,
@@ -132,16 +122,13 @@ fn download_skroot_manager_apk(
         name = name
     );
     let asset_path = work_dir.join(&name);
-    download_to_file(&url, &asset_path, log)?;
-    stage_manager_from_downloaded_asset(&asset_path, manager_apk, "SKRoot", log)?;
+    download_to_file(&url, &asset_path)?;
+    stage_manager_from_downloaded_asset(&asset_path, manager_apk, "SKRoot")?;
     Ok(tag)
 }
 
 /// Stage the manager APK used for post-root control into `work_dir/manager.apk`.
-pub fn stage_root_manager_apk(
-    cfg: &RootPipelineConfig,
-    log: &mut Vec<String>,
-) -> Result<Option<PathBuf>> {
+pub fn stage_root_manager_apk(cfg: &RootPipelineConfig) -> Result<Option<PathBuf>> {
     fs::create_dir_all(&cfg.work_dir)?;
     let manager_apk = cfg.work_dir.join("manager.apk");
     if manager_apk.exists() {
@@ -152,10 +139,10 @@ pub fn stage_root_manager_apk(
         let Some(kernel_zip) = cfg.gki_kernel_zip.as_ref() else {
             return Ok(None);
         };
-        return if extract_first_apk_from_zip(kernel_zip, &manager_apk, "GKI", log)? {
+        return if extract_first_apk_from_zip(kernel_zip, &manager_apk, "GKI")? {
             Ok(Some(manager_apk))
         } else {
-            live_tr!(log, "GKI", "log_gki_no_manager_apk");
+            live_tr!("GKI", "log_gki_no_manager_apk");
             Ok(None)
         };
     }
@@ -178,7 +165,6 @@ pub fn stage_root_manager_apk(
                 })?;
                 copy_apk_to(src, &manager_apk)?;
                 live_tr!(
-                    log,
                     "Magisk",
                     "log_magisk_staged_fork_apk",
                     path = manager_apk.display()
@@ -189,7 +175,6 @@ pub fn stage_root_manager_apk(
                     cfg.provider,
                     cfg.release_tag.as_deref(),
                     &manager_apk,
-                    log,
                 )?;
             }
             (_, RootVersion::Nightly) => {
@@ -198,7 +183,6 @@ pub fn stage_root_manager_apk(
                     cfg.nightly_run_id,
                     &cfg.work_dir,
                     &manager_apk,
-                    log,
                 )?;
             }
         },
@@ -209,7 +193,6 @@ pub fn stage_root_manager_apk(
                     cfg.release_tag.as_deref(),
                     &cfg.work_dir,
                     &manager_apk,
-                    log,
                 )?;
             }
             RootVersion::Nightly => {
@@ -218,7 +201,6 @@ pub fn stage_root_manager_apk(
                     cfg.nightly_run_id,
                     &cfg.work_dir,
                     &manager_apk,
-                    log,
                 )?;
             }
         },
@@ -230,7 +212,6 @@ pub fn stage_root_manager_apk(
                         cfg.provider,
                         cfg.release_tag.as_deref(),
                         &cfg.work_dir,
-                        log,
                     )?;
                 }
                 RootVersion::Nightly => {
@@ -238,20 +219,18 @@ pub fn stage_root_manager_apk(
                         cfg.provider,
                         cfg.nightly_run_id,
                         &cfg.work_dir,
-                        log,
                     )?;
                 }
             }
             copy_apk_to(&apk_path, &manager_apk)?;
             live_tr!(
-                log,
                 "APatch",
                 "log_staged_manager_apk",
                 path = manager_apk.display()
             );
         }
         RootFamily::Skroot => {
-            download_skroot_manager_apk(&cfg.work_dir, &manager_apk, log)?;
+            download_skroot_manager_apk(&cfg.work_dir, &manager_apk)?;
         }
     }
 
@@ -499,7 +478,6 @@ fn verify_nightly_artifact_zip(
     artifact_name: &str,
     reported_digest: Option<&str>,
     digest_policy: ArtifactDigestPolicy,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     let actual = ltbox_core::crypto::sha256_file_hex(path)?;
     match compare_artifact_digest(reported_digest, &actual) {
@@ -513,7 +491,6 @@ fn verify_nightly_artifact_zip(
         }
         Ok(ArtifactDigestStatus::Skipped) => {
             live_tr!(
-                log,
                 "KSU",
                 "log_ksu_artifact_hash_skipped",
                 artifact = artifact_name
@@ -546,18 +523,11 @@ fn download_ksu_ko_artifact(
     reported_digest: Option<&str>,
     digest_policy: ArtifactDigestPolicy,
     staging_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     let ko_zip_path = staging_dir.join("ksu_lkm_artifact.zip");
     let ko_url = nightly_artifact_url(repo, artifact_id);
-    download_to_file(&ko_url, &ko_zip_path, log)?;
-    verify_nightly_artifact_zip(
-        &ko_zip_path,
-        ko_artifact,
-        reported_digest,
-        digest_policy,
-        log,
-    )?;
+    download_to_file(&ko_url, &ko_zip_path)?;
+    verify_nightly_artifact_zip(&ko_zip_path, ko_artifact, reported_digest, digest_policy)?;
     {
         let f = fs::File::open(&ko_zip_path)?;
         let mut archive = zip::ZipArchive::new(f)
@@ -727,16 +697,8 @@ pub fn download_ksu_payload(
     kernel_version: Option<&str>,
     device_branch: Option<&str>,
     staging_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
-    download_ksu_release_payload(
-        provider,
-        None,
-        kernel_version,
-        device_branch,
-        staging_dir,
-        log,
-    )
+    download_ksu_release_payload(provider, None, kernel_version, device_branch, staging_dir)
 }
 
 fn download_release_payload_zip(
@@ -744,10 +706,9 @@ fn download_release_payload_zip(
     staging_dir: &Path,
     suffix: &str,
     destination: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     let archive_path = staging_dir.join("release_payload.zip");
-    download_to_file(url, &archive_path, log)?;
+    download_to_file(url, &archive_path)?;
     let mut archive = zip::ZipArchive::new(fs::File::open(&archive_path)?)
         .map_err(|e| LtboxError::Patch(format!("Release payload ZIP: {e}")))?;
     let names: Vec<String> = archive
@@ -785,13 +746,12 @@ pub(super) fn download_ksu_release_payload(
     kernel_version: Option<&str>,
     device_branch: Option<&str>,
     staging_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     let repo = provider_repo(provider)
         .ok_or_else(|| LtboxError::Patch(format!("Unknown KSU provider: {provider:?}")))?;
     let client = GitHubClient::new(repo)?;
     let (tag, assets) = client.selected_release_assets(release_tag)?;
-    live_tr!(log, "KSU", "log_ksu_latest_release", tag = tag);
+    live_tr!("KSU", "log_ksu_latest_release", tag = tag);
 
     // Release assets are named by GKI branch and `major.minor`
     // (`android15-6.6_kernelsu.ko`), so drop the patch level from kver.
@@ -811,16 +771,15 @@ pub(super) fn download_ksu_release_payload(
     });
     if let Some((ko_name, ko_url)) = release_ko.as_ref() {
         live_tr!(
-            log,
             "KSU",
             "log_ksu_downloading_lkm_release_asset",
             name = ko_name
         );
         let ko_path = staging_dir.join("kernelsu.ko");
         if ko_name.ends_with(".zip") {
-            download_release_payload_zip(ko_url, staging_dir, ".ko", &ko_path, log)?;
+            download_release_payload_zip(ko_url, staging_dir, ".ko", &ko_path)?;
         } else {
-            download_to_file(ko_url, &ko_path, log)?;
+            download_to_file(ko_url, &ko_path)?;
         }
         validate_arm64_elf(&ko_path, true)?;
     }
@@ -830,9 +789,9 @@ pub(super) fn download_ksu_release_payload(
     if let Some((name, url)) = release_init {
         let init = staging_dir.join("init");
         if name.ends_with(".zip") {
-            download_release_payload_zip(url, staging_dir, "ksuinit", &init, log)?;
+            download_release_payload_zip(url, staging_dir, "ksuinit", &init)?;
         } else {
-            download_to_file(url, &init, log)?;
+            download_to_file(url, &init)?;
         }
         validate_arm64_elf(&init, false)?;
     }
@@ -867,7 +826,6 @@ pub(super) fn download_ksu_release_payload(
     })?;
     if conclusion == TagRunConclusion::Failure {
         ltbox_core::live!(
-            log,
             "[KSU] WARNING: {}",
             tr_args!(
                 "log_ksu_tag_run_failed_fallback",
@@ -893,7 +851,6 @@ pub(super) fn download_ksu_release_payload(
                 )
             })?;
         live_tr!(
-            log,
             "KSU",
             "log_ksu_downloading_lkm_workflow_artifact",
             name = ko_artifact
@@ -907,7 +864,6 @@ pub(super) fn download_ksu_release_payload(
                     artifact_digest(&artifacts, &ko_artifact),
                     digest_policy,
                     staging_dir,
-                    log,
                 )
             })
             .map_err(|e| stable_lkm_sources_exhausted(&tag, &kver, e))?;
@@ -926,19 +882,17 @@ pub(super) fn download_ksu_release_payload(
         nightly_artifact_id(&artifacts, repo, run_id, &ksuinit_artifact)?,
     );
     live_tr!(
-        log,
         "KSU",
         "log_ksu_downloading_ksuinit",
         name = ksuinit_artifact
     );
     let tmp_zip = staging_dir.join(format!("{ksuinit_artifact}.zip"));
-    download_to_file(&nightly_url, &tmp_zip, log)?;
+    download_to_file(&nightly_url, &tmp_zip)?;
     verify_nightly_artifact_zip(
         &tmp_zip,
         &ksuinit_artifact,
         artifact_digest(&artifacts, &ksuinit_artifact),
         digest_policy,
-        log,
     )?;
 
     let file = fs::File::open(&tmp_zip)
@@ -971,7 +925,7 @@ pub(super) fn download_ksu_release_payload(
     drop(entry);
     let _ = fs::remove_file(&tmp_zip);
     validate_arm64_elf(&init_path, false)?;
-    live_tr!(log, "KSU", "log_ksu_staged_init_lkm", bytes = copied);
+    live_tr!("KSU", "log_ksu_staged_init_lkm", bytes = copied);
     Ok(())
 }
 
@@ -984,9 +938,8 @@ pub fn download_ksu_payload_nightly(
     device_branch: Option<&str>,
     manual_run_id: Option<u64>,
     staging_dir: &Path,
-    log: &mut Vec<String>,
 ) -> Result<u64> {
-    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id, log)?;
+    let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
     let client = GitHubClient::new(repo)?;
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
@@ -1016,7 +969,6 @@ pub fn download_ksu_payload_nightly(
         ))
     })?;
     live_tr!(
-        log,
         "KSU",
         "log_ksu_nightly_lkm_artifact",
         artifact = ko_artifact
@@ -1028,7 +980,6 @@ pub fn download_ksu_payload_nightly(
         artifact_digest(&artifacts, &ko_artifact),
         ArtifactDigestPolicy::Optional,
         staging_dir,
-        log,
     )?;
 
     let init_artifact = select_ksuinit_artifact(&artifact_names).ok_or_else(|| {
@@ -1037,7 +988,6 @@ pub fn download_ksu_payload_nightly(
         ))
     })?;
     live_tr!(
-        log,
         "KSU",
         "log_ksu_nightly_ksuinit_artifact",
         artifact = init_artifact
@@ -1047,13 +997,12 @@ pub fn download_ksu_payload_nightly(
         repo,
         nightly_artifact_id(&artifacts, repo, run_id, &init_artifact)?,
     );
-    download_to_file(&init_url, &init_zip_path, log)?;
+    download_to_file(&init_url, &init_zip_path)?;
     verify_nightly_artifact_zip(
         &init_zip_path,
         &init_artifact,
         artifact_digest(&artifacts, &init_artifact),
         ArtifactDigestPolicy::Optional,
-        log,
     )?;
     {
         let f = fs::File::open(&init_zip_path)?;
@@ -1082,7 +1031,7 @@ pub fn download_ksu_payload_nightly(
     }
     let _ = fs::remove_file(&init_zip_path);
     validate_arm64_elf(&staging_dir.join("init"), false)?;
-    live_tr!(log, "KSU", "log_ksu_staged_nightly_init");
+    live_tr!("KSU", "log_ksu_staged_nightly_init");
     Ok(run_id)
 }
 
@@ -1181,14 +1130,14 @@ mod tests {
                 (Some(matching.as_str()), true),
             ] {
                 std::fs::write(&path, bytes).unwrap();
-                let mut log = Vec::new();
-                let result = verify_nightly_artifact_zip(
-                    &path,
-                    artifact,
-                    reported,
-                    TagRunConclusion::Failure.digest_policy(),
-                    &mut log,
-                );
+                let (result, log) = ltbox_core::live_sink::capture(|| {
+                    verify_nightly_artifact_zip(
+                        &path,
+                        artifact,
+                        reported,
+                        TagRunConclusion::Failure.digest_policy(),
+                    )
+                });
                 assert_eq!(result.is_ok(), should_pass, "{artifact}: {reported:?}");
                 assert_eq!(path.exists(), should_pass);
                 assert!(
@@ -1199,15 +1148,15 @@ mod tests {
         }
         // A successful tag run tolerates a missing digest.
         std::fs::write(&path, bytes).unwrap();
-        let mut log = Vec::new();
-        verify_nightly_artifact_zip(
-            &path,
-            "ksuinit-aarch64",
-            None,
-            TagRunConclusion::Success.digest_policy(),
-            &mut log,
-        )
-        .unwrap();
+        let (result, log) = ltbox_core::live_sink::capture(|| {
+            verify_nightly_artifact_zip(
+                &path,
+                "ksuinit-aarch64",
+                None,
+                TagRunConclusion::Success.digest_policy(),
+            )
+        });
+        result.unwrap();
         assert!(path.exists());
         assert_eq!(log.len(), 1);
     }
@@ -1884,14 +1833,8 @@ mod tests {
             {
                 let tmp = tempfile::tempdir().expect("tempdir");
                 let manager_apk = tmp.path().join("manager.apk");
-                let mut log = Vec::new();
-                let result = download_ksu_manager_apk_release(
-                    provider,
-                    None,
-                    tmp.path(),
-                    &manager_apk,
-                    &mut log,
-                );
+                let result =
+                    download_ksu_manager_apk_release(provider, None, tmp.path(), &manager_apk);
                 let outcome = match result {
                     Ok(tag) => match (
                         manager_apk.exists(),
@@ -1912,14 +1855,7 @@ mod tests {
             let nightly_label = format!("{repo} nightly");
             let tmp = tempfile::tempdir().expect("tempdir");
             let manager_apk = tmp.path().join("manager.apk");
-            let mut log = Vec::new();
-            let result = download_ksu_manager_apk_nightly(
-                provider,
-                None,
-                tmp.path(),
-                &manager_apk,
-                &mut log,
-            );
+            let result = download_ksu_manager_apk_nightly(provider, None, tmp.path(), &manager_apk);
             let outcome = match result {
                 Ok(run_id) => match (
                     manager_apk.exists(),
@@ -1974,8 +1910,7 @@ mod tests {
         for (provider, repo) in providers.iter().copied() {
             let label = format!("{repo} payload k{KVER}");
             let tmp = tempfile::tempdir().expect("tempdir");
-            let mut log = Vec::new();
-            let result = download_ksu_payload(provider, Some(KVER), None, tmp.path(), &mut log);
+            let result = download_ksu_payload(provider, Some(KVER), None, tmp.path());
             let outcome = match result {
                 Ok(()) => {
                     let ko = tmp.path().join("kernelsu.ko");
@@ -2038,15 +1973,7 @@ mod tests {
         for (provider, repo) in providers.iter().copied() {
             let label = format!("{repo} nightly payload k{KVER}");
             let tmp = tempfile::tempdir().expect("tempdir");
-            let mut log = Vec::new();
-            let result = download_ksu_payload_nightly(
-                provider,
-                Some(KVER),
-                None,
-                None,
-                tmp.path(),
-                &mut log,
-            );
+            let result = download_ksu_payload_nightly(provider, Some(KVER), None, None, tmp.path());
             let outcome = match result {
                 Ok(run_id) => {
                     let ko = tmp.path().join("kernelsu.ko");

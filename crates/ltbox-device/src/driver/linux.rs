@@ -130,17 +130,17 @@ pub fn check_driver_update() -> Option<DriverUpdate> {
 /// Kernel mode: install the `qud` package via `pkexec apt-get`. Userspace
 /// mode: re-launch this binary through `pkexec` with the fixed
 /// `--install-udev` flag; only its own resolved path is passed, never user input.
-pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
+pub fn download_and_install() -> Result<()> {
     if qcom_driver_mode().is_kernel() {
-        install_kernel_driver(log)
+        install_kernel_driver()
     } else {
-        install_udev_rules(log)
+        install_udev_rules()
     }
 }
 
-fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
+fn install_udev_rules() -> Result<()> {
     if check_udev_rules() == DriverStatus::Present {
-        live_tr!(log, "Driver", "log_driver_udev_current");
+        live_tr!("Driver", "log_driver_udev_current");
         return Ok(());
     }
 
@@ -165,18 +165,13 @@ fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
         )
     })?;
 
-    live_tr!(
-        log,
-        "Driver",
-        "log_driver_udev_installing",
-        path = exe.display()
-    );
+    live_tr!("Driver", "log_driver_udev_installing", path = exe.display());
     let output = std::process::Command::new(pkexec)
         .arg(&exe)
         .arg("--install-udev")
         .output()
         .map_err(|e| DriverError::Io(std::io::Error::new(e.kind(), format!("pkexec: {e}"))))?;
-    handle_installer_result(&output, log)?;
+    handle_installer_result(&output)?;
 
     // Confirm the write actually landed before reporting success.
     if check_required_drivers() != DriverStatus::Present {
@@ -184,11 +179,11 @@ fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
             "udev rules still not in place after install",
         )));
     }
-    live_tr!(log, "Driver", "log_driver_udev_installed");
+    live_tr!("Driver", "log_driver_udev_installed");
     Ok(())
 }
 
-fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
+fn install_kernel_driver() -> Result<()> {
     let pkexec = resolve_trusted_executable("pkexec").map_err(|e| {
         map_not_found(
             e,
@@ -201,9 +196,9 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
         map_not_found(e, &hint)
     })?;
 
-    live_tr!(log, "Driver", "live_driver_fetch_meta");
+    live_tr!("Driver", "live_driver_fetch_meta");
     let (tag, asset) = fetch_latest_linux_kernel_release()?;
-    live_tr!(log, "Driver", "live_driver_asset", name = &asset.name);
+    live_tr!("Driver", "live_driver_asset", name = &asset.name);
 
     // Exclusive, owner-only, uniquely named temp dir: a predictable path would
     // allow a symlink / content-swap race before the elevated `apt-get install`.
@@ -219,13 +214,13 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
                 asset.size
             )));
         }
-        download_file(&asset.browser_download_url, &asset.name, &zip_path, log)?;
+        download_file(&asset.browser_download_url, &asset.name, &zip_path)?;
         // The package's maintainer scripts run as root; install only the
         // exact bytes GitHub reports for this release asset.
         ltbox_core::crypto::verify_github_sha256_digest(&zip_path, asset.digest.as_deref())
             .map_err(|e| DriverError::Parse(e.to_string()))?;
         extract_first_deb(&zip_path, &deb_path)?;
-        live_tr!(log, "Driver", "live_driver_running_package_installer");
+        live_tr!("Driver", "live_driver_running_package_installer");
         let output = std::process::Command::new(pkexec)
             .arg(apt_get)
             .arg("install")
@@ -233,13 +228,13 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
             .arg(&deb_path)
             .output()
             .map_err(|e| DriverError::Io(std::io::Error::new(e.kind(), format!("pkexec: {e}"))))?;
-        handle_installer_result(&output, log)?;
+        handle_installer_result(&output)?;
         if check_kernel_driver() != DriverStatus::Present {
             return Err(DriverError::Io(std::io::Error::other(
                 "kernel driver package still not installed after installer finished",
             )));
         }
-        live_tr!(log, "Driver", "live_driver_install_finished");
+        live_tr!("Driver", "live_driver_install_finished");
         Ok(())
     })();
     drop(tmp_dir);
@@ -362,25 +357,15 @@ fn installed_kernel_driver_version() -> Option<String> {
     }
 }
 
-fn download_file(
-    url: &str,
-    name: &str,
-    dst: &std::path::Path,
-    log: &mut Vec<String>,
-) -> Result<()> {
+fn download_file(url: &str, name: &str, dst: &std::path::Path) -> Result<()> {
     use ltbox_core::downloader::{DownloadEvent, stream_with_progress};
 
     let agent = ltbox_core::downloader::build_agent();
     let display_name = name.to_string();
     let progress_key = ltbox_core::live_sink::progress_key("driver-download");
-    stream_with_progress(&agent, url, dst, log, move |log, event| match event {
+    stream_with_progress(&agent, url, dst, move |event| match event {
         DownloadEvent::Start => {
-            live_tr!(
-                log,
-                "Driver",
-                "live_driver_downloading",
-                name = &display_name
-            );
+            live_tr!("Driver", "live_driver_downloading", name = &display_name);
         }
         DownloadEvent::ProgressPct {
             downloaded_mb,
@@ -427,7 +412,6 @@ fn download_file(
             elapsed_s,
         } => {
             live_tr!(
-                log,
                 "Driver",
                 "live_driver_dl_done",
                 name = &display_name,
@@ -517,12 +501,12 @@ fn classify_installer_exit(code: Option<i32>) -> InstallerExit {
     }
 }
 
-fn handle_installer_result(output: &std::process::Output, log: &mut Vec<String>) -> Result<()> {
+fn handle_installer_result(output: &std::process::Output) -> Result<()> {
     match classify_installer_exit(output.status.code()) {
         InstallerExit::Success => Ok(()),
         exit => {
             for line in capped_installer_output(&output.stdout, &output.stderr) {
-                live!(log, "[Driver] {}", line);
+                live!("[Driver] {}", line);
             }
             match exit {
                 InstallerExit::Cancelled => Err(DriverError::InstallCancelled),
@@ -706,12 +690,8 @@ mod tests {
                 fetch_latest_linux_kernel_release().map_err(|error| error.to_string())?;
             let temp = tempfile::tempdir().map_err(|error| error.to_string())?;
             let archive_path = temp.path().join(&asset.name);
-            ltbox_core::downloader::download_to_file(
-                &asset.browser_download_url,
-                &archive_path,
-                &mut Vec::new(),
-            )
-            .map_err(|error| error.to_string())?;
+            ltbox_core::downloader::download_to_file(&asset.browser_download_url, &archive_path)
+                .map_err(|error| error.to_string())?;
             let file = std::fs::File::open(&archive_path).map_err(|error| error.to_string())?;
             let mut archive = zip::ZipArchive::new(file).map_err(|error| error.to_string())?;
             let has_deb = (0..archive.len()).any(|index| {

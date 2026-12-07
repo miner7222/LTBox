@@ -66,11 +66,10 @@ pub fn stream_with_progress<F>(
     agent: &ureq::Agent,
     url: &str,
     out_path: &Path,
-    log: &mut Vec<String>,
     mut on_event: F,
 ) -> Result<()>
 where
-    F: FnMut(&mut Vec<String>, DownloadEvent),
+    F: FnMut(DownloadEvent),
 {
     use std::io::{Read, Write};
 
@@ -98,7 +97,7 @@ where
         let started_at = std::time::Instant::now();
         let mut last_emit_at = started_at;
 
-        on_event(log, DownloadEvent::Start);
+        on_event(DownloadEvent::Start);
 
         loop {
             let n = reader
@@ -121,25 +120,19 @@ where
                 if now.duration_since(last_emit_at) >= std::time::Duration::from_millis(750) {
                     last_emit_at = now;
                     let total_mb = total as f64 / 1_000_000.0;
-                    on_event(
-                        log,
-                        DownloadEvent::ProgressPct {
-                            downloaded_mb: dl_mb,
-                            total_mb,
-                            pct,
-                            speed_mbps,
-                        },
-                    );
+                    on_event(DownloadEvent::ProgressPct {
+                        downloaded_mb: dl_mb,
+                        total_mb,
+                        pct,
+                        speed_mbps,
+                    });
                 }
             } else if now.duration_since(last_emit_at) >= std::time::Duration::from_millis(750) {
                 last_emit_at = now;
-                on_event(
-                    log,
-                    DownloadEvent::ProgressChunked {
-                        downloaded_mb: dl_mb,
-                        speed_mbps,
-                    },
-                );
+                on_event(DownloadEvent::ProgressChunked {
+                    downloaded_mb: dl_mb,
+                    speed_mbps,
+                });
             }
         }
 
@@ -164,13 +157,10 @@ where
             }
             let elapsed_s = started_at.elapsed().as_secs_f64().max(0.001);
             let dl_mb = downloaded as f64 / 1_000_000.0;
-            on_event(
-                log,
-                DownloadEvent::Done {
-                    downloaded_mb: dl_mb,
-                    elapsed_s,
-                },
-            );
+            on_event(DownloadEvent::Done {
+                downloaded_mb: dl_mb,
+                elapsed_s,
+            });
             Ok(())
         }
         // The partial was dropped (and removed) when the write closure failed.
@@ -223,7 +213,7 @@ fn create_partial_file(out_path: &Path) -> std::io::Result<tempfile::NamedTempFi
 /// result lines and live progress (one update per 750 ms; the GUI log history
 /// samples every 5 s). The destination is replaced only after a complete
 /// download.
-pub fn download_to_file(url: &str, out_path: &Path, log: &mut Vec<String>) -> Result<()> {
+pub fn download_to_file(url: &str, out_path: &Path) -> Result<()> {
     let display_name = out_path
         .file_name()
         .and_then(|n| n.to_str())
@@ -232,13 +222,12 @@ pub fn download_to_file(url: &str, out_path: &Path, log: &mut Vec<String>) -> Re
     let url_for_start = url.to_string();
     let agent = build_agent();
     let progress_key = crate::live_sink::progress_key("download");
-    stream_with_progress(&agent, url, out_path, log, move |log, event| {
+    stream_with_progress(&agent, url, out_path, move |event| {
         // Start/result lines are ordinary log lines; progress carries a key so
         // the sink can coalesce it.
         match event {
             DownloadEvent::Start => {
                 crate::live_tr!(
-                    log,
                     "Download",
                     "live_download_start",
                     name = &display_name,
@@ -291,7 +280,6 @@ pub fn download_to_file(url: &str, out_path: &Path, log: &mut Vec<String>) -> Re
             } => {
                 let avg = downloaded_mb / elapsed_s.max(0.001);
                 crate::live_tr!(
-                    log,
                     "Download",
                     "live_download_done",
                     name = &display_name,
@@ -366,8 +354,8 @@ mod tests {
         std::fs::write(&out, b"stale-content").unwrap();
 
         let url = serve_bytes(b"fresh-payload-bytes");
-        let mut log = Vec::new();
-        download_to_file(&url, &out, &mut log).expect("download");
+        let (result, log) = crate::live_sink::capture(|| download_to_file(&url, &out));
+        result.expect("download");
         assert_eq!(std::fs::read(&out).unwrap(), b"fresh-payload-bytes");
 
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
@@ -389,7 +377,7 @@ mod tests {
         let out = dir.path().join("small.bin");
         let url = serve_bytes(b"small download");
         let mut events = Vec::new();
-        stream_with_progress(&build_agent(), &url, &out, &mut Vec::new(), |_, event| {
+        stream_with_progress(&build_agent(), &url, &out, |event| {
             events.push(match event {
                 DownloadEvent::Start => "start",
                 DownloadEvent::Done { .. } => {
@@ -414,8 +402,7 @@ mod tests {
         // dropped port could be reused by a parallel test's server.
         let url = serve_response(b"truncated", 1 << 20);
 
-        let mut log = Vec::new();
-        let err = download_to_file(&url, &out, &mut log).expect_err("must fail");
+        let err = download_to_file(&url, &out).expect_err("must fail");
         assert!(matches!(err, LtboxError::Download(_)));
         assert_eq!(std::fs::read(&out).unwrap(), b"keep-me");
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())

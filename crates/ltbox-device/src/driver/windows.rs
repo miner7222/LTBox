@@ -556,8 +556,8 @@ fn installed_inf_driver_version(spec: WindowsDriverSpec) -> Option<String> {
 }
 
 /// Download the host-arch installer for the active driver mode and run it elevated.
-pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
-    live_tr!(log, "Driver", "live_driver_fetch_meta");
+pub fn download_and_install() -> Result<()> {
+    live_tr!("Driver", "live_driver_fetch_meta");
     let spec = driver_spec(qcom_driver_mode());
     let asset_name = arch_installer_asset(spec);
     let SelectedRelease { tag, source } = fetch_latest_win_release()?;
@@ -572,7 +572,6 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
             });
 
     live_tr!(
-        log,
         "Driver",
         "live_driver_asset",
         name = &asset_label(asset_name, &source)
@@ -588,18 +587,18 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
     let result = (|| {
         match &source {
             InstallerSource::Direct { url } => {
-                download_with_progress(&dl_agent, url, asset_name, &exe_path, log)?;
+                download_with_progress(&dl_agent, url, asset_name, &exe_path)?;
             }
             InstallerSource::Bundle { url, zip_name } => {
                 let zip_path = tmp_dir.path().join(zip_name);
-                download_with_progress(&dl_agent, url, zip_name, &zip_path, log)?;
+                download_with_progress(&dl_agent, url, zip_name, &zip_path)?;
                 extract_bundled_installer(&zip_path, asset_name, &exe_path)?;
             }
         }
-        verify_qualcomm_authenticode(&exe_path, log)?;
-        live_tr!(log, "Driver", "live_driver_running_installer");
-        run_installer_elevated(&exe_path, fallback.as_ref(), log)?;
-        live_tr!(log, "Driver", "live_driver_install_finished");
+        verify_qualcomm_authenticode(&exe_path)?;
+        live_tr!("Driver", "live_driver_running_installer");
+        run_installer_elevated(&exe_path, fallback.as_ref())?;
+        live_tr!("Driver", "live_driver_install_finished");
         Ok(())
     })();
     drop(tmp_dir);
@@ -608,7 +607,7 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
 
 /// Require a Valid Authenticode signature from a Qualcomm signer before
 /// launching the elevated installer. Failures are `DriverError::Parse`.
-fn verify_qualcomm_authenticode(exe: &Path, log: &mut Vec<String>) -> Result<()> {
+fn verify_qualcomm_authenticode(exe: &Path) -> Result<()> {
     // Escape for a PowerShell single-quoted literal (`'` -> `''`).
     let exe_str = escape_powershell_single_quoted(&exe.to_string_lossy());
     // Emit a single parseable line: STATUS|SUBJECT. STATUS is the
@@ -651,7 +650,7 @@ fn verify_qualcomm_authenticode(exe: &Path, log: &mut Vec<String>) -> Result<()>
         } else {
             format!("authenticode verification failed: {detail}")
         };
-        live!(log, "[Driver] {msg}");
+        live!("[Driver] {msg}");
         return Err(DriverError::Parse(msg));
     }
 
@@ -667,7 +666,7 @@ fn verify_qualcomm_authenticode(exe: &Path, log: &mut Vec<String>) -> Result<()>
         } else {
             format!("installer Authenticode signature status is {status}, expected Valid")
         };
-        live!(log, "[Driver] {msg}");
+        live!("[Driver] {msg}");
         return Err(DriverError::Parse(msg));
     }
 
@@ -677,7 +676,7 @@ fn verify_qualcomm_authenticode(exe: &Path, log: &mut Vec<String>) -> Result<()>
         } else {
             format!("installer Authenticode signer is not Qualcomm (subject: {subject})")
         };
-        live!(log, "[Driver] {msg}");
+        live!("[Driver] {msg}");
         return Err(DriverError::Parse(msg));
     }
 
@@ -724,11 +723,7 @@ struct PnputilFallback {
 /// Qualcomm-signed binary. Only when it exits with `pnputil`'s usage error
 /// and this host's `pnputil` provably rejects `/force` does a second, separate
 /// prompt run [`build_pnputil_fallback_script`].
-fn run_installer_elevated(
-    exe: &Path,
-    fallback: Option<&PnputilFallback>,
-    log: &mut Vec<String>,
-) -> Result<()> {
+fn run_installer_elevated(exe: &Path, fallback: Option<&PnputilFallback>) -> Result<()> {
     let launched_at = std::time::SystemTime::now();
     let out = run_elevated(exe)?;
     let code = out.status.code().unwrap_or(-1);
@@ -736,13 +731,13 @@ fn run_installer_elevated(
         0 => Ok(()),
         // ERROR_CANCELLED — the user dismissed the UAC elevation prompt.
         1223 => {
-            live_tr!(log, "Driver", "live_driver_install_cancelled");
+            live_tr!("Driver", "live_driver_install_cancelled");
             Err(DriverError::InstallCancelled)
         }
         other => {
             let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if !detail.is_empty() {
-                live!(log, "[Driver] {detail}");
+                live!("[Driver] {detail}");
             }
             // The launcher also exits 1 when the installer never started, but
             // then it writes the launch error to stderr.
@@ -752,9 +747,9 @@ fn run_installer_elevated(
                 && pnputil_rejects_add_driver_force()
                 && qud_payload_is_fresh(launched_at)
             {
-                return run_pnputil_fallback(fallback, dotnet_utc_ticks(launched_at), other, log);
+                return run_pnputil_fallback(fallback, dotnet_utc_ticks(launched_at), other);
             }
-            live_tr!(log, "Driver", "live_driver_installer_failed", exit = other);
+            live_tr!("Driver", "live_driver_installer_failed", exit = other);
             Err(DriverError::InstallerFailed { exit_code: other })
         }
     }
@@ -766,21 +761,20 @@ fn run_pnputil_fallback(
     fallback: &PnputilFallback,
     launched_at: i64,
     installer_exit: i32,
-    log: &mut Vec<String>,
 ) -> Result<()> {
-    live_tr!(log, "Driver", "live_driver_installer_pnputil_fallback");
+    live_tr!("Driver", "live_driver_installer_pnputil_fallback");
     let script = build_pnputil_fallback_script(fallback, launched_at);
     let out = run_elevated_powershell(&script)?;
     match out.status.code().unwrap_or(-1) {
         0 => Ok(()),
         1223 => {
-            live_tr!(log, "Driver", "live_driver_install_cancelled");
+            live_tr!("Driver", "live_driver_install_cancelled");
             Err(DriverError::InstallCancelled)
         }
         code => {
             let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
             if !detail.is_empty() {
-                live!(log, "[Driver] {detail}");
+                live!("[Driver] {detail}");
             }
             let reason = match code {
                 FALLBACK_EXIT_NO_FRESH_PAYLOAD => {
@@ -790,9 +784,8 @@ fn run_pnputil_fallback(
                 FALLBACK_EXIT_SCRIPT_ERROR => "pnputil fallback script failed".to_string(),
                 code => format!("pnputil fallback: add-driver exited with code {code}"),
             };
-            live!(log, "[Driver] {reason}");
+            live!("[Driver] {reason}");
             live_tr!(
-                log,
                 "Driver",
                 "live_driver_installer_failed",
                 exit = installer_exit
@@ -1035,19 +1028,13 @@ fn download_with_progress(
     url: &str,
     display_name: &str,
     out_path: &Path,
-    log: &mut Vec<String>,
 ) -> Result<()> {
     use ltbox_core::downloader::{DownloadEvent, stream_with_progress};
     let display_name = display_name.to_string();
     let progress_key = ltbox_core::live_sink::progress_key("driver-download");
-    stream_with_progress(agent, url, out_path, log, move |log, event| match event {
+    stream_with_progress(agent, url, out_path, move |event| match event {
         DownloadEvent::Start => {
-            live_tr!(
-                log,
-                "Driver",
-                "live_driver_downloading",
-                name = &display_name
-            );
+            live_tr!("Driver", "live_driver_downloading", name = &display_name);
         }
         DownloadEvent::ProgressPct {
             downloaded_mb,
@@ -1094,7 +1081,6 @@ fn download_with_progress(
             elapsed_s,
         } => {
             live_tr!(
-                log,
                 "Driver",
                 "live_driver_dl_done",
                 name = &display_name,
@@ -1174,17 +1160,13 @@ mod tests {
                     let path = temp.path().join(asset_name);
                     match &release.source {
                         InstallerSource::Direct { url } => {
-                            ltbox_core::downloader::download_to_file(url, &path, &mut Vec::new())
+                            ltbox_core::downloader::download_to_file(url, &path)
                                 .map_err(|error| error.to_string())?;
                         }
                         InstallerSource::Bundle { url, zip_name } => {
                             let zip_path = temp.path().join(zip_name);
-                            ltbox_core::downloader::download_to_file(
-                                url,
-                                &zip_path,
-                                &mut Vec::new(),
-                            )
-                            .map_err(|error| error.to_string())?;
+                            ltbox_core::downloader::download_to_file(url, &zip_path)
+                                .map_err(|error| error.to_string())?;
                             extract_bundled_installer(&zip_path, asset_name, &path)
                                 .map_err(|error| error.to_string())?;
                         }
@@ -1196,8 +1178,7 @@ mod tests {
                     {
                         return Err("downloaded installer is empty".to_string());
                     }
-                    verify_qualcomm_authenticode(&path, &mut Vec::new())
-                        .map_err(|error| error.to_string())?;
+                    verify_qualcomm_authenticode(&path).map_err(|error| error.to_string())?;
                     Ok(())
                 })();
                 if let Err(error) = result {

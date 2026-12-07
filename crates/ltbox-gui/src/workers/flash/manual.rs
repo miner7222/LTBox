@@ -50,7 +50,6 @@ pub(crate) fn build_manual_rollback_overlays(
     fw_dir: &Path,
     work_dir: &Path,
     plan: ManualRollbackPlan,
-    log: &mut Vec<String>,
 ) -> Result<Vec<crate::arb_overlay::ArbOverlay>, String> {
     if !plan.changes_indices() {
         return Ok(Vec::new());
@@ -132,14 +131,13 @@ pub(crate) fn build_manual_rollback_overlays(
         if let Err(error) = patch_result {
             let error =
                 ltbox_core::tr_args!("live_arb_patch_failed", name = log_name, error = error);
-            ltbox_core::live!(log, "[ARB] {error}");
+            ltbox_core::live!("[ARB] {error}");
             return Err(error);
         }
 
         let lun = ltbox_core::partition_lun::lun_for_partition(log_name)
             .ok_or_else(|| format!("no hardcoded LUN for {log_name}"))?;
         live_tr!(
-            log,
             "ARB",
             "live_arb_manual_prepared",
             name = log_name,
@@ -196,7 +194,7 @@ mod tests {
         std::fs::create_dir(&work).unwrap();
         std::fs::write(work.join("existing"), b"preserve").unwrap();
         assert!(
-            build_manual_rollback_overlays(dir.path(), &work, plan, &mut vec![])
+            build_manual_rollback_overlays(dir.path(), &work, plan)
                 .unwrap()
                 .is_empty()
         );
@@ -219,13 +217,7 @@ mod tests {
             boot: 90,
             vbmeta_system: 75,
         };
-        crate::workers::advanced::patch_firmware_rollback(
-            dir.path(),
-            targets,
-            &phases,
-            &mut vec![],
-        )
-        .unwrap();
+        crate::workers::advanced::patch_firmware_rollback(dir.path(), targets, &phases).unwrap();
         assert_eq!(
             std::fs::read(dir.path().join("boot.img.bak")).unwrap(),
             boot
@@ -241,13 +233,8 @@ mod tests {
         }
         let edited = std::fs::read(dir.path().join("boot.img")).unwrap();
         assert!(
-            crate::workers::advanced::patch_firmware_rollback(
-                dir.path(),
-                targets,
-                &phases,
-                &mut vec![]
-            )
-            .is_err()
+            crate::workers::advanced::patch_firmware_rollback(dir.path(), targets, &phases)
+                .is_err()
         );
         assert_eq!(std::fs::read(dir.path().join("boot.img")).unwrap(), edited);
         assert_eq!(
@@ -292,8 +279,7 @@ mod tests {
                     boot: 90,
                     vbmeta_system: 75
                 },
-                &phases,
-                &mut vec![]
+                &phases
             )
             .is_err()
         );
@@ -320,8 +306,7 @@ mod tests {
         )
         .unwrap();
         let overlays =
-            build_manual_rollback_overlays(dir.path(), &dir.path().join("work"), plan, &mut vec![])
-                .unwrap();
+            build_manual_rollback_overlays(dir.path(), &dir.path().join("work"), plan).unwrap();
         assert_eq!(overlays.len(), 1);
         assert_eq!(overlays[0].0, "vbmeta_system_a");
         let output = ltbox_patch::avb::extract_image_avb_info(&overlays[0].2).unwrap();

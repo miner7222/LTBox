@@ -34,29 +34,20 @@ pub(crate) fn validate_superkey(sk: &str) -> Result<()> {
 /// An empty key selects APatch's default signature/UID authorization:
 /// upstream `boot_patch.sh` omits `-S` when its manager passes `su`.
 /// Returns `work_dir/boot_patched.img`. All intermediates land in `work_dir`.
-pub fn patch_boot(
-    work_dir: &Path,
-    kpm_paths: &[PathBuf],
-    superkey: &str,
-    log: &mut Vec<String>,
-) -> Result<PathBuf> {
+pub fn patch_boot(work_dir: &Path, kpm_paths: &[PathBuf], superkey: &str) -> Result<PathBuf> {
     if superkey.is_empty() {
-        return patch_boot_impl(work_dir, kpm_paths, "", true, log);
+        return patch_boot_impl(work_dir, kpm_paths, "", true);
     }
     validate_superkey(superkey)?;
-    patch_boot_impl(work_dir, kpm_paths, superkey, false, log)
+    patch_boot_impl(work_dir, kpm_paths, superkey, false)
 }
 
 /// Match FolkPatch's manager and `boot_patch.sh`: its default key `su` is only
 /// a placeholder for signed-manager/UID authorization, so `-S` is omitted and
 /// the kernel keeps a zero key hash. Writing `-S su` (FolkPatch before upstream
 /// 5259dd44) would let any app authenticate with the fixed key "su".
-pub fn patch_folkpatch_boot(
-    work_dir: &Path,
-    kpm_paths: &[PathBuf],
-    log: &mut Vec<String>,
-) -> Result<PathBuf> {
-    patch_boot_impl(work_dir, kpm_paths, "", true, log)
+pub fn patch_folkpatch_boot(work_dir: &Path, kpm_paths: &[PathBuf]) -> Result<PathBuf> {
+    patch_boot_impl(work_dir, kpm_paths, "", true)
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -89,7 +80,6 @@ fn patch_boot_impl(
     kpm_paths: &[PathBuf],
     superkey: &str,
     root_key: bool,
-    log: &mut Vec<String>,
 ) -> Result<PathBuf> {
     // kptools-base defaults LOG_ENABLE off. Enable it: the GUI's stdout_tap
     // feeds stderr to the live log panel, the only view into kptools mid-patch.
@@ -116,7 +106,6 @@ fn patch_boot_impl(
     }
 
     live_tr!(
-        log,
         "APatch",
         "log_apatch_extract_kernel",
         input = boot_in.display(),
@@ -152,11 +141,11 @@ fn patch_boot_impl(
                 "kernel missing CONFIG_KALLSYMS=y — kptools cannot resolve patch points. Flashing would brick the device. Aborting.".into(),
             ));
         } else if !has_kallsyms {
-            live_tr!(log, "APatch", "log_apatch_kallsyms_inconclusive");
+            live_tr!("APatch", "log_apatch_kallsyms_inconclusive");
         } else {
-            live_tr!(log, "APatch", "log_apatch_kallsyms_ok");
+            live_tr!("APatch", "log_apatch_kallsyms_ok");
             if !has_kallsyms_all {
-                live_tr!(log, "APatch", "log_apatch_kallsyms_all_missing");
+                live_tr!("APatch", "log_apatch_kallsyms_all_missing");
             }
         }
     }
@@ -173,7 +162,6 @@ fn patch_boot_impl(
         })
         .collect::<Result<_>>()?;
     live_tr!(
-        log,
         "APatch",
         "log_apatch_patching_kernel",
         kpm_count = extras.len(),
@@ -192,7 +180,6 @@ fn patch_boot_impl(
     .map_err(|e| LtboxError::Patch(format!("kptools patch_update_img failed: {e}")))?;
 
     live_tr!(
-        log,
         "APatch",
         "log_apatch_repack_bootimg",
         boot = boot_in.display(),
@@ -266,8 +253,7 @@ mod tests {
     #[test]
     fn patch_boot_missing_boot_img_errors() {
         let tmp = tempfile::tempdir().unwrap();
-        let mut log = Vec::new();
-        let err = patch_boot(tmp.path(), &[], "abcdefgh", &mut log).unwrap_err();
+        let err = patch_boot(tmp.path(), &[], "abcdefgh").unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("missing boot.img"), "unexpected: {msg}");
     }
@@ -275,14 +261,14 @@ mod tests {
     #[test]
     fn folkpatch_default_auth_reaches_boot_processing() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = patch_folkpatch_boot(tmp.path(), &[], &mut Vec::new()).unwrap_err();
+        let err = patch_folkpatch_boot(tmp.path(), &[]).unwrap_err();
         assert!(err.to_string().contains("missing boot.img"));
     }
 
     #[test]
     fn apatch_default_auth_reaches_boot_processing() {
         let tmp = tempfile::tempdir().unwrap();
-        let err = patch_boot(tmp.path(), &[], "", &mut Vec::new()).unwrap_err();
+        let err = patch_boot(tmp.path(), &[], "").unwrap_err();
         assert!(err.to_string().contains("missing boot.img"));
     }
 
@@ -297,7 +283,7 @@ mod tests {
         )
         .unwrap();
         fs::copy(fixture("LTBOX_TEST_APATCH_KPIMG"), tmp.path().join("kpimg")).unwrap();
-        let output = patch_boot(tmp.path(), &[], "", &mut Vec::new()).unwrap();
+        let output = patch_boot(tmp.path(), &[], "").unwrap();
         let expected = fs::read(fixture("LTBOX_TEST_APATCH_EXPECTED_BOOT")).unwrap();
         let actual = fs::read(output).unwrap();
         assert_eq!(actual.len(), expected.len(), "boot image sizes differ");
@@ -326,7 +312,7 @@ mod tests {
             tmp.path().join("kpimg"),
         )
         .unwrap();
-        let output = patch_folkpatch_boot(tmp.path(), &[], &mut Vec::new()).unwrap();
+        let output = patch_folkpatch_boot(tmp.path(), &[]).unwrap();
         let expected = fs::read(fixture("LTBOX_TEST_FOLKPATCH_EXPECTED_BOOT")).unwrap();
         let actual = fs::read(output).unwrap();
         assert_eq!(actual.len(), expected.len(), "boot image sizes differ");
@@ -340,8 +326,7 @@ mod tests {
     fn patch_boot_missing_kpimg_errors() {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("boot.img"), b"fake").unwrap();
-        let mut log = Vec::new();
-        let err = patch_boot(tmp.path(), &[], "abcdefgh", &mut log).unwrap_err();
+        let err = patch_boot(tmp.path(), &[], "abcdefgh").unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("missing kpimg"), "unexpected: {msg}");
     }
