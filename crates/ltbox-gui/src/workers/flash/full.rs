@@ -1375,9 +1375,10 @@ pub(crate) fn flash_worker(
     // efisp GBL, flashed right after the ARB overlays so the testkey chain and its `_arb` root of
     // trust are provisioned together, before best-effort region/country work that can abort in
     // between. A fetched EFI is flashed: the `_arb` variant for a testkey firmware or a re-signed
-    // chain (fatal on failure: that chain cannot boot without it), or the normal variant on a
-    // region-provisioning wipe (best-effort). With no EFI fetched, a same-region wipe strips efisp;
+    // chain, or the normal variant on a cross-region install. A failed write of either fails the
+    // run after the remaining steps and the reset: the installed chain cannot boot without it. With no EFI fetched, a same-region wipe strips efisp;
     // other modes leave it untouched.
+    let mut efisp_failure = None;
     if target_is_canoe && !no_efisp_load && !package_supplies_efisp {
         let efisp_lun = ltbox_core::partition_lun::lun_for_partition("efisp").unwrap_or(4);
         match &efisp_efi {
@@ -1385,21 +1386,12 @@ pub(crate) fn flash_worker(
                 live_tr!("Flash", "live_flash_efisp_flash");
                 phases.mark_writes_started();
                 if let Err(e) = session.flash_partition("efisp", efi, 0, efisp_lun) {
-                    live_tr!(
-                        "Flash",
-                        "live_flash_efisp_flash_failed",
-                        error = e.to_string()
-                    );
-                    // A testkey firmware or staged ARB chain only boots
-                    // with this `_arb` GBL. Abort loudly
-                    // (device stays in EDL for retry) rather
-                    // than resetting into a rollback brick.
-                    if efisp_arb_need {
-                        return Err(tr_args!(
-                            "err_flash_efisp_arb_failed",
-                            error = e.to_string()
-                        ));
-                    }
+                    // Every staged GBL is one the installed chain needs to
+                    // boot: the `_arb` variant for a testkey or re-signed
+                    // chain, the regional one for a cross-region install.
+                    // Nothing can be undone here and a retry has to re-enter
+                    // EDL anyway, so finish the run and report it as failed.
+                    efisp_failure = Some(tr_args!("err_flash_efisp_failed", error = e.to_string()));
                 } else {
                     live_debug_tr!("Flash", "live_flash_efisp_flashed");
                 }
@@ -1540,6 +1532,9 @@ pub(crate) fn flash_worker(
     // Phase 9/9 — Reboot to the system.
     live!("[Flash] {}", phases.marker(9));
     session.reset_tolerant();
+    if let Some(error) = efisp_failure {
+        return Err(error);
+    }
     live!("[Flash] {}", ll.flash_completed);
     // Flash succeeded — drop the `work_*` scratch (a mid-flow abort keeps it).
     ltbox_core::app_paths::clean_work_dirs();
