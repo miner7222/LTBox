@@ -73,12 +73,8 @@ impl App {
                             path = folder
                         )
                     ));
-                    return task_heavy(
+                    return task_operation(
                         move || dump_physical_execute(conn, loader, folder, luns, phases),
-                        |result| match result {
-                            Ok(_) => Message::OperationDone,
-                            Err(e) => Message::OperationError(e),
-                        },
                         |e| Err(format!("[DumpPhys] {e}")),
                     );
                 }
@@ -158,12 +154,8 @@ impl App {
                     "[FlashPhys] {}",
                     tr_args!("log_flashphys_starting", count = pairs.len())
                 ));
-                task_heavy(
+                task_operation(
                     move || flash_physical_execute(conn, loader, pairs, phases),
-                    |result| match result {
-                        Ok(_) => Message::OperationDone,
-                        Err(e) => Message::OperationError(e),
-                    },
                     |e| Err(format!("[FlashPhys] {e}")),
                 )
             }
@@ -312,12 +304,8 @@ impl App {
                             path = folder
                         )
                     ));
-                    return task_heavy(
+                    return task_operation(
                         move || dump_parts_execute(loader, folder, rows, phases),
-                        |result| match result {
-                            Ok(_) => Message::OperationDone,
-                            Err(e) => Message::OperationError(e),
-                        },
                         |e| Err(format!("[DumpParts] {e}")),
                     );
                 }
@@ -504,12 +492,8 @@ impl App {
                         erase_count = erase_cnt.to_string()
                     )
                 ));
-                task_heavy(
+                task_operation(
                     move || flash_parts_execute(loader, rows, phases),
-                    |result| match result {
-                        Ok(_) => Message::OperationDone,
-                        Err(e) => Message::OperationError(e),
-                    },
                     |e| Err(format!("[FlashParts] {e}")),
                 )
             }
@@ -571,14 +555,7 @@ impl App {
                     "[SimpleFlash] {}",
                     tr_args!("live_flash_firmware_folder", path = fw_folder.clone())
                 ));
-                task_heavy(
-                    move || simple_flash_worker(conn, fw_folder, phases),
-                    |result| match result {
-                        Ok(_) => Message::OperationDone,
-                        Err(e) => Message::OperationError(e),
-                    },
-                    Err,
-                )
+                task_operation(move || simple_flash_worker(conn, fw_folder, phases), Err)
             }
         }
     }
@@ -769,7 +746,7 @@ impl App {
                         let ll = self.live_labels();
                         let label = self.t(action.label_key()).to_string();
                         self.log_push(format!("[Advanced] {label}"));
-                        return task_heavy(
+                        return task_operation(
                             move || {
                                 change_country_worker(
                                     conn,
@@ -779,10 +756,6 @@ impl App {
                                     ll,
                                     phases,
                                 )
-                            },
-                            |result| match result {
-                                Ok(_) => Message::OperationDone,
-                                Err(e) => Message::OperationError(e),
                             },
                             Err,
                         );

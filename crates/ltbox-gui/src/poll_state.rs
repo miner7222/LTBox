@@ -293,6 +293,24 @@ where
     )
 }
 
+/// [`task_heavy`] for a worker whose result only ends the running operation:
+/// `Ok` becomes [`Message::OperationDone`], `Err` [`Message::OperationError`].
+pub(crate) fn task_operation<T, F, G>(f: F, fallback: G) -> Task<Message>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    G: FnOnce(String) -> Result<T, String> + Send + 'static,
+    T: Send + 'static,
+{
+    task_heavy(
+        f,
+        |result| match result {
+            Ok(_) => Message::OperationDone,
+            Err(e) => Message::OperationError(e),
+        },
+        fallback,
+    )
+}
+
 /// Map a PTSTPD `MachineInfo`'s `SaleArea` to a flash region: `"CN"` → PRC,
 /// JSON `null` → ROW, anything else (or missing) → `None` (can't infer).
 pub(crate) fn region_from_salearea(
