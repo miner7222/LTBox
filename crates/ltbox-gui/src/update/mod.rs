@@ -836,12 +836,6 @@ impl App {
                 }
             }
             Message::OtaRetry => return self.ota_retry(),
-            Message::OpenUrl(url) => {
-                // Hand the URL to the host's default browser, not an in-app webview.
-                if let Err(e) = open::that_detached(url) {
-                    tracing::warn!("failed to open URL {url}: {e}");
-                }
-            }
             Message::OtaOpenDownload(url) => {
                 if let Err(e) = open::that_detached(&url) {
                     tracing::warn!("failed to open OTA download URL: {e}");

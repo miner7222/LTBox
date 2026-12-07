@@ -124,7 +124,7 @@ fn about_link_button(
         .center_x(side)
         .center_y(side),
     )
-    .on_press(Message::OpenUrl(url))
+    .on_press(Message::OpenExternalUrl(url.to_string()))
     .padding(0)
     .style(|t: &Theme, status| {
         let p = pal_of(t);

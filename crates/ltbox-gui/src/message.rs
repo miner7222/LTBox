@@ -28,11 +28,9 @@ pub(crate) enum Message {
     HelpClose,
     Navigate(View),
     ResumeBusyOperation,
-    /// Open an external URL (About panel links) in the host's default
-    /// browser via `open::that_detached` — no in-app webview.
-    OpenUrl(&'static str),
-    /// Open a runtime-owned URL (e.g. a QFIL download link or the Software Fix
-    /// page) in the host's default browser.
+    /// Open a URL (an About link, a QFIL download link, the Software Fix
+    /// page) in the host's default browser via `open::that_detached`; there
+    /// is no in-app webview.
     OpenExternalUrl(String),
     SetTheme(ThemeChoice),
     ToggleLogPopup(bool),
