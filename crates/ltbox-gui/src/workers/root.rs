@@ -137,26 +137,50 @@ fn resolve_provider_version(
     Ok((provider, version))
 }
 
-// Bundling these into a struct would only move the noise, not reduce it.
-#[allow(clippy::too_many_arguments)]
+/// What the wizard collected for one root run. Everything the worker needs
+/// from the UI thread, captured before the device leaves ADB.
+#[derive(Default)]
+pub(crate) struct RootRequest {
+    pub(crate) family: Option<Family>,
+    pub(crate) mode: Option<RootMode>,
+    pub(crate) provider: Option<Provider>,
+    pub(crate) version: Option<VerChoice>,
+    pub(crate) file_path: Option<String>,
+    pub(crate) local_ksu: Option<ltbox_patch::root_pipeline::LocalKsuFiles>,
+    pub(crate) gui_kernel_version: Option<String>,
+    pub(crate) device_model: String,
+    pub(crate) conn: ConnectionStatus,
+    /// The picked EDL loader file.
+    pub(crate) fw_folder: Option<String>,
+    /// APatch-only; empty elsewhere.
+    pub(crate) kpm_paths: Vec<std::path::PathBuf>,
+    pub(crate) nightly_run_id: Option<u64>,
+    pub(crate) release_tag: Option<String>,
+    /// Magisk-only; empty when no preinit device was resolved.
+    pub(crate) preinit_device: String,
+}
+
 pub(crate) fn root_worker(
-    family: Option<Family>,
-    mode: Option<RootMode>,
-    provider: Option<Provider>,
-    version: Option<VerChoice>,
-    file_path: Option<String>,
-    local_ksu: Option<ltbox_patch::root_pipeline::LocalKsuFiles>,
-    gui_kernel_version: Option<String>,
-    device_model: String,
-    conn: ConnectionStatus,
-    fw_folder: Option<String>,
-    kpm_paths: Vec<std::path::PathBuf>,
-    nightly_run_id: Option<u64>,
-    release_tag: Option<String>,
-    preinit_device: String,
+    request: RootRequest,
     ll: LiveLabels,
     phases: PhaseReporter,
 ) -> Result<RootWorkerResult, String> {
+    let RootRequest {
+        family,
+        mode,
+        provider,
+        version,
+        file_path,
+        local_ksu,
+        gui_kernel_version,
+        device_model,
+        conn,
+        fw_folder,
+        kpm_paths,
+        nightly_run_id,
+        release_tag,
+        preinit_device,
+    } = request;
     if !ltbox_core::model::capabilities(&device_model).root {
         return Err(tr_args!("model_unsupported", model = device_model.as_str()));
     }
@@ -780,20 +804,11 @@ mod tests {
         let phases = || PhaseReporter::from_labels(vec!["prepare".into()]);
         for model in ["TB376FC", "TB390FU", "TB391FC"] {
             let result = root_worker(
-                None,
-                Some(RootMode::Gki),
-                None,
-                None,
-                None,
-                None,
-                None,
-                model.into(),
-                ConnectionStatus::None,
-                None,
-                Vec::new(),
-                None,
-                None,
-                String::new(),
+                RootRequest {
+                    mode: Some(RootMode::Gki),
+                    device_model: model.into(),
+                    ..RootRequest::default()
+                },
                 app.live_labels(),
                 phases(),
             );
@@ -830,20 +845,12 @@ mod tests {
         let app = crate::App::default();
         for model in ["TB323FU", "TB324ZC"] {
             let result = root_worker(
-                Some(Family::KernelSU),
-                Some(RootMode::Gki),
-                None,
-                None,
-                None,
-                None,
-                None,
-                model.into(),
-                ConnectionStatus::None,
-                None,
-                Vec::new(),
-                None,
-                None,
-                String::new(),
+                RootRequest {
+                    family: Some(Family::KernelSU),
+                    mode: Some(RootMode::Gki),
+                    device_model: model.into(),
+                    ..RootRequest::default()
+                },
                 app.live_labels(),
                 PhaseReporter::from_labels(vec!["prepare".into()]),
             );

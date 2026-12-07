@@ -488,10 +488,7 @@ impl App {
                     return Task::none();
                 }
                 let family = self.root.family;
-                let mode = self.root.mode;
                 let provider = self.root.provider;
-                let version = self.root.version;
-                let file_path = self.root.file_path.clone();
                 let local_ksu = if provider == Some(Provider::KernelSULocal) {
                     match (
                         &self.root.file_path,
@@ -513,20 +510,6 @@ impl App {
                 let phases = self.begin_phased_op(View::Root, OperationPhaseKind::Root);
                 self.error_msg = None;
                 self.root.skroot_root_key = None;
-                let gui_kernel_version = self.root.kernel_version.clone();
-                let device_model = self.device.model.clone();
-                let conn = self.device.connection;
-                // The picked EDL loader file (see `RootSelectFolder`).
-                let fw_folder = self.root.folder_path.clone();
-                // APatch-only; empty / default elsewhere.
-                let kpm_paths: Vec<std::path::PathBuf> = self
-                    .root
-                    .kpm_paths
-                    .iter()
-                    .map(std::path::PathBuf::from)
-                    .collect();
-                let nightly_run_id = self.root.run_id.as_deref().and_then(|s| s.parse().ok());
-                let release_tag = self.root.release_tag.clone();
 
                 self.log_push(format!(
                     "[Root] {}",
@@ -589,32 +572,34 @@ impl App {
                 } else {
                     String::new()
                 };
+                let request = RootRequest {
+                    family,
+                    mode: self.root.mode,
+                    provider,
+                    version: self.root.version,
+                    file_path: self.root.file_path.clone(),
+                    local_ksu,
+                    gui_kernel_version: self.root.kernel_version.clone(),
+                    device_model: self.device.model.clone(),
+                    conn: self.device.connection,
+                    fw_folder: self.root.folder_path.clone(),
+                    kpm_paths: self
+                        .root
+                        .kpm_paths
+                        .iter()
+                        .map(std::path::PathBuf::from)
+                        .collect(),
+                    nightly_run_id: self.root.run_id.as_deref().and_then(|s| s.parse().ok()),
+                    release_tag: self.root.release_tag.clone(),
+                    preinit_device,
+                };
                 let ll = self.live_labels();
 
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            ltbox_core::runtime::run_heavy(move || {
-                                root_worker(
-                                    family,
-                                    mode,
-                                    provider,
-                                    version,
-                                    file_path,
-                                    local_ksu,
-                                    gui_kernel_version,
-                                    device_model,
-                                    conn,
-                                    fw_folder,
-                                    kpm_paths,
-                                    nightly_run_id,
-                                    release_tag,
-                                    preinit_device,
-                                    ll,
-                                    phases,
-                                )
-                            })
-                            .and_then(|r| r)
+                            ltbox_core::runtime::run_heavy(move || root_worker(request, ll, phases))
+                                .and_then(|r| r)
                         })
                         .await
                         .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
