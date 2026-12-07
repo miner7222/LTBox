@@ -163,6 +163,11 @@ impl App {
                 Task::none()
             }
             RootMsg::RootNext => {
+                // A Next deferred behind a device poll can replay after the
+                // wizard was reset; the footer only offers it when this holds.
+                if !self.root.can_next() {
+                    return Task::none();
+                }
                 if (self.root.step == RootStep::Version
                     && self.root.version == Some(VerChoice::Stable)
                     || self.root.step == RootStep::NightlySource
