@@ -50,6 +50,8 @@ pub(crate) enum Message {
     RecentFilePicked(PickerTarget, String),
     RecentFolderPicked(PickerTarget, String),
     OperationError(String),
+    /// A worker finished and only the operation has to be closed.
+    OperationDone,
     DismissError,
     StartOver,
     PollSoftwareFix,
@@ -272,7 +274,7 @@ pub(crate) enum FlashMsg {
     FlashManualRollbackCancel,
     FlashManualRollbackConfirm,
     FlashExecStart,
-    FlashExecDone(Vec<String>),
+    FlashExecDone,
 }
 
 #[derive(Debug, Clone)]
@@ -339,7 +341,6 @@ pub(crate) enum UnrootMsg {
     UnrootNext,
     UnrootBack,
     UnrootExecStart,
-    UnrootExecDone(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -349,7 +350,6 @@ pub(crate) enum SysMsg {
     SysNext,
     SysBack,
     SysExecStart,
-    SysExecDone(Vec<String>),
     SysRescueSelectFolder,
     SysRescueFolderChosen(Option<String>),
     SysRescueRegion(RescueRegion),
@@ -362,7 +362,6 @@ pub(crate) enum SysMsg {
 pub(crate) enum AdvMsg {
     AdvConfirm(AdvAction),
     AdvExec(AdvAction),
-    AdvExecDone(Vec<String>),
     AdvFileSelected(AdvAction, Option<String>),
     AdvWizOpen(AdvAction),
     AdvWizBack,
@@ -408,8 +407,8 @@ pub(crate) enum KonaBessMsg {
     KonaBessTargetSelected(usize),
     KonaBessTargetConfirm,
     KonaBessTargetDismiss,
-    KonaBessCancelDone(Vec<String>),
-    KonaBessFlashDone(Vec<String>),
+    KonaBessCancelDone,
+    KonaBessFlashDone,
 }
 
 #[derive(Debug, Clone)]
@@ -427,7 +426,6 @@ pub(crate) enum FlashPartsMsg {
     FlashPartsScanStart,
     FlashPartsScanDone(FlashPartsScanResult),
     FlashPartsExecStart,
-    FlashPartsExecDone(Vec<String>),
     /// Header click in the Select-step table.
     FlashPartsSortBy(PartsSortColumn),
     /// Select-step search field edit; filters the table as the user types.
@@ -449,7 +447,6 @@ pub(crate) enum DumpPartsMsg {
     DumpPartsScanDone(DumpPartsScanResult),
     DumpPartsSelectFolder,
     DumpPartsFolderChosen(Option<String>),
-    DumpPartsExecDone(Vec<String>),
     /// Header click in the Select-step table.
     DumpPartsSortBy(PartsSortColumn),
     /// Header checkbox: select every visible row when any is unselected,
@@ -470,7 +467,6 @@ pub(crate) enum DumpPhysMsg {
     DumpPhysClose,
     DumpPhysSelectFolder,
     DumpPhysFolderChosen(Option<String>),
-    DumpPhysExecDone(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -485,7 +481,6 @@ pub(crate) enum FlashPhysMsg {
     FlashPhysBack,
     FlashPhysClose,
     FlashPhysExecStart,
-    FlashPhysExecDone(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -497,7 +492,6 @@ pub(crate) enum SimpleFlashMsg {
     SimpleFlashSelectFolder,
     SimpleFlashFolderChosen(Option<String>),
     SimpleFlashExecStart,
-    SimpleFlashExecDone(Vec<String>),
 }
 
 /// Dashboard device-choice dialog. No-ops while an operation runs.
@@ -520,7 +514,7 @@ pub(crate) enum RebootMsg {
     RebootDismiss,
     RebootTo(RebootTarget),
     RebootEdlWithLoader(RebootTarget, Option<String>),
-    RebootDone(Vec<String>),
+    RebootDone,
 }
 
 #[derive(Debug, Clone)]

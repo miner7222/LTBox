@@ -47,7 +47,7 @@ pub(super) fn blocks_message(msg: &Message) -> bool {
     match msg {
         Message::Flash(m) => !matches!(
             m,
-            FlashMsg::FlashExecDone(_)
+            FlashMsg::FlashExecDone
                 | FlashMsg::FlashAutoRegionFetched(..)
                 | FlashMsg::FlashFirmwareIdentityInspected(..)
                 | FlashMsg::FlashBootloaderAnalysed(..)
@@ -56,34 +56,26 @@ pub(super) fn blocks_message(msg: &Message) -> bool {
             m,
             RootMsg::RootExecDone(_) | RootMsg::RootKernelVersionProbeDone(_)
         ),
-        Message::Unroot(m) => !matches!(m, UnrootMsg::UnrootExecDone(_)),
-        Message::Sys(m) => !matches!(m, SysMsg::SysExecDone(_)),
         Message::Adv(m) => !matches!(
             m,
-            AdvMsg::AdvExecDone(_)
-                | AdvMsg::AdvImageInfoExecDone(_)
-                | AdvMsg::AdvDetectArbExecDone(_)
+            AdvMsg::AdvImageInfoExecDone(_) | AdvMsg::AdvDetectArbExecDone(_)
         ),
         Message::KonaBess(m) => !matches!(
             m,
             KonaBessMsg::KonaBessInspectionReady(_)
                 | KonaBessMsg::KonaBessInspectionFailed(_)
-                | KonaBessMsg::KonaBessCancelDone(_)
-                | KonaBessMsg::KonaBessFlashDone(_)
+                | KonaBessMsg::KonaBessCancelDone
+                | KonaBessMsg::KonaBessFlashDone
         ),
-        Message::FlashParts(m) => !matches!(
-            m,
-            FlashPartsMsg::FlashPartsScanDone(_) | FlashPartsMsg::FlashPartsExecDone(_)
-        ),
-        Message::DumpParts(m) => !matches!(
-            m,
-            DumpPartsMsg::DumpPartsScanDone(_) | DumpPartsMsg::DumpPartsExecDone(_)
-        ),
-        Message::DumpPhys(m) => !matches!(m, DumpPhysMsg::DumpPhysExecDone(_)),
-        Message::FlashPhys(m) => !matches!(m, FlashPhysMsg::FlashPhysExecDone(_)),
-        Message::SimpleFlash(m) => !matches!(m, SimpleFlashMsg::SimpleFlashExecDone(_)),
-        Message::Reboot(m) => !matches!(m, RebootMsg::RebootDone(_)),
+        Message::FlashParts(m) => !matches!(m, FlashPartsMsg::FlashPartsScanDone(_)),
+        Message::DumpParts(m) => !matches!(m, DumpPartsMsg::DumpPartsScanDone(_)),
+        Message::Reboot(m) => !matches!(m, RebootMsg::RebootDone),
         Message::Settings(SettingsMsg::CleanupTempFiles | SettingsMsg::SetQcomDriverMode(_))
+        | Message::Unroot(_)
+        | Message::Sys(_)
+        | Message::DumpPhys(_)
+        | Message::FlashPhys(_)
+        | Message::SimpleFlash(_)
         | Message::Navigate(_)
         | Message::StartOver
         | Message::PollDevice

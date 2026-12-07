@@ -309,7 +309,6 @@ impl Wizard for FlashPartsWizard {
 /// DumpParts variant but with the Flash row type.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FlashPartsScanResult {
-    pub(crate) logs: Vec<String>,
     pub(crate) rows: Vec<FlashPartRow>,
     pub(crate) error: Option<String>,
 }
@@ -327,7 +326,6 @@ pub(crate) struct DumpPartRow {
 /// Scan-phase result carried in a single message.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DumpPartsScanResult {
-    pub(crate) logs: Vec<String>,
     pub(crate) rows: Vec<DumpPartRow>,
     pub(crate) error: Option<String>,
 }

@@ -628,7 +628,7 @@ impl App {
                 .unwrap_or_else(Task::none),
             RootMsg::RootExecDone(result) => {
                 self.root.skroot_root_key = result.skroot_root_key;
-                self.flush_exec_done_log(result.log);
+                self.flush_exec_done_log();
                 self.end_op();
                 Task::none()
             }

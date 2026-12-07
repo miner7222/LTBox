@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 pub(crate) struct KonaBessInspectionResult {
     pub(crate) prepared: KonaBessPrepared,
     pub(crate) candidates: Vec<VendorBootDtbInfo>,
-    pub(crate) log: Vec<String>,
 }
 
 struct InspectionPaths {
@@ -374,7 +373,6 @@ pub(crate) fn konabess_inspection_worker(
             Ok(KonaBessInspectionResult {
                 prepared,
                 candidates,
-                log,
             })
         }
         Err(error) => {

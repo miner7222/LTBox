@@ -434,14 +434,14 @@ impl App {
                         .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
                     },
                     |result| match result {
-                        Ok(lines) => Message::Flash(FlashMsg::FlashExecDone(lines)),
+                        Ok(_) => Message::Flash(FlashMsg::FlashExecDone),
                         Err(e) => Message::OperationError(e),
                     },
                 )
             }
-            FlashMsg::FlashExecDone(lines) => {
+            FlashMsg::FlashExecDone => {
                 // Before end_op so the END separator follows the detail lines.
-                self.flush_exec_done_log(lines);
+                self.flush_exec_done_log();
                 self.end_op();
                 self.wf_config = WorkflowConfig::default();
                 self.confirm_baseline = None;

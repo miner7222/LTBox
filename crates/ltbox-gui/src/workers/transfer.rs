@@ -89,7 +89,6 @@ pub(crate) fn flash_parts_scan(
         Ok(v) => v,
         Err(error) => {
             return FlashPartsScanResult {
-                logs: log,
                 rows: Vec::new(),
                 error: Some(error),
             };
@@ -119,11 +118,7 @@ pub(crate) fn flash_parts_scan(
         "live_parts_scan_complete",
         count = rows.len().to_string()
     );
-    FlashPartsScanResult {
-        logs: log,
-        rows,
-        error: None,
-    }
+    FlashPartsScanResult { rows, error: None }
 }
 
 /// Preflight every Flash-state partition row before any device write.
@@ -359,7 +354,6 @@ pub(crate) fn dump_parts_scan(conn: ConnectionStatus, loader_path: String) -> Du
         Ok(v) => v,
         Err(error) => {
             return DumpPartsScanResult {
-                logs: log,
                 rows: Vec::new(),
                 error: Some(error),
             };
@@ -390,11 +384,7 @@ pub(crate) fn dump_parts_scan(conn: ConnectionStatus, loader_path: String) -> Du
         "live_parts_scan_complete",
         count = rows.len().to_string()
     );
-    DumpPartsScanResult {
-        logs: log,
-        rows,
-        error: None,
-    }
+    DumpPartsScanResult { rows, error: None }
 }
 
 /// Post-dump stability window before the next EDL op. Large partition reads (e.g. boot_a ~96 MB)

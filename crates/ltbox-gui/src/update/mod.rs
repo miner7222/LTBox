@@ -682,6 +682,10 @@ impl App {
                     _ => {}
                 }
             }
+            Message::OperationDone => {
+                self.flush_exec_done_log();
+                self.end_op();
+            }
             Message::OperationError(e) => {
                 // Pipeline errors cannot name the operation and leave `{work}` in the
                 // message; fill it here, the last point where the running operation is
@@ -1453,7 +1457,7 @@ impl App {
                         self.reboot_wait_transition = wait_for_edl;
                         self.reboot_wait_dialog_open = wait_for_edl;
                     }
-                    RebootMsg::RebootEdlWithLoader(..) | RebootMsg::RebootDone(_) => {
+                    RebootMsg::RebootEdlWithLoader(..) | RebootMsg::RebootDone => {
                         self.reboot_wait_transition = false;
                         self.reboot_wait_dialog_open = false;
                     }

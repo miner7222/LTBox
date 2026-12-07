@@ -32,10 +32,9 @@ impl App {
         total
     }
 
-    /// Final flush at `*ExecDone`. The closure's Vec is ignored: `live!` already
-    /// streamed every line through the sink, so re-appending would duplicate the
-    /// transcript.
-    pub(crate) fn flush_exec_done_log(&mut self, _vec_from_closure: Vec<String>) {
+    /// Final flush when a worker ends. Its returned lines are not appended:
+    /// `live!` already streamed each one through the sink.
+    pub(crate) fn flush_exec_done_log(&mut self) {
         // Drain what the 500 ms tick missed so the closing lines show immediately.
         self.drain_pending_log_streams();
     }

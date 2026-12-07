@@ -620,7 +620,7 @@ fn edl_wait_state_clears_when_the_reboot_operation_completes() {
 
     drop(app.update(Message::OperationEvent(
         operation_id,
-        Box::new(Message::Reboot(RebootMsg::RebootDone(Vec::new()))),
+        Box::new(Message::Reboot(RebootMsg::RebootDone)),
     )));
 
     assert!(!app.operation.is_running());

@@ -206,12 +206,8 @@ mod tests {
         app.end_op();
         app.begin_op(View::Reboot);
         let current = app.operation.id().unwrap();
-        let completion = |id| {
-            Message::OperationEvent(
-                id,
-                Box::new(Message::Reboot(RebootMsg::RebootDone(Vec::new()))),
-            )
-        };
+        let completion =
+            |id| Message::OperationEvent(id, Box::new(Message::Reboot(RebootMsg::RebootDone)));
         let _ = app.update(completion(old));
         assert_eq!(app.operation.id(), Some(current));
         let _ = app.update(completion(current));

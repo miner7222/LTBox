@@ -223,7 +223,7 @@ impl App {
                                 .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
                             },
                             |result| match result {
-                                Ok(log) => Message::KonaBess(KonaBessMsg::KonaBessFlashDone(log)),
+                                Ok(_) => Message::KonaBess(KonaBessMsg::KonaBessFlashDone),
                                 Err(error) => Message::OperationError(error),
                             },
                         );
@@ -246,7 +246,7 @@ impl App {
                 Task::none()
             }
             KonaBessMsg::KonaBessInspectionReady(result) => {
-                self.flush_exec_done_log(result.log);
+                self.flush_exec_done_log();
                 self.end_op();
                 self.operation.set_completed_step(2);
                 let probable_dtb_index = result.prepared.probable_dtb_index;
@@ -282,15 +282,15 @@ impl App {
                     Task::none()
                 }
             }
-            KonaBessMsg::KonaBessCancelDone(log) => {
-                self.flush_exec_done_log(log);
+            KonaBessMsg::KonaBessCancelDone => {
+                self.flush_exec_done_log();
                 self.end_silent_op();
                 self.konabess.cleanup_prepared();
                 self.konabess.step = KonaBessStep::Loader;
                 Task::none()
             }
-            KonaBessMsg::KonaBessFlashDone(log) => {
-                self.flush_exec_done_log(log);
+            KonaBessMsg::KonaBessFlashDone => {
+                self.flush_exec_done_log();
                 self.end_op();
                 self.konabess.cleanup_prepared();
                 Task::none()
@@ -317,7 +317,7 @@ impl App {
                 .and_then(Result::ok)
                 .unwrap_or_default()
             },
-            |log| Message::KonaBess(KonaBessMsg::KonaBessCancelDone(log)),
+            |_| Message::KonaBess(KonaBessMsg::KonaBessCancelDone),
         )
     }
 }
@@ -412,7 +412,6 @@ mod tests {
                 KonaBessInspectionResult {
                     prepared,
                     candidates: vec![],
-                    log: vec![]
                 }
             )))
             .units(),
@@ -422,7 +421,7 @@ mod tests {
         assert!(!app.konabess.target_popup_open);
         drop(app.update(Message::SelfUpdateFinished(Ok(()))));
         assert!(!app.can_exit_after_self_update());
-        drop(app.update(Message::KonaBess(KonaBessMsg::KonaBessCancelDone(vec![]))));
+        drop(app.update(Message::KonaBess(KonaBessMsg::KonaBessCancelDone)));
         assert!(!app.operation.is_running());
         assert!(app.konabess.prepared.is_none());
         assert!(!work_dir.exists());
@@ -439,7 +438,6 @@ mod tests {
             KonaBessInspectionResult {
                 prepared: prepared.clone(),
                 candidates: vec![candidate(4, "sun", 700_000_000)],
-                log: vec![],
             },
         ));
 
@@ -549,7 +547,6 @@ mod tests {
                 KonaBessInspectionResult {
                     prepared: prepared(root.path(), probable_dtb_index),
                     candidates,
-                    log: vec![],
                 },
             ));
 
@@ -749,7 +746,7 @@ mod tests {
         let cancel = app.update_konabess(KonaBessMsg::KonaBessBack);
         assert_eq!(cancel.units(), 1);
         assert!(app.operation.is_running());
-        let _ = app.update_konabess(KonaBessMsg::KonaBessCancelDone(vec![]));
+        let _ = app.update_konabess(KonaBessMsg::KonaBessCancelDone);
         assert_eq!(app.konabess.step, KonaBessStep::Loader);
         assert!(app.konabess.prepared.is_none());
         assert!(!work_dir.exists());
@@ -771,7 +768,7 @@ mod tests {
         };
         assert!(app.konabess.select_target(4));
 
-        let task = app.update_konabess(KonaBessMsg::KonaBessFlashDone(vec![]));
+        let task = app.update_konabess(KonaBessMsg::KonaBessFlashDone);
 
         assert_eq!(task.units(), 0);
         assert!(app.konabess.prepared.is_none());

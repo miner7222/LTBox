@@ -153,15 +153,10 @@ impl App {
                         .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
                     },
                     |result| match result {
-                        Ok(lines) => Message::Sys(SysMsg::SysExecDone(lines)),
+                        Ok(_) => Message::OperationDone,
                         Err(e) => Message::OperationError(e),
                     },
                 )
-            }
-            SysMsg::SysExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
-                Task::none()
             }
         }
     }

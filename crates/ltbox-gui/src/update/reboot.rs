@@ -65,7 +65,7 @@ impl App {
                         .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
                     },
                     |r| match r {
-                        Ok(lines) => Message::Reboot(RebootMsg::RebootDone(lines)),
+                        Ok(_) => Message::Reboot(RebootMsg::RebootDone),
                         Err(e) => Message::OperationError(e),
                     },
                 )
@@ -93,9 +93,9 @@ impl App {
                 }
                 self.start_edl_reboot_with_loader(target, loader)
             }
-            RebootMsg::RebootDone(lines) => {
+            RebootMsg::RebootDone => {
                 self.end_op();
-                self.flush_exec_done_log(lines);
+                self.flush_exec_done_log();
                 Task::none()
             }
         }
@@ -127,7 +127,7 @@ impl App {
                     .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
             },
             |r| match r {
-                Ok(lines) => Message::Reboot(RebootMsg::RebootDone(lines)),
+                Ok(_) => Message::Reboot(RebootMsg::RebootDone),
                 Err(e) => Message::OperationError(e),
             },
         )

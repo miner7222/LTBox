@@ -76,17 +76,12 @@ impl App {
                     return task_heavy(
                         move || dump_physical_execute(conn, loader, folder, luns, phases),
                         |result| match result {
-                            Ok(lines) => Message::DumpPhys(DumpPhysMsg::DumpPhysExecDone(lines)),
+                            Ok(_) => Message::OperationDone,
                             Err(e) => Message::OperationError(e),
                         },
                         |e| Err(format!("[DumpPhys] {e}")),
                     );
                 }
-                Task::none()
-            }
-            DumpPhysMsg::DumpPhysExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
                 Task::none()
             }
         }
@@ -166,16 +161,11 @@ impl App {
                 task_heavy(
                     move || flash_physical_execute(conn, loader, pairs, phases),
                     |result| match result {
-                        Ok(lines) => Message::FlashPhys(FlashPhysMsg::FlashPhysExecDone(lines)),
+                        Ok(_) => Message::OperationDone,
                         Err(e) => Message::OperationError(e),
                     },
                     |e| Err(format!("[FlashPhys] {e}")),
                 )
-            }
-            FlashPhysMsg::FlashPhysExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
-                Task::none()
             }
         }
     }
@@ -257,14 +247,13 @@ impl App {
                     move || dump_parts_scan(conn, loader),
                     |__v| Message::DumpParts(DumpPartsMsg::DumpPartsScanDone(__v)),
                     |e| DumpPartsScanResult {
-                        logs: vec![format!("[DumpParts] {e}")],
                         rows: Vec::new(),
                         error: Some(e),
                     },
                 )
             }
             DumpPartsMsg::DumpPartsScanDone(result) => {
-                self.flush_exec_done_log(result.logs);
+                self.flush_exec_done_log();
                 self.end_op();
                 self.dump_parts.scanning = false;
                 self.dump_parts.rows = result.rows;
@@ -326,17 +315,12 @@ impl App {
                     return task_heavy(
                         move || dump_parts_execute(loader, folder, rows, phases),
                         |result| match result {
-                            Ok(lines) => Message::DumpParts(DumpPartsMsg::DumpPartsExecDone(lines)),
+                            Ok(_) => Message::OperationDone,
                             Err(e) => Message::OperationError(e),
                         },
                         |e| Err(format!("[DumpParts] {e}")),
                     );
                 }
-                Task::none()
-            }
-            DumpPartsMsg::DumpPartsExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
                 Task::none()
             }
         }
@@ -453,14 +437,13 @@ impl App {
                     move || flash_parts_scan(conn, loader),
                     |__v| Message::FlashParts(FlashPartsMsg::FlashPartsScanDone(__v)),
                     |e| FlashPartsScanResult {
-                        logs: vec![format!("[FlashParts] {e}")],
                         rows: Vec::new(),
                         error: Some(e),
                     },
                 )
             }
             FlashPartsMsg::FlashPartsScanDone(result) => {
-                self.flush_exec_done_log(result.logs);
+                self.flush_exec_done_log();
                 self.flash_parts.scanning = false;
                 self.flash_parts.rows = result.rows;
                 self.flash_parts.apply_sort();
@@ -524,16 +507,11 @@ impl App {
                 task_heavy(
                     move || flash_parts_execute(loader, rows, phases),
                     |result| match result {
-                        Ok(lines) => Message::FlashParts(FlashPartsMsg::FlashPartsExecDone(lines)),
+                        Ok(_) => Message::OperationDone,
                         Err(e) => Message::OperationError(e),
                     },
                     |e| Err(format!("[FlashParts] {e}")),
                 )
-            }
-            FlashPartsMsg::FlashPartsExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
-                Task::none()
             }
         }
     }
@@ -596,18 +574,11 @@ impl App {
                 task_heavy(
                     move || simple_flash_worker(conn, fw_folder, phases),
                     |result| match result {
-                        Ok(lines) => {
-                            Message::SimpleFlash(SimpleFlashMsg::SimpleFlashExecDone(lines))
-                        }
+                        Ok(_) => Message::OperationDone,
                         Err(e) => Message::OperationError(e),
                     },
                     Err,
                 )
-            }
-            SimpleFlashMsg::SimpleFlashExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                self.end_op();
-                Task::none()
             }
         }
     }
@@ -810,7 +781,7 @@ impl App {
                                 )
                             },
                             |result| match result {
-                                Ok(lines) => Message::Adv(AdvMsg::AdvExecDone(lines)),
+                                Ok(_) => Message::OperationDone,
                                 Err(e) => Message::OperationError(e),
                             },
                             Err,
@@ -990,18 +961,11 @@ impl App {
                             .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
                         },
                         |result| match result {
-                            Ok(lines) => Message::Adv(AdvMsg::AdvExecDone(lines)),
+                            Ok(_) => Message::OperationDone,
                             Err(e) => Message::OperationError(e),
                         },
                     );
                 }
-                Task::none()
-            }
-            AdvMsg::AdvExecDone(lines) => {
-                self.flush_exec_done_log(lines);
-                // Keep adv_wizard / adv_confirm_path so the exec screen stays
-                // visible until StartOver.
-                self.end_op();
                 Task::none()
             }
             AdvMsg::AdvImageInfoExecStart => {
@@ -1082,8 +1046,8 @@ impl App {
             }
             AdvMsg::AdvDetectArbExecDone(result) => {
                 match result {
-                    Ok(lines) => {
-                        self.flush_exec_done_log(lines);
+                    Ok(_) => {
+                        self.flush_exec_done_log();
                         self.end_op();
                     }
                     Err(e) => {

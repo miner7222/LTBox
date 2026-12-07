@@ -709,7 +709,6 @@ mod device_choice_activation {
         let before = app.device_choice.inventory.clone();
         let _ = app.update(Message::DumpParts(crate::DumpPartsMsg::DumpPartsScanDone(
             crate::DumpPartsScanResult {
-                logs: Vec::new(),
                 rows: vec![crate::DumpPartRow {
                     lun: 0,
                     label: "boot_a".to_string(),
