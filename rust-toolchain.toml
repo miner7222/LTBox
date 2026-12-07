@@ -1,6 +1,6 @@
 # Pin the toolchain so local tests/Clippy and CI use the same compiler.
 # CI installs this version through rustup; update the pin with CI checks.
 [toolchain]
-channel = "1.95.0"
+channel = "1.100.1"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

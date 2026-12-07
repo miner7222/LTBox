@@ -1176,8 +1176,7 @@ impl App {
 
         let mut list =
             column![header, widget::rule::horizontal(1).style(shell_rule_style)].spacing(0);
-        for idx in 0..PHYS_LUN_COUNT {
-            let checked = self.dump_phys.selected[idx];
+        for (idx, &checked) in self.dump_phys.selected.iter().enumerate() {
             let cb = focus_button::actionable(
                 iced::widget::checkbox(checked)
                     .style(m3_checkbox_style)

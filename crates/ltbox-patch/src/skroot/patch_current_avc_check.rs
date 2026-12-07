@@ -136,8 +136,10 @@ mod tests {
 
         let words: Vec<u32> = out[0]
             .bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
             .collect();
         assert_eq!(words[0], 0xAA1F_03EA); // mov x10, xzr
         assert!(insn::is_mrs_sp_el0(words[1]));

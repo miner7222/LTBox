@@ -156,8 +156,10 @@ mod tests {
 
         let words: Vec<u32> = out[0]
             .bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&c| u32::from_le_bytes(c))
             .collect();
         assert_eq!(words[0], 0xD101_43FF); // sub sp, sp, #0x50
         assert!(words.iter().any(|&w| insn::is_bl(w)));

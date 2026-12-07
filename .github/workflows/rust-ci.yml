@@ -86,11 +86,11 @@ jobs:
         # `toolchain` input (or `@<ref>`) resolves to AND attaches
         # `targets:` to THAT toolchain — independent of
         # `rust-toolchain.toml`. Cargo then switches to the toml's
-        # pinned channel (1.95.0) and finds no targets there.
+        # pinned channel (1.100.1) and finds no targets there.
         # Skip the action entirely; rustup is preinstalled on
         # ubuntu-latest, `rustup show` triggers the toml-driven
         # install, then `component add` / `target add` land on the
-        # active 1.95.0 toolchain.
+        # active 1.100.1 toolchain.
         run: |
           rustup show
           rustup component add rustfmt clippy
@@ -494,7 +494,7 @@ jobs:
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
         # rustup is preinstalled on the macOS runner; `rustup show` triggers the
-        # toml-driven 1.95.0 install, then add both Mac targets so
+        # toml-driven 1.100.1 install, then add both Mac targets so
         # make-app.sh can lipo a universal binary.
         run: |
           rustup show
@@ -601,7 +601,7 @@ jobs:
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
         # rustup is preinstalled on the macOS runner; `rustup show` triggers the
-        # toml-driven 1.95.0 install. `rustup target add` is a no-op for the
+        # toml-driven 1.100.1 install. `rustup target add` is a no-op for the
         # host arch but keeps the step identical across both legs.
         run: |
           rustup show
@@ -676,7 +676,7 @@ jobs:
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
         # rustup is preinstalled on the Windows 2025 + VS 2026 image;
-        # `rustup show` triggers the toml-driven 1.95.0 install.
+        # `rustup show` triggers the toml-driven 1.100.1 install.
         run: rustup show
 
       - name: Start cache restore timer

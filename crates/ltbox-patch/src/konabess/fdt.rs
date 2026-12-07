@@ -416,8 +416,10 @@ fn parse_fdt(fdt: &[u8]) -> Result<ParsedFdt> {
                 }
                 saw_end = true;
                 if structure[position..]
-                    .chunks_exact(4)
-                    .any(|word| word != [0, 0, 0, 0])
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|word| *word != [0, 0, 0, 0])
                 {
                     return Err(error("nonzero data follows FDT_END"));
                 }
@@ -436,8 +438,10 @@ fn parse_fdt(fdt: &[u8]) -> Result<ParsedFdt> {
         for pair in ranges.windows(2) {
             let gap = &structure[pair[0].end..pair[1].start];
             if !gap
-                .chunks_exact(4)
-                .all(|word| word == FDT_NOP.to_be_bytes())
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|word| *word == FDT_NOP.to_be_bytes())
                 || !gap.len().is_multiple_of(4)
             {
                 return Err(error("GPU group sibling set is not contiguous"));
@@ -643,8 +647,10 @@ fn parse_cell_property(name: &str, value: &[u8]) -> Result<GpuProperty> {
         )));
     }
     let cells = value
-        .chunks_exact(4)
-        .map(|bytes| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&bytes| u32::from_be_bytes(bytes))
         .collect();
     Ok(GpuProperty {
         name: name.to_string(),
