@@ -409,29 +409,22 @@ impl App {
                 // On an EDL start the worker reads the model and rollback floors
                 // over the open EDL session, so the mode is not forced off here.
                 let ll = self.live_labels();
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            ltbox_core::runtime::run_heavy(move || {
-                                flash_worker(
-                                    cfg,
-                                    conn,
-                                    device_model,
-                                    fw_folder,
-                                    loader_override,
-                                    firmware_identity,
-                                    user_abl_path,
-                                    no_efisp_load,
-                                    rb_mode,
-                                    manual_indices,
-                                    ll,
-                                    phases,
-                                )
-                            })
-                            .and_then(|r| r)
-                        })
-                        .await
-                        .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+                task_worker(
+                    move || {
+                        flash_worker(
+                            cfg,
+                            conn,
+                            device_model,
+                            fw_folder,
+                            loader_override,
+                            firmware_identity,
+                            user_abl_path,
+                            no_efisp_load,
+                            rb_mode,
+                            manual_indices,
+                            ll,
+                            phases,
+                        )
                     },
                     |result| match result {
                         Ok(_) => Message::Flash(FlashMsg::FlashExecDone),

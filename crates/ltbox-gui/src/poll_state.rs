@@ -290,6 +290,27 @@ where
     )
 }
 
+/// Run a fallible device worker as a `Task<Message>` on the 64 MiB stack and
+/// hand its result to `done`. A worker panic arrives as `run_heavy`'s generic
+/// `Err`; a lost blocking task as `err_task_failed`.
+pub(crate) fn task_worker<T, F, D>(worker: F, done: D) -> Task<Message>
+where
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+    D: FnOnce(Result<T, String>) -> Message + Send + 'static,
+    T: Send + 'static,
+{
+    Task::perform(
+        async move {
+            tokio::task::spawn_blocking(move || {
+                ltbox_core::runtime::run_heavy(worker).and_then(|r| r)
+            })
+            .await
+            .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+        },
+        done,
+    )
+}
+
 /// [`task_heavy`] for a worker whose result only ends the running operation:
 /// `Ok` becomes [`Message::OperationDone`], `Err` [`Message::OperationError`].
 pub(crate) fn task_operation<T, F, G>(f: F, fallback: G) -> Task<Message>

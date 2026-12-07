@@ -138,24 +138,15 @@ impl App {
                                 let device_model = self.device.model.clone();
                                 let ll = self.live_labels();
                                 let loader = std::path::PathBuf::from(loader);
-                                return Task::perform(
-                                    async move {
-                                        tokio::task::spawn_blocking(move || {
-                                            ltbox_core::runtime::run_heavy(move || {
-                                                konabess_inspection_worker(
-                                                    conn,
-                                                    loader,
-                                                    uses_gbl,
-                                                    device_model,
-                                                    ll,
-                                                    phases,
-                                                )
-                                            })
-                                            .and_then(|result| result)
-                                        })
-                                        .await
-                                        .unwrap_or_else(
-                                            |_| Err(ltbox_core::i18n::tr("err_task_failed")),
+                                return task_worker(
+                                    move || {
+                                        konabess_inspection_worker(
+                                            conn,
+                                            loader,
+                                            uses_gbl,
+                                            device_model,
+                                            ll,
+                                            phases,
                                         )
                                     },
                                     |result| match result {
@@ -204,23 +195,16 @@ impl App {
                         self.konabess.next();
                         let phases =
                             self.begin_phased_op(View::KonaBess, OperationPhaseKind::KonaBess);
-                        return Task::perform(
-                            async move {
-                                tokio::task::spawn_blocking(move || {
-                                    ltbox_core::runtime::run_heavy(move || {
-                                        konabess_flash_worker(
-                                            std::path::PathBuf::from(loader),
-                                            prepared,
-                                            target_index,
-                                            chip,
-                                            table,
-                                            phases,
-                                        )
-                                    })
-                                    .and_then(|result| result)
-                                })
-                                .await
-                                .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+                        return task_worker(
+                            move || {
+                                konabess_flash_worker(
+                                    std::path::PathBuf::from(loader),
+                                    prepared,
+                                    target_index,
+                                    chip,
+                                    table,
+                                    phases,
+                                )
                             },
                             |result| match result {
                                 Ok(_) => Message::KonaBess(KonaBessMsg::KonaBessFlashDone),

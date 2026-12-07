@@ -913,25 +913,18 @@ impl App {
                         .output_dir
                         .clone()
                         .unwrap_or_else(|| adv_output_dir(action));
-                    return Task::perform(
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                ltbox_core::runtime::run_heavy(move || {
-                                    advanced_file_worker(
-                                        input_path,
-                                        action,
-                                        adv_country,
-                                        adv_region_target,
-                                        adv_arb_index,
-                                        output_dir,
-                                        action_label,
-                                        phases,
-                                    )
-                                })
-                                .and_then(|r| r)
-                            })
-                            .await
-                            .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+                    return task_worker(
+                        move || {
+                            advanced_file_worker(
+                                input_path,
+                                action,
+                                adv_country,
+                                adv_region_target,
+                                adv_arb_index,
+                                output_dir,
+                                action_label,
+                                phases,
+                            )
                         },
                         |result| match result {
                             Ok(_) => Message::OperationDone,

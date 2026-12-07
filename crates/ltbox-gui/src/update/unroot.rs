@@ -163,23 +163,16 @@ impl App {
                     "[Unroot] {}",
                     tr_args!("log_op_starting", what = self.t(unroot_type.label_key()))
                 ));
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            ltbox_core::runtime::run_heavy(move || {
-                                unroot_worker(
-                                    folder,
-                                    unroot_type,
-                                    loader_override,
-                                    device_model,
-                                    conn,
-                                    phases,
-                                )
-                            })
-                            .and_then(|r| r)
-                        })
-                        .await
-                        .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+                task_worker(
+                    move || {
+                        unroot_worker(
+                            folder,
+                            unroot_type,
+                            loader_override,
+                            device_model,
+                            conn,
+                            phases,
+                        )
                     },
                     |result| match result {
                         Ok(_) => Message::OperationDone,

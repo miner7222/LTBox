@@ -595,15 +595,8 @@ impl App {
                 };
                 let ll = self.live_labels();
 
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            ltbox_core::runtime::run_heavy(move || root_worker(request, ll, phases))
-                                .and_then(|r| r)
-                        })
-                        .await
-                        .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
-                    },
+                task_worker(
+                    move || root_worker(request, ll, phases),
                     |result| match result {
                         Ok(result) => Message::Root(RootMsg::RootExecDone(result)),
                         Err(e) => Message::OperationError(e),
