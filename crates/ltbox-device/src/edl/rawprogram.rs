@@ -2,6 +2,7 @@
 //! preflight, LUN capacity bounds and the Firehose transfer itself.
 
 use super::*;
+use ltbox_core::{live_debug_tr, live_tr};
 
 /// Parsed before any destructive command; device-side expressions stay verbatim.
 struct PatchNodePlan {
@@ -489,18 +490,14 @@ impl EdlSession {
         register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, wipe)?);
 
         if wipe {
-            ltbox_core::live!(log, "[Flash] {}", tr("log_flash_wipe_enabled"));
+            live_tr!(log, "Flash", "log_flash_wipe_enabled");
             self.pre_erase_wipe_labels(program_xmls, log)?;
         } else {
-            ltbox_core::live!(log, "[Flash] {}", tr("log_flash_wipe_disabled"));
+            live_tr!(log, "Flash", "log_flash_wipe_disabled");
         }
 
         for xml_path in program_xmls {
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_flash_cmd", path = xml_path.display())
-            );
+            live_tr!(log, "EDL", "log_edl_flash_cmd", path = xml_path.display());
             self.flash_one_rawprogram(xml_path, wipe, &protected_ranges, log)?;
         }
         for (xml_path, plans) in patch_xmls.iter().zip(&patch_plans) {
@@ -509,11 +506,7 @@ impl EdlSession {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| xml_path.display().to_string());
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_patch_xml_cmd", path = display_name)
-            );
+            live_tr!(log, "EDL", "log_edl_patch_xml_cmd", path = display_name);
             self.apply_patch_plans(plans, log)?;
         }
         Ok(())
@@ -539,11 +532,7 @@ impl EdlSession {
         register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, true)?);
 
         for xml_path in program_xmls {
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_flash_cmd", path = xml_path.display())
-            );
+            live_tr!(log, "EDL", "log_edl_flash_cmd", path = xml_path.display());
             // `wipe = true` only disables the keep-data skip; no pre-erase runs.
             self.flash_one_rawprogram(xml_path, true, &[], log)?;
         }
@@ -552,11 +541,7 @@ impl EdlSession {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| xml_path.display().to_string());
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_patch_xml_cmd", path = display_name)
-            );
+            live_tr!(log, "EDL", "log_edl_patch_xml_cmd", path = display_name);
             self.apply_patch_plans(plans, log)?;
         }
         Ok(())
@@ -686,11 +671,7 @@ impl EdlSession {
                     if !wipe {
                         let label = node.attribute("label").unwrap_or("").trim();
                         if Self::keep_data_skip_labels(label) {
-                            ltbox_core::live!(
-                                log,
-                                "[EDL] {}",
-                                ltbox_core::tr_args!("log_edl_skip_keep_data", label = label)
-                            );
+                            live_tr!(log, "EDL", "log_edl_skip_keep_data", label = label);
                             continue;
                         }
                     }
@@ -698,11 +679,7 @@ impl EdlSession {
                 }
                 "erase" => {
                     if let Some(label) = keep_data_erase_label(&node, wipe, protected_ranges)? {
-                        ltbox_core::live!(
-                            log,
-                            "[EDL] {}",
-                            ltbox_core::tr_args!("log_edl_skip_keep_data", label = label)
-                        );
+                        live_tr!(log, "EDL", "log_edl_skip_keep_data", label = label);
                         continue;
                     }
                     self.erase_program_node(&node, log)?;
@@ -798,14 +775,12 @@ impl EdlSession {
         let write = match plan_program_node(node, xml_dir, sector_size)? {
             ProgramNodePlan::Skip => return Ok(()),
             ProgramNodePlan::MissingImage { label, image_path } => {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_skip_image_missing",
-                        label = label,
-                        path = image_path.display()
-                    )
+                    "EDL",
+                    "log_edl_skip_image_missing",
+                    label = label,
+                    path = image_path.display()
                 );
                 return Ok(());
             }
@@ -827,20 +802,18 @@ impl EdlSession {
             file.seek(SeekFrom::Start(byte_offset))?;
         }
 
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_flash_program_cmd",
-                label = label,
-                image = image_path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(""),
-                lun = lun,
-                start = start_sector,
-                sectors = num_sectors
-            )
+            "EDL",
+            "log_edl_flash_program_cmd",
+            label = label,
+            image = image_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(""),
+            lun = lun,
+            start = start_sector,
+            sectors = num_sectors
         );
 
         self.guard_node_within_lun(&ctx, lun, &start_sector, num_sectors, log)?;
@@ -885,15 +858,13 @@ impl EdlSession {
             return self.erase_partition_at("efisp", lun, &start_sector, num_sectors, log);
         }
 
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_erase_lun_cmd",
-                lun = lun,
-                start = start_sector,
-                sectors = num_sectors
-            )
+            "EDL",
+            "log_edl_erase_lun_cmd",
+            lun = lun,
+            start = start_sector,
+            sectors = num_sectors
         );
         send_firehose_erase(&mut self.dev, num_sectors, lun, &start_sector)
             .map_err(|e| EdlError::Session(format!("Erase failed: {e}")))?;
@@ -910,17 +881,15 @@ impl EdlSession {
             value,
         } in plans
         {
-            ltbox_core::live_debug!(
+            live_debug_tr!(
                 log,
-                "[EDL] {}",
-                ltbox_core::tr_args!(
-                    "log_edl_patch_lun_cmd",
-                    lun = lun,
-                    start = start_sector,
-                    offset = byte_off,
-                    bytes = size,
-                    value = value
-                )
+                "EDL",
+                "log_edl_patch_lun_cmd",
+                lun = lun,
+                start = start_sector,
+                offset = byte_off,
+                bytes = size,
+                value = value
             );
             qdl::firehose_patch(
                 &mut self.dev,

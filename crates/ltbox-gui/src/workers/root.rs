@@ -7,7 +7,7 @@ use crate::{
     fingerprint_token_match, install_root_manager_apk, open_edl_session, prepare_canoe_efisp,
     stage_manager_apk_for_manual_install, transition_to_edl, wait_and_install_root_manager_apk,
 };
-use ltbox_core::{i18n::tr, live, tr_args};
+use ltbox_core::{i18n::tr, live, live_tr, tr_args};
 
 /// Completion data kept off the operation log. Do not derive `Debug`: this can
 /// carry the SKRoot key shown only in the dedicated result area.
@@ -243,10 +243,11 @@ pub(crate) fn root_worker(
     }
     // Signing key: the pipeline resolves it via KEY_MAP + `public_key_sha1` (PEMs are
     // `include_str!`'d in avbtool-rs); no on-disk key is consulted here.
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Root] {}",
-        tr_args!("log_root_loader", path = loader.display().to_string())
+        "Root",
+        "log_root_loader",
+        path = loader.display().to_string()
     );
 
     let base = ltbox_core::app_paths::work_dir_for("root");
@@ -278,24 +279,18 @@ pub(crate) fn root_worker(
         if mode == Some(RootMode::Lkm) && local_ksu.is_none() {
             if let Ok(Some(kv)) = adb.get_kernel_version() {
                 let normalized = ltbox_patch::root_pipeline::normalize_ksu_kernel_version(&kv);
-                live!(
+                live_tr!(
                     log,
-                    "[ADB] {}",
-                    tr_args!(
-                        "live_adb_kernel_version",
-                        version = normalized.as_deref().unwrap_or(&kv)
-                    )
+                    "ADB",
+                    "live_adb_kernel_version",
+                    version = normalized.as_deref().unwrap_or(&kv)
                 );
                 if let Some(kv) = normalized {
                     kernel_version = Some(kv);
                 }
                 kernel_gki_branch = ltbox_patch::root_pipeline::ksu_gki_branch(&kv);
                 if let Some(branch) = &kernel_gki_branch {
-                    live!(
-                        log,
-                        "[ADB] {}",
-                        tr_args!("live_adb_kernel_branch", branch = branch)
-                    );
+                    live_tr!(log, "ADB", "live_adb_kernel_branch", branch = branch);
                 }
             } else {
                 live!(log, "[ADB] {}", ll.adb_no_kver);
@@ -369,10 +364,11 @@ pub(crate) fn root_worker(
             match install_root_manager_apk(path, &mut log) {
                 Ok(()) => true,
                 Err(e) => {
-                    live!(
+                    live_tr!(
                         log,
-                        "[Root] {}",
-                        tr_args!("log_root_manager_apk_install_failed_manual", error = e)
+                        "Root",
+                        "log_root_manager_apk_install_failed_manual",
+                        error = e
                     );
                     let (reminder, keep) = stage_manager_apk_for_manual_install(path, &mut log);
                     manager_install_failed_path = Some(reminder);
@@ -473,14 +469,12 @@ pub(crate) fn root_worker(
                 let dumped =
                     check_dumped_root_image(&root_image_fingerprint, &device_model, is_gki_route)?;
                 if let Some(model) = dumped.unidentified_as {
-                    live!(
+                    live_tr!(
                         log,
-                        "[Root] {}",
-                        tr_args!(
-                            "live_image_fingerprint_unidentified",
-                            fingerprint = root_image_fingerprint,
-                            model = model
-                        )
+                        "Root",
+                        "live_image_fingerprint_unidentified",
+                        fingerprint = root_image_fingerprint,
+                        model = model
                     );
                 }
                 uses_gbl = dumped.uses_gbl;
@@ -535,10 +529,11 @@ pub(crate) fn root_worker(
                     let owner = ltbox_patch::avb::detect_root_vbmeta_owner(&work_dir, base_name)
                         .map_err(|e| owner_unresolved(e.to_string()))?;
                     manager_cfg.vbmeta_owner = Some(owner);
-                    live!(
+                    live_tr!(
                         log,
-                        "[Root] {}",
-                        tr_args!("live_root_vbmeta_owner", image = owner.filename())
+                        "Root",
+                        "live_root_vbmeta_owner",
+                        image = owner.filename()
                     );
                 }
 
@@ -596,11 +591,7 @@ pub(crate) fn root_worker(
                     Some(root_image_fingerprint.as_str()),
                     Some(slot_suffix.as_str()),
                 ) {
-                    live!(
-                        log,
-                        "[Backup] {}",
-                        tr_args!("log_backup_manifest_failed", error = error)
-                    );
+                    live_tr!(log, "Backup", "log_backup_manifest_failed", error = error);
                 }
                 if vbmeta_backed_up {
                     live!(
@@ -727,39 +718,30 @@ pub(crate) fn root_worker(
             {
                 // Same non-fatal handling as the pre-EDL path: log the warning and record the donor path for the
                 // post-run reminder, so the success summary survives a failed auto-install.
-                live!(
+                live_tr!(
                     log,
-                    "[Root] {}",
-                    tr_args!("log_root_manager_apk_install_failed_manual", error = e)
+                    "Root",
+                    "log_root_manager_apk_install_failed_manual",
+                    error = e
                 );
                 let (reminder, keep) = stage_manager_apk_for_manual_install(path, &mut log);
                 manager_install_failed_path = Some(reminder);
                 keep_staging |= keep;
             }
             if let Some(path) = manager_install_failed_path.as_ref() {
-                live!(
+                live_tr!(
                     log,
-                    "[Root] {}",
-                    tr_args!(
-                        "log_root_manager_apk_manual_reminder",
-                        path = path.display().to_string()
-                    )
+                    "Root",
+                    "log_root_manager_apk_manual_reminder",
+                    path = path.display().to_string()
                 );
             }
-            live!(
-                log,
-                "[Root] {}",
-                ltbox_core::i18n::tr("live_image_flash_completed")
-            );
+            live_tr!(log, "Root", "live_image_flash_completed");
             // Manager apps flash boot/init_boot without LTBox's AVB rebuild.
             // GBL routes (efisp) do not verify that image, so in-app flashing is
             // safe there; SKRoot has no manager that rewrites boot.
             if !uses_gbl && !is_skroot_route {
-                live!(
-                    log,
-                    "[Root] {}",
-                    ltbox_core::i18n::tr("log_root_manager_app_flash_warning")
-                );
+                live_tr!(log, "Root", "log_root_manager_app_flash_warning");
             }
             Ok(())
         })();
@@ -788,19 +770,16 @@ pub(crate) fn root_worker(
                 // boot. `reset_tolerant` swallows the post-handoff error some devices return; failures here are
                 // only logged.
                 let mut reset_log: Vec<String> = Vec::new();
-                live!(
+                live_tr!(
                     reset_log,
-                    "[EDL] {}",
-                    tr_args!("log_edl_attempt_reset_after_error", error = e.to_string())
+                    "EDL",
+                    "log_edl_attempt_reset_after_error",
+                    error = e.to_string()
                 );
                 if let Ok(mut s) = ltbox_device::edl::EdlSession::open(&loader, &mut reset_log) {
                     s.reset_tolerant(&mut reset_log);
                 } else {
-                    live!(
-                        reset_log,
-                        "[EDL] {}",
-                        ltbox_core::i18n::tr("log_edl_reset_reopen_skipped")
-                    );
+                    live_tr!(reset_log, "EDL", "log_edl_reset_reopen_skipped");
                 }
                 Err(e)
             }

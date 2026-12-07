@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use ltbox_core::github::GitHubClient;
-use ltbox_core::{live, tr_args};
+use ltbox_core::{live, live_tr, tr_args};
 
 use super::{
     DriverError, DriverStatus, DriverUpdate, Result, parse_version, qcom_driver_mode,
@@ -140,7 +140,7 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
 
 fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
     if check_udev_rules() == DriverStatus::Present {
-        live!(log, "[Driver] {}", tr_args!("log_driver_udev_current"));
+        live_tr!(log, "Driver", "log_driver_udev_current");
         return Ok(());
     }
 
@@ -165,10 +165,11 @@ fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
         )
     })?;
 
-    live!(
+    live_tr!(
         log,
-        "[Driver] {}",
-        tr_args!("log_driver_udev_installing", path = exe.display())
+        "Driver",
+        "log_driver_udev_installing",
+        path = exe.display()
     );
     let output = std::process::Command::new(pkexec)
         .arg(&exe)
@@ -183,7 +184,7 @@ fn install_udev_rules(log: &mut Vec<String>) -> Result<()> {
             "udev rules still not in place after install",
         )));
     }
-    live!(log, "[Driver] {}", tr_args!("log_driver_udev_installed"));
+    live_tr!(log, "Driver", "log_driver_udev_installed");
     Ok(())
 }
 
@@ -200,17 +201,9 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
         map_not_found(e, &hint)
     })?;
 
-    live!(
-        log,
-        "[Driver] {}",
-        ltbox_core::i18n::tr("live_driver_fetch_meta")
-    );
+    live_tr!(log, "Driver", "live_driver_fetch_meta");
     let (tag, asset) = fetch_latest_linux_kernel_release()?;
-    live!(
-        log,
-        "[Driver] {}",
-        tr_args!("live_driver_asset", name = &asset.name)
-    );
+    live_tr!(log, "Driver", "live_driver_asset", name = &asset.name);
 
     // Exclusive, owner-only, uniquely named temp dir: a predictable path would
     // allow a symlink / content-swap race before the elevated `apt-get install`.
@@ -232,11 +225,7 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
         ltbox_core::crypto::verify_github_sha256_digest(&zip_path, asset.digest.as_deref())
             .map_err(|e| DriverError::Parse(e.to_string()))?;
         extract_first_deb(&zip_path, &deb_path)?;
-        live!(
-            log,
-            "[Driver] {}",
-            ltbox_core::i18n::tr("live_driver_running_package_installer")
-        );
+        live_tr!(log, "Driver", "live_driver_running_package_installer");
         let output = std::process::Command::new(pkexec)
             .arg(apt_get)
             .arg("install")
@@ -250,11 +239,7 @@ fn install_kernel_driver(log: &mut Vec<String>) -> Result<()> {
                 "kernel driver package still not installed after installer finished",
             )));
         }
-        live!(
-            log,
-            "[Driver] {}",
-            ltbox_core::i18n::tr("live_driver_install_finished")
-        );
+        live_tr!(log, "Driver", "live_driver_install_finished");
         Ok(())
     })();
     drop(tmp_dir);
@@ -390,10 +375,11 @@ fn download_file(
     let progress_key = ltbox_core::live_sink::progress_key("driver-download");
     stream_with_progress(&agent, url, dst, log, move |log, event| match event {
         DownloadEvent::Start => {
-            live!(
+            live_tr!(
                 log,
-                "[Driver] {}",
-                tr_args!("live_driver_downloading", name = &display_name)
+                "Driver",
+                "live_driver_downloading",
+                name = &display_name
             );
         }
         DownloadEvent::ProgressPct {
@@ -440,15 +426,13 @@ fn download_file(
             downloaded_mb,
             elapsed_s,
         } => {
-            live!(
+            live_tr!(
                 log,
-                "[Driver] {}",
-                tr_args!(
-                    "live_driver_dl_done",
-                    name = &display_name,
-                    size = ltbox_core::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
-                    elapsed = ltbox_core::log_format::elapsed(elapsed_s),
-                )
+                "Driver",
+                "live_driver_dl_done",
+                name = &display_name,
+                size = ltbox_core::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
+                elapsed = ltbox_core::log_format::elapsed(elapsed_s)
             );
         }
     })

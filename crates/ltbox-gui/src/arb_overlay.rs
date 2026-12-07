@@ -139,11 +139,7 @@ fn prepare_canoe_efisp_with(
         &mut Vec<String>,
     ) -> Result<std::path::PathBuf, String>,
 ) -> Result<Option<std::path::PathBuf>, String> {
-    live!(
-        log,
-        "[Root] {}",
-        ltbox_core::i18n::tr("log_root_efisp_check")
-    );
+    live_tr!(log, "Root", "log_root_efisp_check");
     let abl_partition = format!("abl{}", active_slot_suffix(Some(slot_suffix)));
     let abl_lun = ltbox_core::partition_lun::lun_for_partition(&abl_partition)
         .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = abl_partition))?;
@@ -155,7 +151,7 @@ fn prepare_canoe_efisp_with(
     dump("efisp", &dumped_efisp, efisp_lun, log)?;
     let efisp_empty = read_efisp_is_empty(&dumped_efisp)?;
     if !efisp_empty {
-        live!(log, "[Root] {}", ltbox_core::i18n::tr("log_root_efisp_ok"));
+        live_tr!(log, "Root", "log_root_efisp_ok");
         return Ok(None);
     }
 
@@ -305,19 +301,11 @@ pub(crate) fn provision_canoe_efisp(
         return Ok(false);
     };
     let efisp_lun = ltbox_core::partition_lun::lun_for_partition("efisp").unwrap_or(4);
-    live!(
-        log,
-        "[Root] {}",
-        ltbox_core::i18n::tr("live_flash_efisp_flash")
-    );
+    live_tr!(log, "Root", "live_flash_efisp_flash");
     session
         .flash_partition("efisp", efi, 0, efisp_lun, log)
         .map_err(|e| tr_args!("err_root_efisp_provision_failed", error = e))?;
-    ltbox_core::live_debug!(
-        log,
-        "[Root] {}",
-        ltbox_core::i18n::tr("live_flash_efisp_flashed")
-    );
+    live_debug_tr!(log, "Root", "live_flash_efisp_flashed");
     Ok(true)
 }
 
@@ -454,14 +442,12 @@ fn build_testkey_arb_overlays_from_images(
     )
     .map_err(|e| format!("rebuild vbmeta: {e}"))?;
     overlays.push(("vbmeta_a".to_string(), lun_of("vbmeta_a")?, out_vbmeta));
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[ARB] {}",
-        tr_args!(
-            "live_arb_tb323_resigned",
-            boot = rollback_targets.boot.to_string(),
-            vbs = rollback_targets.vbmeta_system.to_string()
-        )
+        "ARB",
+        "live_arb_tb323_resigned",
+        boot = rollback_targets.boot.to_string(),
+        vbs = rollback_targets.vbmeta_system.to_string()
     );
 
     Ok(overlays)
@@ -602,16 +588,14 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
     } else {
         0
     };
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[ARB] {}",
-        tr_args!(
-            "live_arb_tb323_indices",
-            boot_i = firmware_boot_idx.to_string(),
-            boot_d = dev_boot_idx.to_string(),
-            vbs_i = firmware_vbs_idx.to_string(),
-            vbs_d = dev_vbs_idx.to_string()
-        )
+        "ARB",
+        "live_arb_tb323_indices",
+        boot_i = firmware_boot_idx.to_string(),
+        boot_d = dev_boot_idx.to_string(),
+        vbs_i = firmware_vbs_idx.to_string(),
+        vbs_d = dev_vbs_idx.to_string()
     );
 
     // 3. Automatic mode keeps the max/floor behavior. Manual mode validates each
@@ -629,11 +613,7 @@ pub(crate) fn build_testkey_arb_overlays_for_floors(
         manual_targets,
     )?;
     if !need && !force_resign {
-        ltbox_core::live!(
-            log,
-            "[ARB] {}",
-            ltbox_core::i18n::tr("live_arb_tb323_skip_uptodate")
-        );
+        live_tr!(log, "ARB", "live_arb_tb323_skip_uptodate");
         return Ok((Vec::new(), false));
     }
 

@@ -8,7 +8,7 @@ use crate::{
     fetch_efisp_asset, find_firmware_loader, fingerprint_token_match, is_rollback_protected_model,
     open_edl_session, transition_to_edl,
 };
-use ltbox_core::{live, tr_args};
+use ltbox_core::{live, live_debug_tr, live_tr, tr_args};
 
 fn require_firmware_loader(
     loader: Option<std::path::PathBuf>,
@@ -27,26 +27,24 @@ fn reboot_fastboot_to_system_after_pre_edl_abort(log: &mut Vec<String>, started_
     if !ltbox_device::fastboot::FastbootDevice::check_device() {
         return;
     }
-    ltbox_core::live!(
-        log,
-        "[Fastboot] {}",
-        ltbox_core::i18n::tr("live_fastboot_rebooting_system")
-    );
+    live_tr!(log, "Fastboot", "live_fastboot_rebooting_system");
     match ltbox_device::fastboot::FastbootDevice::open() {
         Ok(mut dev) => {
             if let Err(e) = dev.reboot() {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Fastboot] {}",
-                    tr_args!("live_fastboot_reboot_failed", error = e.to_string())
+                    "Fastboot",
+                    "live_fastboot_reboot_failed",
+                    error = e.to_string()
                 );
             }
         }
         Err(e) => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Fastboot] {}",
-                tr_args!("err_fastboot_open_failed", error = e.to_string())
+                "Fastboot",
+                "err_fastboot_open_failed",
+                error = e.to_string()
             );
         }
     }
@@ -253,26 +251,20 @@ fn read_edl_start_device(
         .map(|fw| fingerprint_token_match(fw, &model_token))
         .unwrap_or(false);
     if model_token.is_empty() || !firmware_matches {
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[Flash] {}",
-            tr_args!(
-                "live_rescue_model_mismatch_abort",
-                device = if model_token.is_empty() {
-                    device_fps.join(", ")
-                } else {
-                    model_token.clone()
-                },
-                fingerprint = firmware_fp.unwrap_or("").to_string()
-            )
+            "Flash",
+            "live_rescue_model_mismatch_abort",
+            device = if model_token.is_empty() {
+                device_fps.join(", ")
+            } else {
+                model_token.clone()
+            },
+            fingerprint = firmware_fp.unwrap_or("").to_string()
         );
         return Err(ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl").into());
     }
-    ltbox_core::live!(
-        log,
-        "[Flash] {}",
-        ltbox_core::i18n::tr("live_rescue_model_check_ok")
-    );
+    live_tr!(log, "Flash", "live_rescue_model_check_ok");
 
     // Models without rollback protection (TB322FC, TB324ZC) have no index to read.
     if !capabilities(&model_token).rollback.is_protected() {
@@ -286,7 +278,7 @@ fn read_edl_start_device(
     // per-location MAX across slots. Indices are per-location and the slots can hold different
     // images, so one slot can underestimate a location (GBL models re-sign each location to its
     // own floor). Each location must parse on at least one slot.
-    ltbox_core::live!(log, "[ARB] {}", ltbox_core::i18n::tr("live_arb_edl_dump"));
+    live_tr!(log, "ARB", "live_arb_edl_dump");
     let mut boot_idx: [Option<u64>; 2] = [None, None];
     for (i, slot) in ["_a", "_b"].into_iter().enumerate() {
         let boot = format!("boot{slot}");
@@ -488,11 +480,7 @@ fn restore_abl_best_effort(
     log: &mut Vec<String>,
 ) {
     if let Some((lun, abl_img)) = abl_restore {
-        ltbox_core::live!(
-            log,
-            "[ARB] {}",
-            ltbox_core::i18n::tr("live_flash_abl_restore")
-        );
+        live_tr!(log, "ARB", "live_flash_abl_restore");
         let _ = session.flash_partition("abl_a", abl_img, 0, *lun, log);
     }
 }
@@ -539,10 +527,11 @@ fn decrypt_rawprogram_x_files(
         })?;
         decrypted += 1;
     }
-    live!(
+    live_tr!(
         log,
-        "[XML] {}",
-        tr_args!("live_xml_decrypt_done", count = decrypted.to_string())
+        "XML",
+        "live_xml_decrypt_done",
+        count = decrypted.to_string()
     );
     Ok(decrypted)
 }
@@ -606,11 +595,7 @@ fn decompress_zst_images(
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        live!(
-            log,
-            "[Flash] {}",
-            tr_args!("live_flash_zst_decompress", name = &name)
-        );
+        live_tr!(log, "Flash", "live_flash_zst_decompress", name = &name);
         decompress_zst_file(src, &target, &name, log).map_err(|e| {
             tr_args!(
                 "err_flash_zst_decompress_failed",
@@ -618,11 +603,7 @@ fn decompress_zst_images(
                 error = e
             )
         })?;
-        live!(
-            log,
-            "[Flash] {}",
-            tr_args!("live_flash_zst_done", name = name)
-        );
+        live_tr!(log, "Flash", "live_flash_zst_done", name = name);
         count += 1;
     }
     Ok(count)
@@ -823,38 +804,32 @@ fn run_country_change(
     for label in country_partitions.iter().copied() {
         let Some(lun) = ltbox_core::partition_lun::lun_for_partition(label) else {
             let reason = ltbox_core::i18n::tr("country_reason_no_lun");
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Country] {}",
-                tr_args!(
-                    "live_country_partition_status",
-                    label = label,
-                    reason = reason
-                )
+                "Country",
+                "live_country_partition_status",
+                label = label,
+                reason = reason
             );
             country_progress.mark_failed(label, reason);
             continue;
         };
         let dump_path = work_dir.join(format!("{label}.img"));
-        live!(
+        live_tr!(
             log,
-            "[Country] {}",
-            tr_args!(
-                "live_country_dump_partition",
-                label = label,
-                lun = lun.to_string(),
-            )
+            "Country",
+            "live_country_dump_partition",
+            label = label,
+            lun = lun.to_string()
         );
         if let Err(e) = session.dump_partition(label, &dump_path, 0, lun, log) {
             let reason = tr_args!("country_reason_dump_failed", error = e);
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Country] {}",
-                tr_args!(
-                    "live_country_partition_status",
-                    label = label,
-                    reason = reason
-                )
+                "Country",
+                "live_country_partition_status",
+                label = label,
+                reason = reason
             );
             country_progress.mark_failed(label, reason);
             continue;
@@ -862,14 +837,12 @@ fn run_country_change(
         // Backup before any patch touches it.
         if let Err(e) = std::fs::copy(&dump_path, critical_backup.join(format!("{label}.img"))) {
             let reason = tr_args!("country_reason_backup_failed", error = e);
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Country] {}",
-                tr_args!(
-                    "live_country_partition_status",
-                    label = label,
-                    reason = reason
-                )
+                "Country",
+                "live_country_partition_status",
+                label = label,
+                reason = reason
             );
             country_progress.mark_failed(label, reason);
             continue;
@@ -883,14 +856,12 @@ fn run_country_change(
                 Ok(c) => c,
                 Err(e) => {
                     let reason = tr_args!("country_reason_detect_failed", error = e);
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Country] {}",
-                        tr_args!(
-                            "live_country_partition_status",
-                            label = label,
-                            reason = reason
-                        )
+                        "Country",
+                        "live_country_partition_status",
+                        label = label,
+                        reason = reason
                     );
                     country_progress.mark_failed(label, reason);
                     continue;
@@ -915,11 +886,7 @@ fn run_country_change(
         backup_fingerprint,
         None,
     ) {
-        live!(
-            log,
-            "[Backup] {}",
-            tr_args!("log_backup_manifest_failed", error = error)
-        );
+        live_tr!(log, "Backup", "log_backup_manifest_failed", error = error);
     }
 
     if let Some(phases) = phases {
@@ -939,15 +906,13 @@ fn run_country_change(
         if let Some(target_code) = target_code {
             match detected {
                 Some(ref old_code) => {
-                    live!(
+                    live_tr!(
                         log,
-                        "[Country] {}",
-                        tr_args!(
-                            "live_country_patch_transition",
-                            label = label,
-                            from = old_code,
-                            to = target_code
-                        )
+                        "Country",
+                        "live_country_patch_transition",
+                        label = label,
+                        from = old_code,
+                        to = target_code
                     );
                     match ltbox_patch::region::patch_country_code(
                         &dump_path,
@@ -960,14 +925,12 @@ fn run_country_change(
                         Ok(c) => changed |= c,
                         Err(e) => {
                             let reason = tr_args!("country_reason_patch_failed", error = e);
-                            ltbox_core::live!(
+                            live_tr!(
                                 log,
-                                "[Country] {}",
-                                tr_args!(
-                                    "live_country_partition_status",
-                                    label = label,
-                                    reason = reason
-                                )
+                                "Country",
+                                "live_country_partition_status",
+                                label = label,
+                                reason = reason
                             );
                             country_progress.mark_failed(label, reason);
                             continue;
@@ -977,14 +940,12 @@ fn run_country_change(
                 None => {
                     if label != "persist" {
                         let reason = ltbox_core::i18n::tr("country_reason_no_known_code");
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Country] {}",
-                            tr_args!(
-                                "live_country_partition_status",
-                                label = label,
-                                reason = reason
-                            )
+                            "Country",
+                            "live_country_partition_status",
+                            label = label,
+                            reason = reason
                         );
                         country_progress.mark_failed(label, reason);
                         continue;
@@ -1016,14 +977,12 @@ fn run_country_change(
                 }
                 Err(e) => {
                     let reason = tr_args!("country_reason_channel_patch_failed", error = e);
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Country] {}",
-                        tr_args!(
-                            "live_country_partition_status",
-                            label = label,
-                            reason = reason
-                        )
+                        "Country",
+                        "live_country_partition_status",
+                        label = label,
+                        reason = reason
                     );
                     country_progress.mark_failed(label, reason);
                     continue;
@@ -1045,14 +1004,12 @@ fn run_country_change(
                 log,
             );
         } else if target_code.is_some_and(|target| detected.as_deref() == Some(target)) {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Country] {}",
-                tr_args!(
-                    "live_country_partition_already",
-                    label = label,
-                    target = target_code.unwrap_or_default()
-                )
+                "Country",
+                "live_country_partition_already",
+                label = label,
+                target = target_code.unwrap_or_default()
             );
             country_progress.mark_flashed(label);
         } else if target_code.is_none() && flip_proinfo_channel && label == "proinfo" {
@@ -1062,14 +1019,12 @@ fn run_country_change(
             country_progress.mark_flashed(label);
         } else {
             let reason = "no replacements";
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Country] {}",
-                tr_args!(
-                    "live_country_partition_status",
-                    label = label,
-                    reason = reason
-                )
+                "Country",
+                "live_country_partition_status",
+                label = label,
+                reason = reason
             );
             country_progress.mark_failed(label, reason);
         }

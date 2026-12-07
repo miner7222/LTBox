@@ -1409,10 +1409,11 @@ impl App {
                             match ltbox_device::driver::download_and_install(&mut log) {
                                 Ok(()) => Ok(log),
                                 Err(e) => {
-                                    ltbox_core::live!(
+                                    live_tr!(
                                         log,
-                                        "[Driver] {}",
-                                        tr_args!("live_driver_failed", error = e.to_string())
+                                        "Driver",
+                                        "live_driver_failed",
+                                        error = e.to_string()
                                     );
                                     Err(format!("{e}"))
                                 }

@@ -12,21 +12,15 @@ pub(crate) fn install_root_manager_apk(
         return Err("ADB device is not connected".to_string());
     }
     let path = manager_apk.to_string_lossy().to_string();
-    live!(
+    live_tr!(
         log,
-        "[Root] {}",
-        tr_args!(
-            "log_root_installing_manager_apk",
-            path = manager_apk.display().to_string()
-        )
+        "Root",
+        "log_root_installing_manager_apk",
+        path = manager_apk.display().to_string()
     );
     adb.install(&path)
         .map_err(|e| format!("Manager APK install failed: {e}"))?;
-    live!(
-        log,
-        "[Root] {}",
-        ltbox_core::i18n::tr("log_root_manager_apk_installed")
-    );
+    live_tr!(log, "Root", "log_root_manager_apk_installed");
     Ok(())
 }
 
@@ -36,13 +30,11 @@ pub(crate) fn wait_and_install_root_manager_apk(
     log: &mut Vec<String>,
 ) -> std::result::Result<(), String> {
     let deadline = std::time::Instant::now() + timeout;
-    live!(
+    live_tr!(
         log,
-        "[Root] {}",
-        tr_args!(
-            "live_root_wait_adb_for_apk",
-            seconds = timeout.as_secs().to_string()
-        )
+        "Root",
+        "live_root_wait_adb_for_apk",
+        seconds = timeout.as_secs().to_string()
     );
     loop {
         match install_root_manager_apk(manager_apk, log) {
@@ -73,18 +65,10 @@ pub(crate) fn stage_manager_apk_for_manual_install(
     const REMOTE: &str = "/sdcard/manager.apk";
     let mut adb = ltbox_device::adb::AdbManager::new();
     if adb.check_device().unwrap_or(false) && adb.push_file(apk, REMOTE).is_ok() {
-        live!(
-            log,
-            "[Root] {}",
-            tr_args!("log_root_manager_apk_pushed", path = REMOTE)
-        );
+        live_tr!(log, "Root", "log_root_manager_apk_pushed", path = REMOTE);
         (std::path::PathBuf::from(REMOTE), false)
     } else {
-        live!(
-            log,
-            "[Root] {}",
-            ltbox_core::i18n::tr("log_root_manager_apk_push_failed")
-        );
+        live_tr!(log, "Root", "log_root_manager_apk_push_failed");
         (apk.to_path_buf(), true)
     }
 }

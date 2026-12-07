@@ -6,7 +6,7 @@ use crate::{
     ConnectionStatus, DumpPartRow, DumpPartsScanResult, FlashPartRow, FlashPartsScanResult,
     FlashRowState, PhaseReporter, ensure_edl,
 };
-use ltbox_core::tr_args;
+use ltbox_core::{live_tr, tr_args};
 
 /// Shared scan phase for the Flash/Dump Partitions wizards: route to EDL, open Sahara, read GPTs on
 /// LUN 0..=5. On success returns the scanned partitions plus the still-open session so the caller
@@ -110,17 +110,14 @@ pub(crate) fn flash_parts_scan(
         .collect();
 
     if let Err(e) = session.reset_to_edl(&mut log) {
-        ltbox_core::live!(
-            log,
-            "[FlashParts] {}",
-            tr_args!("live_flashparts_reset_failed", error = e)
-        );
+        live_tr!(log, "FlashParts", "live_flashparts_reset_failed", error = e);
     }
 
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[FlashParts] {}",
-        tr_args!("live_parts_scan_complete", count = rows.len().to_string())
+        "FlashParts",
+        "live_parts_scan_complete",
+        count = rows.len().to_string()
     );
     FlashPartsScanResult {
         logs: log,
@@ -220,10 +217,11 @@ pub(crate) fn flash_parts_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
         Ok(s) => s,
         Err(e) => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[FlashParts] {}",
-                tr_args!("err_edl_session_open_failed", error = e.to_string())
+                "FlashParts",
+                "err_edl_session_open_failed",
+                error = e.to_string()
             );
             ltbox_core::live!(
                 log,
@@ -279,29 +277,25 @@ pub(crate) fn flash_parts_execute(
             &mut log,
             |request, log| {
                 if let Some(image) = request.image {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[FlashParts] {}",
-                        tr_args!(
-                            "live_flashparts_flashing",
-                            label = request.label,
-                            file = image.display(),
-                            lun = request.lun
-                        )
+                        "FlashParts",
+                        "live_flashparts_flashing",
+                        label = request.label,
+                        file = image.display(),
+                        lun = request.lun
                     );
                 } else if let Some(row) = rows
                     .iter()
                     .find(|row| row.label == request.label && row.lun == request.lun)
                 {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[FlashParts] {}",
-                        tr_args!(
-                            "live_flashparts_erasing",
-                            label = request.label,
-                            lun = request.lun,
-                            sectors = row.num_sectors
-                        )
+                        "FlashParts",
+                        "live_flashparts_erasing",
+                        label = request.label,
+                        lun = request.lun,
+                        sectors = row.num_sectors
                     );
                 }
             },
@@ -314,14 +308,12 @@ pub(crate) fn flash_parts_execute(
                 .iter()
                 .any(|request| request.label == error.partition && request.image.is_none());
             if erase {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[FlashParts] {}",
-                    tr_args!(
-                        "live_flashparts_erase_failed",
-                        label = error.partition,
-                        error = error.source
-                    )
+                    "FlashParts",
+                    "live_flashparts_erase_failed",
+                    label = error.partition,
+                    error = error.source
                 );
                 tr_args!(
                     "err_flash_parts_erase_failed",
@@ -329,14 +321,12 @@ pub(crate) fn flash_parts_execute(
                     error = error.source
                 )
             } else {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[FlashParts] {}",
-                    tr_args!(
-                        "live_flashparts_part_failed",
-                        label = error.partition,
-                        error = error.source
-                    )
+                    "FlashParts",
+                    "live_flashparts_part_failed",
+                    label = error.partition,
+                    error = error.source
                 );
                 tr_args!(
                     "err_flash_parts_part_failed",
@@ -347,13 +337,9 @@ pub(crate) fn flash_parts_execute(
         })?;
 
     ltbox_core::live!(log, "[FlashParts] {}", phases.marker(3));
-    ltbox_core::live!(
-        log,
-        "[FlashParts] {}",
-        ltbox_core::i18n::tr("live_resetting_system")
-    );
+    live_tr!(log, "FlashParts", "live_resetting_system");
     session.reset_tolerant(&mut log);
-    ltbox_core::live!(log, "[FlashParts] {}", ltbox_core::i18n::tr("live_op_done"));
+    live_tr!(log, "FlashParts", "live_op_done");
     Ok(log)
 }
 
@@ -395,17 +381,14 @@ pub(crate) fn dump_parts_scan(conn: ConnectionStatus, loader_path: String) -> Du
     // Bounce back to Sahara so the next `open()` on the dump pass gets a fresh Hello; otherwise
     // Sahara times out.
     if let Err(e) = session.reset_to_edl(&mut log) {
-        ltbox_core::live!(
-            log,
-            "[DumpParts] {}",
-            tr_args!("live_dumpparts_reset_failed", error = e)
-        );
+        live_tr!(log, "DumpParts", "live_dumpparts_reset_failed", error = e);
     }
 
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[DumpParts] {}",
-        tr_args!("live_parts_scan_complete", count = rows.len().to_string())
+        "DumpParts",
+        "live_parts_scan_complete",
+        count = rows.len().to_string()
     );
     DumpPartsScanResult {
         logs: log,
@@ -555,14 +538,12 @@ pub(crate) fn dump_parts_execute(
                     // A device-reported GPT label is untrusted; refuse one that
                     // would escape the chosen output directory rather than
                     // writing through the traversal.
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[DumpParts] {}",
-                        tr_args!(
-                            "live_dumpparts_part_failed",
-                            label = row.label,
-                            error = e.to_string()
-                        )
+                        "DumpParts",
+                        "live_dumpparts_part_failed",
+                        label = row.label,
+                        error = e.to_string()
                     );
                     all_failures.push(row.label.clone());
                     if is_critical_dump_label(&row.label) {
@@ -571,16 +552,14 @@ pub(crate) fn dump_parts_execute(
                     continue;
                 }
             };
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[DumpParts] {}",
-            tr_args!(
-                "live_dumpparts_dumping",
-                label = row.label,
-                path = out_path.display().to_string(),
-                lun = row.lun.to_string(),
-                bytes = row.size_bytes.to_string()
-            )
+            "DumpParts",
+            "live_dumpparts_dumping",
+            label = row.label,
+            path = out_path.display().to_string(),
+            lun = row.lun.to_string(),
+            bytes = row.size_bytes.to_string()
         );
         // GPT sector counts are u64; the dump path still needs a usize
         // length. Reject out-of-range counts rather than truncating.
@@ -601,10 +580,12 @@ pub(crate) fn dump_parts_execute(
             )),
         };
         if let Err(e) = dump_outcome {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[DumpParts] {}",
-                tr_args!("live_dumpparts_part_failed", label = row.label, error = e)
+                "DumpParts",
+                "live_dumpparts_part_failed",
+                label = row.label,
+                error = e
             );
             all_failures.push(row.label.clone());
             if is_critical_dump_label(&row.label) {
@@ -614,21 +595,15 @@ pub(crate) fn dump_parts_execute(
     }
 
     ltbox_core::live!(log, "[DumpParts] {}", phases.marker(3));
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[DumpParts] {}",
-        tr_args!(
-            "live_dumpparts_stabilizing",
-            seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
-        )
+        "DumpParts",
+        "live_dumpparts_stabilizing",
+        seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
     );
     std::thread::sleep(EDL_POST_DUMP_STABILIZE);
     ltbox_core::live!(log, "[DumpParts] {}", phases.marker(4));
-    ltbox_core::live!(
-        log,
-        "[DumpParts] {}",
-        ltbox_core::i18n::tr("live_resetting_system")
-    );
+    live_tr!(log, "DumpParts", "live_resetting_system");
     session.reset_tolerant(&mut log);
     // Surface critical/partial failures after reset so the UI can fail the
     // op; a silent "Done." would hide incomplete rescue material.
@@ -637,7 +612,7 @@ pub(crate) fn dump_parts_execute(
         discard_streamed_log_copies(&mut log);
         return Err(err);
     }
-    ltbox_core::live!(log, "[DumpParts] {}", ltbox_core::i18n::tr("live_op_done"));
+    live_tr!(log, "DumpParts", "live_op_done");
     Ok(log)
 }
 
@@ -688,14 +663,12 @@ pub(crate) fn dump_physical_execute(
     let mut failure_msgs: Vec<String> = Vec::new();
     for lun in &luns {
         let out_path = out_dir.join(format!("lun_{lun}.img"));
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[DumpPhys] {}",
-            tr_args!(
-                "live_dump_phys_dumping_lun",
-                lun = lun.to_string(),
-                path = out_path.display().to_string()
-            )
+            "DumpPhys",
+            "live_dump_phys_dumping_lun",
+            lun = lun.to_string(),
+            path = out_path.display().to_string()
         );
         discard_streamed_log_copies(&mut log);
         if let Err(e) = session.dump_physical_storage(*lun, &out_path, &mut log) {
@@ -711,22 +684,16 @@ pub(crate) fn dump_physical_execute(
     }
 
     ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(4));
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[DumpPhys] {}",
-        tr_args!(
-            "live_dump_phys_stabilizing_usb",
-            seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
-        )
+        "DumpPhys",
+        "live_dump_phys_stabilizing_usb",
+        seconds = EDL_POST_DUMP_STABILIZE.as_secs().to_string()
     );
     discard_streamed_log_copies(&mut log);
     std::thread::sleep(EDL_POST_DUMP_STABILIZE);
     ltbox_core::live!(log, "[DumpPhys] {}", phases.marker(5));
-    ltbox_core::live!(
-        log,
-        "[DumpPhys] {}",
-        ltbox_core::i18n::tr("live_resetting_system")
-    );
+    live_tr!(log, "DumpPhys", "live_resetting_system");
     session.reset_tolerant(&mut log);
     if !failure_msgs.is_empty() {
         let err = failure_msgs.join("; ");
@@ -734,7 +701,7 @@ pub(crate) fn dump_physical_execute(
         discard_streamed_log_copies(&mut log);
         return Err(err);
     }
-    ltbox_core::live!(log, "[DumpPhys] {}", ltbox_core::i18n::tr("live_op_done"));
+    live_tr!(log, "DumpPhys", "live_op_done");
     discard_streamed_log_copies(&mut log);
     Ok(log)
 }
@@ -765,10 +732,11 @@ pub(crate) fn flash_physical_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader, &mut log) {
         Ok(s) => s,
         Err(e) => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[FlashPhys] {}",
-                tr_args!("err_edl_session_open_failed", error = e.to_string())
+                "FlashPhys",
+                "err_edl_session_open_failed",
+                error = e.to_string()
             );
             ltbox_core::live!(
                 log,
@@ -796,25 +764,21 @@ pub(crate) fn flash_physical_execute(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path.clone());
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[FlashPhys] {}",
-            tr_args!(
-                "live_flashphys_flashing",
-                lun = lun.to_string(),
-                file = file_name
-            )
+            "FlashPhys",
+            "live_flashphys_flashing",
+            lun = lun.to_string(),
+            file = file_name
         );
         phases.mark_writes_started();
         if let Err(e) = session.flash_physical_storage(*lun, img, &mut log) {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[FlashPhys] {}",
-                tr_args!(
-                    "live_flashphys_lun_failed",
-                    lun = lun.to_string(),
-                    error = e.to_string()
-                )
+                "FlashPhys",
+                "live_flashphys_lun_failed",
+                lun = lun.to_string(),
+                error = e.to_string()
             );
             // Abort remaining LUN writes; device stays in EDL for retry.
             return Err(tr_args!(
@@ -826,13 +790,9 @@ pub(crate) fn flash_physical_execute(
     }
 
     ltbox_core::live!(log, "[FlashPhys] {}", phases.marker(4));
-    ltbox_core::live!(
-        log,
-        "[FlashPhys] {}",
-        ltbox_core::i18n::tr("live_resetting_system")
-    );
+    live_tr!(log, "FlashPhys", "live_resetting_system");
     session.reset_tolerant(&mut log);
-    ltbox_core::live!(log, "[FlashPhys] {}", ltbox_core::i18n::tr("live_op_done"));
+    live_tr!(log, "FlashPhys", "live_op_done");
     Ok(log)
 }
 

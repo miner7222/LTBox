@@ -237,14 +237,12 @@ pub fn download_to_file(url: &str, out_path: &Path, log: &mut Vec<String>) -> Re
         // the sink can coalesce it.
         match event {
             DownloadEvent::Start => {
-                crate::live!(
+                crate::live_tr!(
                     log,
-                    "[Download] {}",
-                    crate::tr_args!(
-                        "live_download_start",
-                        name = &display_name,
-                        url = &url_for_start
-                    )
+                    "Download",
+                    "live_download_start",
+                    name = &display_name,
+                    url = &url_for_start
                 );
             }
             DownloadEvent::ProgressPct {
@@ -292,16 +290,14 @@ pub fn download_to_file(url: &str, out_path: &Path, log: &mut Vec<String>) -> Re
                 elapsed_s,
             } => {
                 let avg = downloaded_mb / elapsed_s.max(0.001);
-                crate::live!(
+                crate::live_tr!(
                     log,
-                    "[Download] {}",
-                    crate::tr_args!(
-                        "live_download_done",
-                        name = &display_name,
-                        size = crate::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
-                        elapsed = crate::log_format::elapsed(elapsed_s),
-                        avg = crate::log_format::decimal_bytes(avg * 1_000_000.0)
-                    )
+                    "Download",
+                    "live_download_done",
+                    name = &display_name,
+                    size = crate::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
+                    elapsed = crate::log_format::elapsed(elapsed_s),
+                    avg = crate::log_format::decimal_bytes(avg * 1_000_000.0)
                 );
             }
         }

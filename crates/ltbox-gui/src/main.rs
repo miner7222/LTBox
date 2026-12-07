@@ -98,7 +98,7 @@ pub(crate) use workers::sysupdate::*;
 pub(crate) use workers::transfer::*;
 pub(crate) use workers::unroot::*;
 
-use ltbox_core::{live, tr_args};
+use ltbox_core::{live, live_debug_tr, live_tr, tr_args};
 
 use crate::focus_button::{self as button, button};
 use iced::widget::{Space, row, text};

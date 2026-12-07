@@ -9,7 +9,7 @@ use kptools::bootimg;
 use kptools::patch::{self, ExtraConfig, PatchArgs};
 use kptools::preset::ExtraType;
 
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr};
 
 const SUPERKEY_MIN: usize = 8;
 const SUPERKEY_MAX: usize = 63;
@@ -115,14 +115,12 @@ fn patch_boot_impl(
         )));
     }
 
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_apatch_extract_kernel",
-            input = boot_in.display(),
-            output = kernel_ori.display()
-        )
+        "APatch",
+        "log_apatch_extract_kernel",
+        input = boot_in.display(),
+        output = kernel_ori.display()
     );
     bootimg::extract_kernel(&boot_in, &kernel_ori)
         .map_err(|e| LtboxError::Patch(format!("kptools extract_kernel failed: {e}")))?;
@@ -154,23 +152,11 @@ fn patch_boot_impl(
                 "kernel missing CONFIG_KALLSYMS=y — kptools cannot resolve patch points. Flashing would brick the device. Aborting.".into(),
             ));
         } else if !has_kallsyms {
-            ltbox_core::live!(
-                log,
-                "[APatch] {}",
-                ltbox_core::i18n::tr("log_apatch_kallsyms_inconclusive")
-            );
+            live_tr!(log, "APatch", "log_apatch_kallsyms_inconclusive");
         } else {
-            ltbox_core::live!(
-                log,
-                "[APatch] {}",
-                ltbox_core::i18n::tr("log_apatch_kallsyms_ok")
-            );
+            live_tr!(log, "APatch", "log_apatch_kallsyms_ok");
             if !has_kallsyms_all {
-                ltbox_core::live!(
-                    log,
-                    "[APatch] {}",
-                    ltbox_core::i18n::tr("log_apatch_kallsyms_all_missing")
-                );
+                live_tr!(log, "APatch", "log_apatch_kallsyms_all_missing");
             }
         }
     }
@@ -186,14 +172,12 @@ fn patch_boot_impl(
             })
         })
         .collect::<Result<_>>()?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_apatch_patching_kernel",
-            kpm_count = extras.len(),
-            superkey_len = superkey.len()
-        )
+        "APatch",
+        "log_apatch_patching_kernel",
+        kpm_count = extras.len(),
+        superkey_len = superkey.len()
     );
 
     patch::patch_update_img(PatchArgs {
@@ -207,15 +191,13 @@ fn patch_boot_impl(
     })
     .map_err(|e| LtboxError::Patch(format!("kptools patch_update_img failed: {e}")))?;
 
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_apatch_repack_bootimg",
-            boot = boot_in.display(),
-            kernel = kernel_out.display(),
-            output = boot_out.display()
-        )
+        "APatch",
+        "log_apatch_repack_bootimg",
+        boot = boot_in.display(),
+        kernel = kernel_out.display(),
+        output = boot_out.display()
     );
     bootimg::repack_bootimg(&boot_in, &kernel_out, &boot_out)
         .map_err(|e| LtboxError::Patch(format!("kptools repack_bootimg failed: {e}")))?;

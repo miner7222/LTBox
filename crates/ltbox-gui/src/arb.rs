@@ -133,11 +133,7 @@ pub(crate) fn detect_arb_run(
         return Err(error);
     }
     ltbox_core::live!(log, "[ARB] {}", phases.marker(4));
-    ltbox_core::live!(
-        log,
-        "[ARB] {}",
-        ltbox_core::i18n::tr("arb_edl_index_trust_warning")
-    );
+    live_tr!(log, "ARB", "arb_edl_index_trust_warning");
     ltbox_core::live!(log, "[ARB] {}", phases.marker(5));
     ltbox_core::live!(log, "[ARB] {i_reboot_system}");
     session.reset_tolerant(log);

@@ -3,7 +3,7 @@
 //! image and writes patched output.
 
 use crate::{AdvAction, DeviceRegion, PhaseReporter};
-use ltbox_core::tr_args;
+use ltbox_core::{live_tr, tr_args};
 
 /// Section separator `ltbox_patch::avb::image_info_report` puts between images.
 const IMAGE_INFO_SEPARATOR: &str = "
@@ -123,10 +123,11 @@ pub(crate) fn patch_firmware_rollback(
             ));
         }
     }
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[ARB] {}",
-        tr_args!("live_advanced_output_folder", path = folder.display())
+        "ARB",
+        "live_advanced_output_folder",
+        path = folder.display()
     );
     Ok(())
 }
@@ -148,13 +149,11 @@ pub(crate) fn advanced_file_worker(
     // Created eagerly so a no-op exec still leaves a folder for the user to find.
     if action.produces_output() && action != AdvAction::PatchArb {
         let _ = std::fs::create_dir_all(&output_dir);
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[Advanced] {}",
-            tr_args!(
-                "live_advanced_output_folder",
-                path = output_dir.display().to_string()
-            )
+            "Advanced",
+            "live_advanced_output_folder",
+            path = output_dir.display().to_string()
         );
     }
     match action {
@@ -195,10 +194,11 @@ pub(crate) fn advanced_file_worker(
                 let stem = src.file_stem().unwrap_or_default();
                 let output = output_dir.join(stem).with_extension("xml");
                 match ltbox_core::crypto::decrypt_file(&src, &output) {
-                    Ok(size) => ltbox_core::live!(
+                    Ok(size) => live_tr!(
                         log,
-                        "[Crypto] {}",
-                        tr_args!("live_crypto_decrypted", bytes = size.to_string())
+                        "Crypto",
+                        "live_crypto_decrypted",
+                        bytes = size.to_string()
                     ),
                     Err(e) => {
                         return Err(tr_args!(
@@ -221,11 +221,7 @@ pub(crate) fn advanced_file_worker(
         | AdvAction::FlashPhysical
         | AdvAction::DumpPhysical
         | AdvAction::SimpleFlash => {
-            ltbox_core::live!(
-                log,
-                "[Advanced] {}",
-                ltbox_core::i18n::tr("live_advanced_use_dedicated")
-            );
+            live_tr!(log, "Advanced", "live_advanced_use_dedicated");
         }
         AdvAction::RegionConvert => {
             ltbox_core::live!(log, "[Region] {}", phases.marker(1));
@@ -265,31 +261,25 @@ pub(crate) fn advanced_file_worker(
                 },
             ) {
                 Ok(ltbox_patch::region::RegionAvbBuild::Built(output)) => {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Region] {}",
-                        tr_args!(
-                            "live_region_source_target",
-                            source = format!("{:?}", output.source_region),
-                            target = format!("{:?}", output.target)
-                        )
+                        "Region",
+                        "live_region_source_target",
+                        source = format!("{:?}", output.source_region),
+                        target = format!("{:?}", output.target)
                     );
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Region] {}",
-                        tr_args!(
-                            "live_region_patched",
-                            count = output.replacement_count.to_string(),
-                            path = output.vendor_boot.display().to_string()
-                        )
+                        "Region",
+                        "live_region_patched",
+                        count = output.replacement_count.to_string(),
+                        path = output.vendor_boot.display().to_string()
                     );
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Region] {}",
-                        tr_args!(
-                            "live_region_final_vbmeta_written",
-                            path = output.vbmeta.display().to_string()
-                        )
+                        "Region",
+                        "live_region_final_vbmeta_written",
+                        path = output.vbmeta.display().to_string()
                     );
                 }
                 Ok(ltbox_patch::region::RegionAvbBuild::Skipped {
@@ -299,20 +289,14 @@ pub(crate) fn advanced_file_worker(
                     // Inspection can prove that no patch is needed. Skip the
                     // write phase but still finish on the stable final phase.
                     ltbox_core::live!(log, "[Region] {}", phases.marker(4));
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Region] {}",
-                        tr_args!(
-                            "live_region_source_target",
-                            source = format!("{:?}", source_region),
-                            target = format!("{:?}", target)
-                        )
+                        "Region",
+                        "live_region_source_target",
+                        source = format!("{:?}", source_region),
+                        target = format!("{:?}", target)
                     );
-                    ltbox_core::live!(
-                        log,
-                        "[Region] {}",
-                        ltbox_core::i18n::tr("live_region_source_matches_target")
-                    );
+                    live_tr!(log, "Region", "live_region_source_matches_target");
                 }
                 Err(e) => {
                     return Err(tr_args!(
@@ -345,18 +329,15 @@ pub(crate) fn advanced_file_worker(
                 let name = name.as_str();
                 let src = input.join(name);
                 if !src.exists() {
-                    ltbox_core::live!(
-                        log,
-                        "[Country] {}",
-                        tr_args!("live_country_name_missing", name = name)
-                    );
+                    live_tr!(log, "Country", "live_country_name_missing", name = name);
                     continue;
                 }
                 any_found = true;
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Country] {}",
-                    tr_args!("live_country_processing", path = src.display().to_string())
+                    "Country",
+                    "live_country_processing",
+                    path = src.display().to_string()
                 );
                 let detected = ltbox_patch::region::detect_country_code(&src, KNOWN, field_only)
                     .map_err(|e| {
@@ -367,17 +348,15 @@ pub(crate) fn advanced_file_worker(
                         )
                     })?;
                 let Some(old_code) = detected else {
-                    ltbox_core::live!(
-                        log,
-                        "[Country] {}",
-                        tr_args!("live_country_no_code_detected", name = name)
-                    );
+                    live_tr!(log, "Country", "live_country_no_code_detected", name = name);
                     continue;
                 };
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Country] {}",
-                    tr_args!("live_country_detected", name = name, old_code = old_code)
+                    "Country",
+                    "live_country_detected",
+                    name = name,
+                    old_code = old_code
                 );
                 let stem = std::path::Path::new(name)
                     .file_stem()
@@ -388,24 +367,20 @@ pub(crate) fn advanced_file_worker(
                     &src, &output, &old_code, new_code, EU, field_only,
                 ) {
                     Ok(true) => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Country] {}",
-                            tr_args!(
-                                "live_country_written",
-                                name = name,
-                                old_code = old_code,
-                                new_code = new_code,
-                                path = output.display().to_string()
-                            )
+                            "Country",
+                            "live_country_written",
+                            name = name,
+                            old_code = old_code,
+                            new_code = new_code,
+                            path = output.display().to_string()
                         );
                         any_written = true;
                     }
-                    Ok(false) => ltbox_core::live!(
-                        log,
-                        "[Country] {}",
-                        tr_args!("live_country_no_replacements", name = name)
-                    ),
+                    Ok(false) => {
+                        live_tr!(log, "Country", "live_country_no_replacements", name = name)
+                    }
                     Err(e) => {
                         return Err(tr_args!(
                             "err_country_patch_failed",
@@ -422,11 +397,7 @@ pub(crate) fn advanced_file_worker(
                 ));
             }
             if !any_written {
-                ltbox_core::live!(
-                    log,
-                    "[Country] {}",
-                    ltbox_core::i18n::tr("live_country_already_matches")
-                );
+                live_tr!(log, "Country", "live_country_already_matches");
             }
         }
         AdvAction::PatchArb => {
@@ -494,11 +465,7 @@ pub(crate) fn advanced_file_worker(
             filename.push(".rebuilt.img");
             let output = output_dir.join(filename);
             if partition_images.is_empty() {
-                ltbox_core::live!(
-                    log,
-                    "[AVB] {}",
-                    ltbox_core::i18n::tr("live_avb_no_partition_images_fallback")
-                );
+                live_tr!(log, "AVB", "live_avb_no_partition_images_fallback");
                 // Re-sign a copy: the picked vbmeta is the user's only original.
                 let resigned = std::fs::copy(input, &output)
                     .map_err(|e| e.to_string())
@@ -518,13 +485,11 @@ pub(crate) fn advanced_file_worker(
                         error = error
                     ));
                 }
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[AVB] {}",
-                    tr_args!(
-                        "live_avb_rebuilt_written",
-                        path = output.display().to_string()
-                    )
+                    "AVB",
+                    "live_avb_rebuilt_written",
+                    path = output.display().to_string()
                 );
             } else {
                 if partition_images.iter().any(|p| {
@@ -533,11 +498,7 @@ pub(crate) fn advanced_file_worker(
                         .map(|s| s.starts_with("vendor_boot"))
                         .unwrap_or(false)
                 }) {
-                    ltbox_core::live!(
-                        log,
-                        "[AVB] {}",
-                        ltbox_core::i18n::tr("live_avb_rebuild_warning")
-                    );
+                    live_tr!(log, "AVB", "live_avb_rebuild_warning");
                 }
                 let partition_image_refs: Vec<&std::path::Path> =
                     partition_images.iter().map(|p| p.as_path()).collect();
@@ -546,23 +507,19 @@ pub(crate) fn advanced_file_worker(
                     .map(|p| p.file_name().and_then(|s| s.to_str()).unwrap_or(""))
                     .collect::<Vec<_>>()
                     .join(", ");
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[AVB] {}",
-                    tr_args!(
-                        "live_avb_rebuild_partition_images",
-                        count = partition_images.len().to_string(),
-                        names = partition_image_names
-                    )
+                    "AVB",
+                    "live_avb_rebuild_partition_images",
+                    count = partition_images.len().to_string(),
+                    names = partition_image_names
                 );
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[AVB] {}",
-                    tr_args!(
-                        "live_avb_rebuild_key_alg",
-                        key = key_spec,
-                        alg = alg.unwrap_or("(from original vbmeta)")
-                    )
+                    "AVB",
+                    "live_avb_rebuild_key_alg",
+                    key = key_spec,
+                    alg = alg.unwrap_or("(from original vbmeta)")
                 );
                 if let Err(e) = ltbox_patch::avb::rebuild_vbmeta_with_partition_descriptors(
                     &output,
@@ -573,22 +530,21 @@ pub(crate) fn advanced_file_worker(
                 ) {
                     return Err(tr_args!("err_vbmeta_rebuild_failed", error = e.to_string()));
                 }
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[AVB] {}",
-                    tr_args!(
-                        "live_avb_rebuilt_written",
-                        path = output.display().to_string()
-                    )
+                    "AVB",
+                    "live_avb_rebuilt_written",
+                    path = output.display().to_string()
                 );
             }
             ltbox_core::live!(log, "[AVB] {}", phases.marker(3));
         }
     }
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Advanced] {}",
-        tr_args!("live_advanced_completed", action = action_label)
+        "Advanced",
+        "live_advanced_completed",
+        action = action_label
     );
     Ok(log)
 }

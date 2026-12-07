@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
-use ltbox_core::i18n::tr;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr};
 
 use crate::boot;
 use crate::skroot::patch_bytes::PatchBytes;
@@ -28,7 +27,7 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
     let boot_in = work_dir.join("boot.img");
     let kernel_path = work_dir.join("kernel");
 
-    ltbox_core::live!(log, "[SKRoot] {}", tr("log_skroot_unpack_boot"));
+    live_tr!(log, "SKRoot", "log_skroot_unpack_boot");
     boot::unpack(&boot_in, work_dir)?;
     if !kernel_path.exists() {
         return Err(LtboxError::Patch(
@@ -39,23 +38,21 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
     let mut kernel = fs::read(&kernel_path)?;
     let plan = build_core_patch_plan(&kernel)
         .map_err(|e| LtboxError::Patch(format!("SKRoot patch plan: {e}")))?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[SKRoot] {}",
-        tr_args!(
-            "log_skroot_patch_plan",
-            version = plan.version.clone(),
-            writes = plan.writes.len().to_string(),
-            root_key_addr = format!("0x{:x}", plan.root_key_addr),
-        )
+        "SKRoot",
+        "log_skroot_patch_plan",
+        version = plan.version.clone(),
+        writes = plan.writes.len().to_string(),
+        root_key_addr = format!("0x{:x}", plan.root_key_addr)
     );
 
-    ltbox_core::live!(log, "[SKRoot] {}", tr("log_skroot_patch_kernel"));
+    live_tr!(log, "SKRoot", "log_skroot_patch_kernel");
     apply_kernel_writes(&mut kernel, &plan)?;
     let root_key = generate_root_key()?;
     write_root_key(&mut kernel, plan.root_key_addr, &root_key)?;
     fs::write(&kernel_path, &kernel)?;
-    ltbox_core::live!(log, "[SKRoot] {}", tr("log_skroot_repack_boot"));
+    live_tr!(log, "SKRoot", "log_skroot_repack_boot");
     boot::repack("boot.img", work_dir)?;
     let new_boot = work_dir.join("new-boot.img");
     if !new_boot.exists() {
@@ -63,7 +60,7 @@ pub fn patch_boot(work_dir: &Path, log: &mut Vec<String>) -> Result<SkrootPatche
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    ltbox_core::live!(log, "[SKRoot] {}", tr("log_patch_complete"));
+    live_tr!(log, "SKRoot", "log_patch_complete");
     Ok(SkrootPatchedBoot {
         image: new_boot,
         root_key,

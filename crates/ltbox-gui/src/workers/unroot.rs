@@ -5,7 +5,7 @@ use crate::{
     ConnectionStatus, PhaseReporter, UnrootType, find_edl_loader, open_edl_session,
     transition_to_edl,
 };
-use ltbox_core::{i18n::tr, live, tr_args};
+use ltbox_core::{i18n::tr, live, live_tr, tr_args};
 
 use std::path::{Path, PathBuf};
 
@@ -120,13 +120,11 @@ pub(crate) fn unroot_worker(
             .or_else(|| dir.parent().and_then(find_edl_loader))
             .ok_or_else(|| tr_args!("err_unroot_loader_missing_under", path = dir.display()))?,
     };
-    live!(
+    live_tr!(
         log,
-        "[Unroot] {}",
-        tr_args!(
-            "live_unroot_loader_path",
-            path = loader.display().to_string()
-        )
+        "Unroot",
+        "live_unroot_loader_path",
+        path = loader.display().to_string()
     );
 
     // The root image + vbmeta resolve through the static LUN map; GPT-by-name reads the slot's start
@@ -145,26 +143,22 @@ pub(crate) fn unroot_worker(
         .transpose()
         .map_err(|e| e.to_string())?;
     if vbmeta_path.is_some() {
-        live!(
+        live_tr!(
             log,
-            "[Unroot] {}",
-            tr_args!(
-                "log_unroot_lun_resolved",
-                root_image_label = root_image_label,
-                root_image_lun = root_image_lun,
-                vbm_label = vbm_label,
-                vbm_lun = vbm_lun.ok_or_else(|| tr("err_unroot_vbmeta_missing"))?,
-            )
+            "Unroot",
+            "log_unroot_lun_resolved",
+            root_image_label = root_image_label,
+            root_image_lun = root_image_lun,
+            vbm_label = vbm_label,
+            vbm_lun = vbm_lun.ok_or_else(|| tr("err_unroot_vbmeta_missing"))?
         );
     } else {
-        live!(
+        live_tr!(
             log,
-            "[Unroot] {}",
-            tr_args!(
-                "log_unroot_lun_resolved_root_only",
-                root_image_label = root_image_label,
-                root_image_lun = root_image_lun,
-            )
+            "Unroot",
+            "log_unroot_lun_resolved_root_only",
+            root_image_label = root_image_label,
+            root_image_lun = root_image_lun
         );
     }
 
@@ -180,7 +174,7 @@ pub(crate) fn unroot_worker(
     // pre-verification restore path is the correct one.
     let (root_image_path, vbmeta_path) =
         if ltbox_core::model::capabilities(&device_model).root_uses_gbl {
-            live!(log, "[Unroot] {}", tr("live_unroot_verify_skipped"));
+            live_tr!(log, "Unroot", "live_unroot_verify_skipped");
             (root_image_path, vbmeta_path)
         } else {
             match verify_against_device(
@@ -239,11 +233,7 @@ pub(crate) fn unroot_worker(
     session.reset_tolerant(&mut log);
     // The comparison dumps are scratch; a failed run keeps them for inspection.
     let _ = std::fs::remove_dir_all(ltbox_core::app_paths::work_dir_for("unroot_verify"));
-    live!(
-        log,
-        "[Unroot] {}",
-        ltbox_core::i18n::tr("live_image_flash_completed")
-    );
+    live_tr!(log, "Unroot", "live_image_flash_completed");
     Ok(log)
 }
 
@@ -373,10 +363,11 @@ fn verify_against_device(
     std::fs::create_dir_all(&work_dir)
         .map_err(|error| tr_args!("err_arb_work_dir_failed", error = error))?;
 
-    live!(
+    live_tr!(
         log,
-        "[Unroot] {}",
-        tr_args!("live_unroot_verify_dump", label = device_label)
+        "Unroot",
+        "live_unroot_verify_dump",
+        label = device_label
     );
     let device_info = super::flash::dump_avb_info(session, &device_label, lun, &work_dir, log)
         .map_err(|error| {
@@ -413,14 +404,12 @@ fn verify_against_device(
             ));
         }
         UnrootPrep::FlashAsIs => {
-            live!(
+            live_tr!(
                 log,
-                "[Unroot] {}",
-                tr_args!(
-                    "live_unroot_verify_match",
-                    label = device_label,
-                    index = device_info.rollback_index.to_string()
-                )
+                "Unroot",
+                "live_unroot_verify_match",
+                label = device_label,
+                index = device_info.rollback_index.to_string()
             );
             None
         }
@@ -444,10 +433,11 @@ fn verify_against_device(
     };
     let owner_src = vbmeta_path.ok_or_else(|| tr("err_unroot_vbmeta_missing"))?;
     let owner_label = format!("{}{slot}", owner.partition_base());
-    live!(
+    live_tr!(
         log,
-        "[Unroot] {}",
-        tr_args!("live_unroot_verify_dump", label = owner_label)
+        "Unroot",
+        "live_unroot_verify_dump",
+        label = owner_label
     );
     let device_owner = super::flash::dump_avb_info(
         session,
@@ -482,15 +472,13 @@ fn patch_root_rollback(
     log: &mut Vec<String>,
 ) -> Result<PathBuf, String> {
     let base = target.partition_base();
-    live!(
+    live_tr!(
         log,
-        "[Unroot] {}",
-        tr_args!(
-            "live_unroot_rollback_patch",
-            image = target.filename(),
-            from = image_info.rollback_index.to_string(),
-            to = target_index.to_string()
-        )
+        "Unroot",
+        "live_unroot_rollback_patch",
+        image = target.filename(),
+        from = image_info.rollback_index.to_string(),
+        to = target_index.to_string()
     );
     let patched = work_dir.join(target.filename());
     let patch_failed = |error: String| {
@@ -605,10 +593,11 @@ fn reconcile_owner(
                 error = e
             )
         })?;
-        live!(
+        live_tr!(
             log,
-            "[Unroot] {}",
-            tr_args!("live_unroot_vbmeta_rebuilt", image = owner.filename())
+            "Unroot",
+            "live_unroot_vbmeta_rebuilt",
+            image = owner.filename()
         );
     } else {
         // Keep the unsigned-owner copy policy used by Root.
@@ -616,15 +605,13 @@ fn reconcile_owner(
     }
     if let Some(index) = index {
         let key = key.ok_or_else(|| failed("unsigned image".into()))?;
-        live!(
+        live_tr!(
             log,
-            "[Unroot] {}",
-            tr_args!(
-                "live_unroot_rollback_patch",
-                image = owner.filename(),
-                from = info.rollback_index,
-                to = index
-            )
+            "Unroot",
+            "live_unroot_rollback_patch",
+            image = owner.filename(),
+            from = info.rollback_index,
+            to = index
         );
         // Re-sign metadata in place: never add a hash footer to a mixed owner.
         avb::resign_image(&output, key, &info.algorithm, Some(index))

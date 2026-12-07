@@ -10,8 +10,7 @@ use fs_err as fs;
 
 use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::{GitHubClient, WorkflowArtifact};
-use ltbox_core::i18n::tr;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
 use super::apatch::{download_apatch_payload_nightly, download_apatch_release_payload};
 use super::apk::{
@@ -42,15 +41,13 @@ fn download_ksu_manager_apk_release(
     let (tag, assets) = client.selected_release_assets(release_tag)?;
     let (name, url) = select_manager_asset(&assets, ksu_manager_stable_preferences(provider))
         .ok_or_else(|| LtboxError::Download(format!("No manager APK artifact on latest {repo}")))?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[KSU] {}",
-        tr_args!(
-            "log_release_latest_asset",
-            repo = repo,
-            tag = tag,
-            name = name
-        )
+        "KSU",
+        "log_release_latest_asset",
+        repo = repo,
+        tag = tag,
+        name = name
     );
     let asset_path = work_dir.join(&name);
     download_to_file(&url, &asset_path, log)?;
@@ -84,14 +81,12 @@ fn download_ksu_manager_apk_nightly(
                 ))
             },
         )?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[KSU] {}",
-        tr_args!(
-            "log_nightly_artifact",
-            repo = repo,
-            artifact = artifact_name
-        )
+        "KSU",
+        "log_nightly_artifact",
+        repo = repo,
+        artifact = artifact_name
     );
     fetch_nightly_apk_outer_zip(
         "KSU",
@@ -128,15 +123,13 @@ fn download_skroot_manager_apk(
     let (tag, assets) = client.latest_release_assets()?;
     let (name, url) = select_skroot_manager_asset(&assets)
         .ok_or_else(|| LtboxError::Download(format!("No SKRoot Lite APK on latest {repo}")))?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[SKRoot] {}",
-        tr_args!(
-            "log_release_latest_asset",
-            repo = repo,
-            tag = tag,
-            name = name
-        )
+        "SKRoot",
+        "log_release_latest_asset",
+        repo = repo,
+        tag = tag,
+        name = name
     );
     let asset_path = work_dir.join(&name);
     download_to_file(&url, &asset_path, log)?;
@@ -162,7 +155,7 @@ pub fn stage_root_manager_apk(
         return if extract_first_apk_from_zip(kernel_zip, &manager_apk, "GKI", log)? {
             Ok(Some(manager_apk))
         } else {
-            ltbox_core::live!(log, "[GKI] {}", tr("log_gki_no_manager_apk"));
+            live_tr!(log, "GKI", "log_gki_no_manager_apk");
             Ok(None)
         };
     }
@@ -184,10 +177,11 @@ pub fn stage_root_manager_apk(
                     LtboxError::Patch("Magisk forks require a local APK — none supplied".into())
                 })?;
                 copy_apk_to(src, &manager_apk)?;
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Magisk] {}",
-                    tr_args!("log_magisk_staged_fork_apk", path = manager_apk.display())
+                    "Magisk",
+                    "log_magisk_staged_fork_apk",
+                    path = manager_apk.display()
                 );
             }
             (_, RootVersion::Stable) => {
@@ -249,10 +243,11 @@ pub fn stage_root_manager_apk(
                 }
             }
             copy_apk_to(&apk_path, &manager_apk)?;
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[APatch] {}",
-                tr_args!("log_staged_manager_apk", path = manager_apk.display())
+                "APatch",
+                "log_staged_manager_apk",
+                path = manager_apk.display()
             );
         }
         RootFamily::Skroot => {
@@ -517,10 +512,11 @@ fn verify_nightly_artifact_zip(
             )))
         }
         Ok(ArtifactDigestStatus::Skipped) => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[KSU] {}",
-                tr_args!("log_ksu_artifact_hash_skipped", artifact = artifact_name)
+                "KSU",
+                "log_ksu_artifact_hash_skipped",
+                artifact = artifact_name
             );
             Ok(())
         }
@@ -795,11 +791,7 @@ pub(super) fn download_ksu_release_payload(
         .ok_or_else(|| LtboxError::Patch(format!("Unknown KSU provider: {provider:?}")))?;
     let client = GitHubClient::new(repo)?;
     let (tag, assets) = client.selected_release_assets(release_tag)?;
-    ltbox_core::live!(
-        log,
-        "[KSU] {}",
-        tr_args!("log_ksu_latest_release", tag = tag)
-    );
+    live_tr!(log, "KSU", "log_ksu_latest_release", tag = tag);
 
     // Release assets are named by GKI branch and `major.minor`
     // (`android15-6.6_kernelsu.ko`), so drop the patch level from kver.
@@ -818,10 +810,11 @@ pub(super) fn download_ksu_release_payload(
             .and_then(|name| assets.iter().find(|(n, _)| n == &name).cloned())
     });
     if let Some((ko_name, ko_url)) = release_ko.as_ref() {
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[KSU] {}",
-            tr_args!("log_ksu_downloading_lkm_release_asset", name = ko_name)
+            "KSU",
+            "log_ksu_downloading_lkm_release_asset",
+            name = ko_name
         );
         let ko_path = staging_dir.join("kernelsu.ko");
         if ko_name.ends_with(".zip") {
@@ -899,13 +892,11 @@ pub(super) fn download_ksu_release_payload(
                     format!("run {run_id} artifacts: {artifact_names:?}"),
                 )
             })?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[KSU] {}",
-            tr_args!(
-                "log_ksu_downloading_lkm_workflow_artifact",
-                name = ko_artifact
-            )
+            "KSU",
+            "log_ksu_downloading_lkm_workflow_artifact",
+            name = ko_artifact
         );
         nightly_artifact_id(&artifacts, repo, run_id, &ko_artifact)
             .and_then(|artifact_id| {
@@ -934,10 +925,11 @@ pub(super) fn download_ksu_release_payload(
         repo,
         nightly_artifact_id(&artifacts, repo, run_id, &ksuinit_artifact)?,
     );
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[KSU] {}",
-        tr_args!("log_ksu_downloading_ksuinit", name = ksuinit_artifact)
+        "KSU",
+        "log_ksu_downloading_ksuinit",
+        name = ksuinit_artifact
     );
     let tmp_zip = staging_dir.join(format!("{ksuinit_artifact}.zip"));
     download_to_file(&nightly_url, &tmp_zip, log)?;
@@ -979,11 +971,7 @@ pub(super) fn download_ksu_release_payload(
     drop(entry);
     let _ = fs::remove_file(&tmp_zip);
     validate_arm64_elf(&init_path, false)?;
-    ltbox_core::live!(
-        log,
-        "[KSU] {}",
-        tr_args!("log_ksu_staged_init_lkm", bytes = copied)
-    );
+    live_tr!(log, "KSU", "log_ksu_staged_init_lkm", bytes = copied);
     Ok(())
 }
 
@@ -1027,10 +1015,11 @@ pub fn download_ksu_payload_nightly(
             "{repo} run {run_id}: no *_kernelsu.ko artifact matching kernel {kver} (artifacts={artifact_names:?})"
         ))
     })?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[KSU] {}",
-        tr_args!("log_ksu_nightly_lkm_artifact", artifact = ko_artifact)
+        "KSU",
+        "log_ksu_nightly_lkm_artifact",
+        artifact = ko_artifact
     );
     download_ksu_ko_artifact(
         repo,
@@ -1047,10 +1036,11 @@ pub fn download_ksu_payload_nightly(
             "{repo} run {run_id}: no arm64-safe ksuinit artifact (got {artifact_names:?})"
         ))
     })?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[KSU] {}",
-        tr_args!("log_ksu_nightly_ksuinit_artifact", artifact = init_artifact)
+        "KSU",
+        "log_ksu_nightly_ksuinit_artifact",
+        artifact = init_artifact
     );
     let init_zip_path = staging_dir.join("ksu_nightly_init.zip");
     let init_url = nightly_artifact_url(
@@ -1092,7 +1082,7 @@ pub fn download_ksu_payload_nightly(
     }
     let _ = fs::remove_file(&init_zip_path);
     validate_arm64_elf(&staging_dir.join("init"), false)?;
-    ltbox_core::live!(log, "[KSU] {}", tr("log_ksu_staged_nightly_init"));
+    live_tr!(log, "KSU", "log_ksu_staged_nightly_init");
     Ok(run_id)
 }
 

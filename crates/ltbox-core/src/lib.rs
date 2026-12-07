@@ -49,21 +49,29 @@ macro_rules! live_debug {
     }};
 }
 
+/// [`live!`] with a translated line: `live_tr!(log, "Driver", "key", name = value)`
+/// logs `[Driver] <text>`. Key and placeholders are those of [`tr_args!`].
+#[macro_export]
+macro_rules! live_tr {
+    ($log:expr, $tag:literal, $($tr:tt)+) => {
+        $crate::live!($log, concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
+    };
+}
+
+/// [`live_debug!`] counterpart of [`live_tr!`].
+#[macro_export]
+macro_rules! live_debug_tr {
+    ($log:expr, $tag:literal, $($tr:tt)+) => {
+        $crate::live_debug!($log, concat!("[", $tag, "] {}"), $crate::tr_args!($($tr)+))
+    };
+}
+
 /// Translate `$key` and substitute `{name}` placeholders from `name = value`
 /// pairs. Each value is formatted with `Display`; pre-format floats yourself
 /// (`format!("{x:.1}")`).
 ///
 /// ```ignore
-/// live!(
-///     log,
-///     "[Driver] {}",
-///     tr_args!(
-///         "live_driver_progress_pct",
-///         name = display_name,
-///         pct = format!("{pct:>3}"),
-///         downloaded = format!("{dl_mb:.1}"),
-///     )
-/// );
+/// tr_args!("live_driver_progress_pct", name = display_name, pct = format!("{pct:>3}"))
 /// ```
 #[macro_export]
 macro_rules! tr_args {

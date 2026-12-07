@@ -11,7 +11,7 @@ use fs_err as fs;
 
 use ltbox_core::github::GitHubClient;
 use ltbox_core::i18n::tr;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr};
 
 use crate::{avb, gki, key_map};
 
@@ -41,24 +41,18 @@ fn resolve_signing_key(
     match key_map::key_spec_for_signed_pubkey(pubkey_sha1) {
         Ok(Some(spec)) => {
             let sha = pubkey_sha1.unwrap_or("").trim();
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[AVB] {}",
-                tr_args!(
-                    "log_avb_signing_key",
-                    image = image_name,
-                    sha1 = sha,
-                    key = spec
-                )
+                "AVB",
+                "log_avb_signing_key",
+                image = image_name,
+                sha1 = sha,
+                key = spec
             );
             Ok(Some(spec.to_string()))
         }
         Ok(None) => {
-            ltbox_core::live!(
-                log,
-                "[AVB] {}",
-                tr_args!("log_avb_unsigned_skip_key", image = image_name)
-            );
+            live_tr!(log, "AVB", "log_avb_unsigned_skip_key", image = image_name);
             Ok(None)
         }
         Err(sha) => Err(LtboxError::Avb(key_map::unresolved_signing_key_error(
@@ -306,16 +300,14 @@ pub(super) fn resolve_nightly_run(
 
     let run_id = match manual_run_id {
         Some(id) => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Nightly] {}",
-                tr_args!(
-                    "log_nightly_validating_manual",
-                    repo = repo,
-                    id = id,
-                    workflow = workflow_file,
-                    branch = branch,
-                )
+                "Nightly",
+                "log_nightly_validating_manual",
+                repo = repo,
+                id = id,
+                workflow = workflow_file,
+                branch = branch
             );
             if !client.workflow_run_matches(id, workflow_file, Some(branch))? {
                 return Err(LtboxError::Patch(format!(
@@ -325,15 +317,13 @@ pub(super) fn resolve_nightly_run(
             id
         }
         None => {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Nightly] {}",
-                tr_args!(
-                    "log_nightly_auto_detect",
-                    repo = repo,
-                    workflow = workflow_file,
-                    branch = branch,
-                )
+                "Nightly",
+                "log_nightly_auto_detect",
+                repo = repo,
+                workflow = workflow_file,
+                branch = branch
             );
             client
                 .latest_successful_run(workflow_file, Some(branch))?
@@ -344,10 +334,12 @@ pub(super) fn resolve_nightly_run(
                 })?
         }
     };
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Nightly] {}",
-        tr_args!("log_nightly_using_run_id", repo = repo, id = run_id)
+        "Nightly",
+        "log_nightly_using_run_id",
+        repo = repo,
+        id = run_id
     );
     Ok((repo, run_id))
 }
@@ -473,7 +465,7 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
                     }
                 }
             }
-            ltbox_core::live!(log, "[Magisk] {}", tr("log_magisk_extracting_payload"));
+            live_tr!(log, "Magisk", "log_magisk_extracting_payload");
             crate::magisk::extract_apk_payload(&apk_path, &cfg.work_dir)?;
         }
         RootFamily::KernelSU => {
@@ -503,7 +495,7 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
             }
             match cfg.version {
                 RootVersion::Stable => {
-                    ltbox_core::live!(log, "[KSU] {}", tr("log_ksu_fetching_stable"));
+                    live_tr!(log, "KSU", "log_ksu_fetching_stable");
                     ksu::download_ksu_release_payload(
                         cfg.provider,
                         cfg.release_tag.as_deref(),
@@ -514,15 +506,13 @@ pub fn stage_root_payload(cfg: &RootPipelineConfig, log: &mut Vec<String>) -> Re
                     )?;
                 }
                 RootVersion::Nightly => {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[KSU] {}",
-                        tr_args!(
-                            "log_ksu_fetching_nightly",
-                            run_id = cfg
-                                .nightly_run_id
-                                .map_or_else(|| tr("log_value_auto"), |id| id.to_string()),
-                        )
+                        "KSU",
+                        "log_ksu_fetching_nightly",
+                        run_id = cfg
+                            .nightly_run_id
+                            .map_or_else(|| tr("log_value_auto"), |id| id.to_string())
                     );
                     download_ksu_payload_nightly(
                         cfg.provider,
@@ -625,19 +615,21 @@ pub fn build_patched_artifacts(
         let kernel_zip = cfg.gki_kernel_zip.as_ref().ok_or_else(|| {
             LtboxError::Patch("GKI mode requires a custom kernel zip — none supplied".into())
         })?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[GKI] {}",
-            tr_args!("log_gki_kernel_zip", path = kernel_zip.display())
+            "GKI",
+            "log_gki_kernel_zip",
+            path = kernel_zip.display()
         );
         (gki::patch_boot(&cfg.work_dir, kernel_zip, log)?, None)
     } else {
         match cfg.family {
             RootFamily::Magisk => {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Magisk] {}",
-                    tr_args!("log_magisk_patching_image", image = stock_filename)
+                    "Magisk",
+                    "log_magisk_patching_image",
+                    image = stock_filename
                 );
                 (
                     crate::magisk::patch_root_image(
@@ -650,11 +642,7 @@ pub fn build_patched_artifacts(
                 )
             }
             RootFamily::KernelSU => {
-                ltbox_core::live!(
-                    log,
-                    "[KSU] {}",
-                    tr_args!("log_ksu_patching_image", image = stock_filename)
-                );
+                live_tr!(log, "KSU", "log_ksu_patching_image", image = stock_filename);
                 (
                     crate::ksu::patch_root_image(&cfg.work_dir, cfg.root_image_target, log)?,
                     None,
@@ -662,14 +650,12 @@ pub fn build_patched_artifacts(
             }
             RootFamily::APatch => {
                 let folkpatch = cfg.provider == RootProvider::FolkPatch;
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[APatch] {}",
-                    tr_args!(
-                        "log_apatch_patching_boot",
-                        kpm_count = cfg.kpm_paths.len(),
-                        superkey_len = if folkpatch { 0 } else { cfg.superkey.len() },
-                    )
+                    "APatch",
+                    "log_apatch_patching_boot",
+                    kpm_count = cfg.kpm_paths.len(),
+                    superkey_len = if folkpatch { 0 } else { cfg.superkey.len() }
                 );
                 (
                     if folkpatch {
@@ -697,14 +683,12 @@ pub fn build_patched_artifacts(
         fs::remove_file(&final_root_image).ok();
     }
     fs::rename(&patched_root_image, &final_root_image)?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Root] {}",
-        ltbox_core::tr_args!(
-            "log_root_patched",
-            image = stock_filename,
-            path = final_root_image.display()
-        )
+        "Root",
+        "log_root_patched",
+        image = stock_filename,
+        path = final_root_image.display()
     );
 
     // The caller must resolve the active slot (`controller::poll_active_slot`).
@@ -737,10 +721,11 @@ pub fn build_patched_artifacts(
             .is_some_and(|key| !key.trim().is_empty());
     let root_image_key = if preserve_stock {
         avb::preserve_stock_vbmeta(&stock_root_image_src, &final_root_image)?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[AVB] {}",
-            tr_args!("log_avb_preserved_stock_vbmeta", image = stock_filename)
+            "AVB",
+            "log_avb_preserved_stock_vbmeta",
+            image = stock_filename
         );
         None
     } else {
@@ -751,16 +736,14 @@ pub fn build_patched_artifacts(
             key.as_deref(),
             Some(stock_info.rollback_index),
         )?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[AVB] {}",
-            tr_args!(
-                "log_avb_hash_footer_added",
-                image = stock_filename,
-                algorithm = stock_info.algorithm,
-                index = stock_info.rollback_index,
-                key = key.as_deref().unwrap_or(&tr("log_value_unsigned"))
-            )
+            "AVB",
+            "log_avb_hash_footer_added",
+            image = stock_filename,
+            algorithm = stock_info.algorithm,
+            index = stock_info.rollback_index,
+            key = key.as_deref().unwrap_or(&tr("log_value_unsigned"))
         );
         key
     };
@@ -785,13 +768,11 @@ pub fn build_patched_artifacts(
         // by key, not digest, so same-key re-signing keeps it valid. There is
         // nothing to rebuild and no vbmeta dump.
         if !rebuild_vbmeta {
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[AVB] {}",
-                tr_args!(
-                    "log_avb_vbmeta_chained_untouched",
-                    partition = cfg.root_image_target.partition_base()
-                )
+                "AVB",
+                "log_avb_vbmeta_chained_untouched",
+                partition = cfg.root_image_target.partition_base()
             );
             (None, None)
         } else {
@@ -813,30 +794,26 @@ pub fn build_patched_artifacts(
                         cfg.root_image_target.partition_base(),
                         key,
                     )?;
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[AVB] {}",
-                        tr_args!(
-                            "log_avb_rebuilt_vbmeta_from_partition_image",
-                            image = owner_name,
-                            root_image = stock_filename,
-                            path = final_vbmeta.display(),
-                            key = key
-                        ),
+                        "AVB",
+                        "log_avb_rebuilt_vbmeta_from_partition_image",
+                        image = owner_name,
+                        root_image = stock_filename,
+                        path = final_vbmeta.display(),
+                        key = key
                     );
                 }
                 None => {
                     // Unsigned vbmeta is copied as is; a stale Hash/Hashtree
                     // descriptor is fine because NONE-algorithm vbmeta is not verified.
                     fs::copy(&vbmeta_src, &final_vbmeta)?;
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[AVB] {}",
-                        tr_args!(
-                            "log_avb_vbmeta_unsigned_copied",
-                            image = owner_name,
-                            path = final_vbmeta.display()
-                        ),
+                        "AVB",
+                        "log_avb_vbmeta_unsigned_copied",
+                        image = owner_name,
+                        path = final_vbmeta.display()
                     );
                 }
             }

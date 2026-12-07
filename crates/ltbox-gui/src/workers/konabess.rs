@@ -5,7 +5,7 @@ use crate::{
     ConnectionStatus, KonaBessPrepared, LiveLabels, PhaseReporter, open_edl_session,
     prepare_canoe_efisp, provision_canoe_efisp, transition_to_edl,
 };
-use ltbox_core::{live, tr_args};
+use ltbox_core::{live, live_tr, tr_args};
 use ltbox_patch::konabess::{GpuTable, KonaBessAvbOutput, KonaBessBuildStage, VendorBootDtbInfo};
 use std::path::{Path, PathBuf};
 
@@ -181,14 +181,12 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
             .and_then(|info| ltbox_patch::avb::build_fingerprint(&info));
         let identity = image_identity(fingerprint.as_deref(), self.device_model);
         if let (Some(model), Some(fp)) = (identity.unidentified_as, fingerprint.as_deref()) {
-            live!(
+            live_tr!(
                 log,
-                "[KonaBess] {}",
-                tr_args!(
-                    "live_image_fingerprint_unidentified",
-                    fingerprint = fp,
-                    model = model
-                )
+                "KonaBess",
+                "live_image_fingerprint_unidentified",
+                fingerprint = fp,
+                model = model
             );
         }
         let image_capabilities = identity.capabilities;
@@ -323,11 +321,7 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
         fingerprint.as_deref(),
         Some(&slot_suffix),
     ) {
-        live!(
-            log,
-            "[Backup] {}",
-            ltbox_core::tr_args!("log_backup_manifest_failed", error = error)
-        );
+        live_tr!(log, "Backup", "log_backup_manifest_failed", error = error);
     }
 
     Ok((
@@ -607,11 +601,7 @@ fn execute_flash<B: KonaBessFlashBackend>(
     live!(log, "[KonaBess] {}", phases.marker(7));
     backend.reboot(log);
     // Not the firmware label: this run wrote vendor_boot and vbmeta.
-    live!(
-        log,
-        "[KonaBess] {}",
-        ltbox_core::i18n::tr("live_image_flash_completed")
-    );
+    live_tr!(log, "KonaBess", "live_image_flash_completed");
     Ok(())
 }
 
@@ -665,14 +655,12 @@ pub(crate) fn konabess_flash_worker(
         if !ltbox_core::model::capabilities(model).konabess {
             return Err(tr_args!("model_unsupported", model = model));
         }
-        live!(
+        live_tr!(
             log,
-            "[KonaBess] {}",
-            tr_args!(
-                "live_image_fingerprint_unidentified",
-                fingerprint = fp,
-                model = model
-            )
+            "KonaBess",
+            "live_image_fingerprint_unidentified",
+            fingerprint = fp,
+            model = model
         );
     }
     let gbl_verified = identity

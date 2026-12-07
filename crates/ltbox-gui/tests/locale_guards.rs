@@ -388,6 +388,26 @@ fn rust_tokens(source: &str) -> Vec<RustToken<'_>> {
     tokens
 }
 
+/// Index of the token before argument `count` of the call opened at `open`
+/// (the `(` itself for the first argument, else the preceding comma).
+fn skip_arguments(tokens: &[RustToken<'_>], open: usize, count: usize) -> Option<usize> {
+    let mut at = open;
+    let mut nesting = 0;
+    for _ in 0..count {
+        loop {
+            at += 1;
+            match tokens.get(at)?.kind {
+                RustTokenKind::Punct(b'(' | b'[' | b'{') => nesting += 1,
+                RustTokenKind::Punct(b',') if nesting == 0 => break,
+                RustTokenKind::Punct(b')' | b']' | b'}') if nesting == 0 => return None,
+                RustTokenKind::Punct(b')' | b']' | b'}') => nesting -= 1,
+                _ => {}
+            }
+        }
+    }
+    Some(at)
+}
+
 fn collect_called_literals<'a>(tokens: &'a [RustToken<'a>], open: usize) -> Vec<RustToken<'a>> {
     let mut literals = Vec::new();
     let mut nesting = 0;
@@ -467,15 +487,15 @@ fn scan_production_translation_sources() -> TranslationSourceScan {
             let RustTokenKind::Ident(name) = token.kind else {
                 continue;
             };
-            let (open_offset, is_translation_call) = match name {
-                "tr" => (1, true),
-                "tr_args" => (2, true),
-                "t" if relative.starts_with("crates/ltbox-gui/src/") => (1, true),
-                _ => (0, false),
+            // (is a macro, arguments before the key)
+            let (is_macro, key_argument) = match name {
+                "tr" => (false, 0),
+                "tr_args" => (true, 0),
+                "live_tr" | "live_debug_tr" => (true, 2),
+                "t" if relative.starts_with("crates/ltbox-gui/src/") => (false, 0),
+                _ => continue,
             };
-            if !is_translation_call {
-                continue;
-            }
+            let open_offset = 1 + usize::from(is_macro);
             let Some(RustToken {
                 kind: RustTokenKind::Punct(b'('),
                 ..
@@ -483,7 +503,7 @@ fn scan_production_translation_sources() -> TranslationSourceScan {
             else {
                 continue;
             };
-            if name == "tr_args"
+            if is_macro
                 && !matches!(
                     tokens.get(index + 1),
                     Some(RustToken {
@@ -494,8 +514,11 @@ fn scan_production_translation_sources() -> TranslationSourceScan {
             {
                 continue;
             }
+            let Some(key_start) = skip_arguments(&tokens, index + open_offset, key_argument) else {
+                continue;
+            };
 
-            for literal in collect_called_literals(&tokens, index + open_offset) {
+            for literal in collect_called_literals(&tokens, key_start) {
                 let RustTokenKind::StringLiteral(key) = literal.kind else {
                     unreachable!();
                 };

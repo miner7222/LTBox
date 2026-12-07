@@ -4,6 +4,7 @@ use super::{
     EdlError, EdlSession, QdlChan, Result, begin_partition_progress, padded_transfer_bytes,
     update_flash_progress,
 };
+use ltbox_core::{live_debug_tr, live_tr};
 use std::fs::File;
 use std::path::Path;
 
@@ -154,14 +155,12 @@ impl EdlSession {
                         request.label
                     )));
                 }
-                ltbox_core::live_debug!(
+                live_debug_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_lookup_partition",
-                        part = request.label,
-                        lun = request.lun
-                    )
+                    "EDL",
+                    "log_edl_lookup_partition",
+                    part = request.label,
+                    lun = request.lun
                 );
                 let config = self.dev.fh_config();
                 if config.storage_sector_size == 0
@@ -225,20 +224,18 @@ impl EdlSession {
                 })?;
             begin_partition_progress(request.label, transfer_bytes, false);
             let mut last_percent = None;
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[EDL] {}",
-                ltbox_core::tr_args!(
-                    "log_edl_flash_image",
-                    part = request.label,
-                    path = request
-                        .image
-                        .expect("prepared write has an image")
-                        .display(),
-                    size = ltbox_core::log_format::bytes(image.file_len),
-                    sectors = image.num_sectors,
-                    lun = request.lun
-                )
+                "EDL",
+                "log_edl_flash_image",
+                part = request.label,
+                path = request
+                    .image
+                    .expect("prepared write has an image")
+                    .display(),
+                size = ltbox_core::log_format::bytes(image.file_len),
+                sectors = image.num_sectors,
+                lun = request.lun
             );
             qdl::firehose_program_storage_with_callbacks(
                 &mut self.dev,
@@ -257,11 +254,7 @@ impl EdlSession {
                 partition: request.label.to_string(),
                 source: EdlError::Session(format!("Partition write failed: {error}")),
             })?;
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_flashed", part = request.label)
-            );
+            live_tr!(log, "EDL", "log_edl_flashed", part = request.label);
         }
         Ok(())
     }

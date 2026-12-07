@@ -13,8 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ltbox_core::github::GitHubClient;
-use ltbox_core::i18n::tr;
-use ltbox_core::{live, tr_args};
+use ltbox_core::{live, live_tr, tr_args};
 
 use crate::software_fix::escape_powershell_single_quoted;
 
@@ -558,7 +557,7 @@ fn installed_inf_driver_version(spec: WindowsDriverSpec) -> Option<String> {
 
 /// Download the host-arch installer for the active driver mode and run it elevated.
 pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
-    live!(log, "[Driver] {}", tr("live_driver_fetch_meta"));
+    live_tr!(log, "Driver", "live_driver_fetch_meta");
     let spec = driver_spec(qcom_driver_mode());
     let asset_name = arch_installer_asset(spec);
     let SelectedRelease { tag, source } = fetch_latest_win_release()?;
@@ -572,13 +571,11 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
                 version,
             });
 
-    live!(
+    live_tr!(
         log,
-        "[Driver] {}",
-        tr_args!(
-            "live_driver_asset",
-            name = &asset_label(asset_name, &source)
-        )
+        "Driver",
+        "live_driver_asset",
+        name = &asset_label(asset_name, &source)
     );
 
     // Exclusive, uniquely named temp dir: a predictable path would allow a
@@ -600,9 +597,9 @@ pub fn download_and_install(log: &mut Vec<String>) -> Result<()> {
             }
         }
         verify_qualcomm_authenticode(&exe_path, log)?;
-        live!(log, "[Driver] {}", tr("live_driver_running_installer"));
+        live_tr!(log, "Driver", "live_driver_running_installer");
         run_installer_elevated(&exe_path, fallback.as_ref(), log)?;
-        live!(log, "[Driver] {}", tr("live_driver_install_finished"));
+        live_tr!(log, "Driver", "live_driver_install_finished");
         Ok(())
     })();
     drop(tmp_dir);
@@ -739,7 +736,7 @@ fn run_installer_elevated(
         0 => Ok(()),
         // ERROR_CANCELLED — the user dismissed the UAC elevation prompt.
         1223 => {
-            live!(log, "[Driver] {}", tr("live_driver_install_cancelled"));
+            live_tr!(log, "Driver", "live_driver_install_cancelled");
             Err(DriverError::InstallCancelled)
         }
         other => {
@@ -757,11 +754,7 @@ fn run_installer_elevated(
             {
                 return run_pnputil_fallback(fallback, dotnet_utc_ticks(launched_at), other, log);
             }
-            live!(
-                log,
-                "[Driver] {}",
-                tr_args!("live_driver_installer_failed", exit = other)
-            );
+            live_tr!(log, "Driver", "live_driver_installer_failed", exit = other);
             Err(DriverError::InstallerFailed { exit_code: other })
         }
     }
@@ -775,17 +768,13 @@ fn run_pnputil_fallback(
     installer_exit: i32,
     log: &mut Vec<String>,
 ) -> Result<()> {
-    live!(
-        log,
-        "[Driver] {}",
-        tr("live_driver_installer_pnputil_fallback")
-    );
+    live_tr!(log, "Driver", "live_driver_installer_pnputil_fallback");
     let script = build_pnputil_fallback_script(fallback, launched_at);
     let out = run_elevated_powershell(&script)?;
     match out.status.code().unwrap_or(-1) {
         0 => Ok(()),
         1223 => {
-            live!(log, "[Driver] {}", tr("live_driver_install_cancelled"));
+            live_tr!(log, "Driver", "live_driver_install_cancelled");
             Err(DriverError::InstallCancelled)
         }
         code => {
@@ -802,10 +791,11 @@ fn run_pnputil_fallback(
                 code => format!("pnputil fallback: add-driver exited with code {code}"),
             };
             live!(log, "[Driver] {reason}");
-            live!(
+            live_tr!(
                 log,
-                "[Driver] {}",
-                tr_args!("live_driver_installer_failed", exit = installer_exit)
+                "Driver",
+                "live_driver_installer_failed",
+                exit = installer_exit
             );
             Err(DriverError::InstallerFailed {
                 exit_code: installer_exit,
@@ -1052,10 +1042,11 @@ fn download_with_progress(
     let progress_key = ltbox_core::live_sink::progress_key("driver-download");
     stream_with_progress(agent, url, out_path, log, move |log, event| match event {
         DownloadEvent::Start => {
-            live!(
+            live_tr!(
                 log,
-                "[Driver] {}",
-                tr_args!("live_driver_downloading", name = &display_name)
+                "Driver",
+                "live_driver_downloading",
+                name = &display_name
             );
         }
         DownloadEvent::ProgressPct {
@@ -1102,15 +1093,13 @@ fn download_with_progress(
             downloaded_mb,
             elapsed_s,
         } => {
-            live!(
+            live_tr!(
                 log,
-                "[Driver] {}",
-                tr_args!(
-                    "live_driver_dl_done",
-                    name = &display_name,
-                    size = ltbox_core::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
-                    elapsed = ltbox_core::log_format::elapsed(elapsed_s),
-                )
+                "Driver",
+                "live_driver_dl_done",
+                name = &display_name,
+                size = ltbox_core::log_format::decimal_bytes(downloaded_mb * 1_000_000.0),
+                elapsed = ltbox_core::log_format::elapsed(elapsed_s)
             );
         }
     })

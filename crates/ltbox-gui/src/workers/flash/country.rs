@@ -13,13 +13,11 @@ pub(crate) fn change_country_worker(
 ) -> Result<Vec<String>, String> {
     let mut log = Vec::new();
     live!(log, "[Country] {}", phases.marker(1));
-    live!(
+    live_tr!(
         log,
-        "[Country] {}",
-        tr_args!(
-            "live_flash_country_patch_target",
-            target = target_code.as_str()
-        )
+        "Country",
+        "live_flash_country_patch_target",
+        target = target_code.as_str()
     );
     // Create scratch + backup dirs BEFORE entering EDL: a setup failure here
     // must not strand the device in EDL before any session exists to reset it.
@@ -66,11 +64,7 @@ pub(crate) fn change_country_worker(
     }
     live!(log, "[Country] {}", phases.marker(5));
     session.reset_tolerant(&mut log);
-    live!(
-        log,
-        "[Country] {}",
-        ltbox_core::i18n::tr("live_country_change_done")
-    );
+    live_tr!(log, "Country", "live_country_change_done");
     ltbox_core::app_paths::clean_work_dirs();
     Ok(log)
 }

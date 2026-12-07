@@ -4,8 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ltbox_core::i18n::tr;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_debug_tr, live_tr};
 
 use crate::boot;
 use crate::root_pipeline::RootImageTarget;
@@ -66,11 +65,7 @@ pub fn patch_root_image(
         }
     }
 
-    ltbox_core::live_debug!(
-        log,
-        "[KSU] {}",
-        tr_args!("log_root_unpack_image", image = img_name)
-    );
+    live_debug_tr!(log, "KSU", "log_root_unpack_image", image = img_name);
     boot::unpack(&img_path, work_dir)?;
 
     let ramdisk_name = boot::root_ramdisk_name(work_dir)?;
@@ -86,13 +81,13 @@ pub fn patch_root_image(
     // images have no top-level init, so skip the rename there.
     let has_init = boot::cpio(work_dir, ramdisk_name, &["exists init"])?;
     if has_init == 0 {
-        ltbox_core::live_debug!(log, "[KSU] {}", tr("log_ksu_cpio_mv_init"));
+        live_debug_tr!(log, "KSU", "log_ksu_cpio_mv_init");
         boot::cpio_checked(work_dir, ramdisk_name, &["mv init init.real"])?;
     } else {
-        ltbox_core::live!(log, "[KSU] {}", tr("log_ksu_no_stock_init"));
+        live_tr!(log, "KSU", "log_ksu_no_stock_init");
     }
 
-    ltbox_core::live_debug!(log, "[KSU] {}", tr("log_ksu_cpio_add"));
+    live_debug_tr!(log, "KSU", "log_ksu_cpio_add");
     boot::cpio_checked(work_dir, ramdisk_name, &["add 0755 init init"])?;
     boot::cpio_checked(
         work_dir,
@@ -100,11 +95,7 @@ pub fn patch_root_image(
         &["add 0755 kernelsu.ko kernelsu.ko"],
     )?;
 
-    ltbox_core::live_debug!(
-        log,
-        "[KSU] {}",
-        tr_args!("log_root_repack_image", image = img_name)
-    );
+    live_debug_tr!(log, "KSU", "log_root_repack_image", image = img_name);
     boot::repack(img_name, work_dir)?;
 
     let new_boot = work_dir.join("new-boot.img");
@@ -113,7 +104,7 @@ pub fn patch_root_image(
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    ltbox_core::live!(log, "[KSU] {}", tr("log_patch_complete"));
+    live_tr!(log, "KSU", "log_patch_complete");
     Ok(new_boot)
 }
 

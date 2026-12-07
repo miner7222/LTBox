@@ -9,7 +9,7 @@ use fs_err as fs;
 
 use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::GitHubClient;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
 use super::apk::{collect_apks_recursive, pick_preferred_apk_path};
 use super::{
@@ -42,15 +42,13 @@ pub(super) fn download_magisk_release_apk(
             lower.ends_with(".apk") && !lower.contains("debug")
         })
         .ok_or_else(|| LtboxError::Download(format!("No release APK on latest {repo}")))?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Magisk] {}",
-        tr_args!(
-            "log_release_latest_asset",
-            repo = repo,
-            tag = tag,
-            name = name
-        )
+        "Magisk",
+        "log_release_latest_asset",
+        repo = repo,
+        tag = tag,
+        name = name
     );
     download_to_file(&url, dst_path, log)?;
     Ok(tag)
@@ -170,14 +168,12 @@ pub fn download_magisk_apk_nightly(
             "{repo} run {run_id}: no release APK artifact (got {artifact_names:?})"
         ))
     })?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[Magisk] {}",
-        tr_args!(
-            "log_nightly_artifact",
-            repo = repo,
-            artifact = artifact_name
-        )
+        "Magisk",
+        "log_nightly_artifact",
+        repo = repo,
+        artifact = artifact_name
     );
     fetch_nightly_apk_outer_zip(
         "Magisk",

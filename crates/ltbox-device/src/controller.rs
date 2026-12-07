@@ -2,7 +2,7 @@
 
 use crate::adb::AdbManager;
 use crate::fastboot::FastbootDevice;
-use ltbox_core::{i18n::tr, tr_args};
+use ltbox_core::{i18n::tr, live_tr, tr_args};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -91,10 +91,12 @@ fn poll_active_slot_with(
                 adb_attempted = true;
                 match probe.adb_slot() {
                     Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Slot] {}",
-                            ltbox_core::tr_args!("log_slot_resolved_adb", state = state, slot = s,)
+                            "Slot",
+                            "log_slot_resolved_adb",
+                            state = state,
+                            slot = s
                         );
                         return Ok(s);
                     }
@@ -135,11 +137,7 @@ fn poll_active_slot_with(
                 fastboot_attempted = true;
                 match probe.fastboot_slot() {
                     Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        ltbox_core::live!(
-                            log,
-                            "[Slot] {}",
-                            ltbox_core::tr_args!("log_slot_resolved_fastboot", slot = s)
-                        );
+                        live_tr!(log, "Slot", "log_slot_resolved_fastboot", slot = s);
                         return Ok(s);
                     }
                     Ok(Some(other)) => {

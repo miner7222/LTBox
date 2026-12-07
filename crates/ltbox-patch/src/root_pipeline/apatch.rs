@@ -7,7 +7,7 @@ use fs_err as fs;
 
 use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::GitHubClient;
-use ltbox_core::{LtboxError, Result, tr_args};
+use ltbox_core::{LtboxError, Result, live_tr};
 
 use super::magisk::fetch_nightly_apk_outer_zip;
 use super::{RootProvider, provider_repo, resolve_nightly_run};
@@ -32,14 +32,12 @@ fn extract_kpimg_from_apk(
         crate::zip_util::MAX_ENTRY_BYTES,
         "assets/kpimg",
     )?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_apatch_extracted_kpimg",
-            path = kpimg_dst.display(),
-            bytes = size,
-        )
+        "APatch",
+        "log_apatch_extracted_kpimg",
+        path = kpimg_dst.display(),
+        bytes = size
     );
     Ok(())
 }
@@ -71,15 +69,13 @@ pub(super) fn download_apatch_release_payload(
         .into_iter()
         .find(|(n, _)| n.to_lowercase().ends_with(".apk"))
         .ok_or_else(|| LtboxError::Download(format!("No release APK on latest {repo}")))?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_release_latest_asset",
-            repo = repo,
-            tag = tag,
-            name = name
-        )
+        "APatch",
+        "log_release_latest_asset",
+        repo = repo,
+        tag = tag,
+        name = name
     );
 
     let apk_path = work_dir.join("apatch.apk");
@@ -114,14 +110,12 @@ pub fn download_apatch_payload_nightly(
                 "{repo} run {run_id}: no matching manager APK artifact"
             ))
         })?;
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[APatch] {}",
-        tr_args!(
-            "log_nightly_artifact",
-            repo = repo,
-            artifact = artifact_name
-        )
+        "APatch",
+        "log_nightly_artifact",
+        repo = repo,
+        artifact = artifact_name
     );
     // Canonical apk path so Stable / Nightly share downstream steps.
     let apk_path = work_dir.join("apatch.apk");

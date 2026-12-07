@@ -5,7 +5,7 @@ use crate::{
     ConnectionStatus, PhaseReporter, RescueRegion, SysUpdateAction, open_edl_session,
     transition_to_edl,
 };
-use ltbox_core::tr_args;
+use ltbox_core::{live_tr, tr_args};
 
 /// `pm list packages` prints `package:<name>` per match; the filter is a substring match, so only
 /// an exact line counts.
@@ -52,11 +52,7 @@ pub(crate) fn sysupdate_worker(
         ltbox_core::live!(log, "[SysUpdate] {}", phases.marker(1));
     }
     if action != SysUpdateAction::Rescue && matches!(conn, ConnectionStatus::Fastboot) {
-        ltbox_core::live!(
-            log,
-            "[SysUpdate] {}",
-            ltbox_core::i18n::tr("live_sysupdate_fastboot_to_adb")
-        );
+        live_tr!(log, "SysUpdate", "live_sysupdate_fastboot_to_adb");
         if let Ok(mut dev) = ltbox_device::fastboot::FastbootDevice::open() {
             let _ = dev.reboot();
         }
@@ -66,11 +62,7 @@ pub(crate) fn sysupdate_worker(
     // cap) so a Fastboot->system reboot can land before a hard failure. Rescue skips this: its own
     // bridge below routes to EDL, where ADB isn't needed.
     if action != SysUpdateAction::Rescue {
-        ltbox_core::live!(
-            log,
-            "[ADB] {}",
-            ltbox_core::i18n::tr("live_adb_checking_device")
-        );
+        live_tr!(log, "ADB", "live_adb_checking_device");
         if !adb.check_device().unwrap_or(false) {
             if matches!(conn, ConnectionStatus::Fastboot) {
                 if let Err(e) = adb.wait_for_device() {
@@ -83,11 +75,7 @@ pub(crate) fn sysupdate_worker(
                 ));
             }
         }
-        ltbox_core::live!(
-            log,
-            "[ADB] {}",
-            ltbox_core::i18n::tr("live_adb_device_connected")
-        );
+        live_tr!(log, "ADB", "live_adb_device_connected");
     }
     let packages = [
         "com.lenovo.ota",
@@ -113,11 +101,7 @@ pub(crate) fn sysupdate_worker(
                 let uninstall_error = match adb.shell(&format!("pm uninstall -k --user 0 {pkg}")) {
                     Ok(out) if out.trim() == "Success" => {
                         succeeded += 1;
-                        ltbox_core::live!(
-                            log,
-                            "[ADB] {}",
-                            tr_args!("live_adb_uninstalled", package = pkg)
-                        );
+                        live_tr!(log, "ADB", "live_adb_uninstalled", package = pkg);
                         continue;
                     }
                     Ok(out) => out,
@@ -125,44 +109,40 @@ pub(crate) fn sysupdate_worker(
                 };
                 // Android 17 refuses the per-user uninstall of these system apps. Disabling them for
                 // user 0 stops the OTA client as well, and Enable undoes either outcome.
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[ADB] {}",
-                    tr_args!(
-                        "live_adb_uninstall_blocked",
-                        package = pkg,
-                        error = uninstall_error
-                    )
+                    "ADB",
+                    "live_adb_uninstall_blocked",
+                    package = pkg,
+                    error = uninstall_error
                 );
                 match adb.shell(&format!("pm disable-user --user 0 {pkg}")) {
                     Ok(out) if package_state_set(&out, pkg, "disabled-user") => {
                         succeeded += 1;
-                        ltbox_core::live!(
-                            log,
-                            "[ADB] {}",
-                            tr_args!("live_adb_disabled", package = pkg)
-                        );
+                        live_tr!(log, "ADB", "live_adb_disabled", package = pkg);
                     }
-                    Ok(out) => ltbox_core::live!(
+                    Ok(out) => live_tr!(
                         log,
-                        "[ADB] {}",
-                        tr_args!("live_adb_disable_failed", package = pkg, error = out)
+                        "ADB",
+                        "live_adb_disable_failed",
+                        package = pkg,
+                        error = out
                     ),
-                    Err(e) => ltbox_core::live!(
+                    Err(e) => live_tr!(
                         log,
-                        "[ADB] {}",
-                        tr_args!("live_adb_disable_failed", package = pkg, error = e)
+                        "ADB",
+                        "live_adb_disable_failed",
+                        package = pkg,
+                        error = e
                     ),
                 }
             }
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[SysUpdate] {}",
-                tr_args!(
-                    "live_sysupdate_disabled",
-                    success = succeeded,
-                    total = packages.len()
-                )
+                "SysUpdate",
+                "live_sysupdate_disabled",
+                success = succeeded,
+                total = packages.len()
             );
             Ok(log)
         }
@@ -180,14 +160,12 @@ pub(crate) fn sysupdate_worker(
                     succeeded += 1;
                 }
             }
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[SysUpdate] {}",
-                tr_args!(
-                    "live_sysupdate_enabled",
-                    success = succeeded,
-                    total = packages.len()
-                )
+                "SysUpdate",
+                "live_sysupdate_enabled",
+                success = succeeded,
+                total = packages.len()
             );
             Ok(log)
         }
@@ -224,21 +202,20 @@ pub(crate) fn sysupdate_worker(
                     path = loader.display().to_string()
                 ));
             }
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Rescue] {}",
-                tr_args!("live_rescue_loader", path = loader.display().to_string())
+                "Rescue",
+                "live_rescue_loader",
+                path = loader.display().to_string()
             );
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Rescue] {}",
-                tr_args!(
-                    "live_rescue_target_region",
-                    target = match region {
-                        RescueRegion::Prc => "PRC",
-                        RescueRegion::Row => "ROW",
-                    }
-                )
+                "Rescue",
+                "live_rescue_target_region",
+                target = match region {
+                    RescueRegion::Prc => "PRC",
+                    RescueRegion::Row => "ROW",
+                }
             );
 
             // Stage dumps + patched outputs in the app's scratch area: the loader may sit in a
@@ -251,21 +228,15 @@ pub(crate) fn sysupdate_worker(
                     error = e.to_string()
                 ));
             }
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Rescue] {}",
-                tr_args!(
-                    "live_rescue_work_dir",
-                    path = work_dir.display().to_string()
-                )
+                "Rescue",
+                "live_rescue_work_dir",
+                path = work_dir.display().to_string()
             );
 
             ltbox_core::live!(log, "[Rescue] {}", phases.marker(2));
-            ltbox_core::live!(
-                log,
-                "[Rescue] {}",
-                ltbox_core::i18n::tr("live_rescue_transitioning")
-            );
+            live_tr!(log, "Rescue", "live_rescue_transitioning");
             // The shared `transition_to_edl` handles every source mode (ADB / Fastboot / EDL), as for
             // Flash / Root / Unroot.
             let edl_start = matches!(conn, ConnectionStatus::Edl);
@@ -284,31 +255,23 @@ pub(crate) fn sysupdate_worker(
                     let part_name = format!("{base}_{slot}");
                     let out = work_dir.join(format!("{part_name}.img"));
                     let Some(lun) = rescue_partition_lun(&part_name) else {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!(
-                                "live_rescue_skip_dump",
-                                name = part_name,
-                                error = tr_args!("err_no_hardcoded_lun", partition = part_name)
-                            )
+                            "Rescue",
+                            "live_rescue_skip_dump",
+                            name = part_name,
+                            error = tr_args!("err_no_hardcoded_lun", partition = part_name)
                         );
                         continue;
                     };
-                    ltbox_core::live!(
-                        log,
-                        "[Rescue] {}",
-                        tr_args!("live_rescue_dumping", name = part_name)
-                    );
+                    live_tr!(log, "Rescue", "live_rescue_dumping", name = part_name);
                     if let Err(e) = session.dump_partition(&part_name, &out, 0, lun, &mut log) {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!(
-                                "live_rescue_skip_dump",
-                                name = part_name,
-                                error = e.to_string()
-                            )
+                            "Rescue",
+                            "live_rescue_skip_dump",
+                            name = part_name,
+                            error = e.to_string()
                         );
                         continue;
                     }
@@ -351,45 +314,33 @@ pub(crate) fn sysupdate_worker(
                         use ltbox_patch::region::{ModelValidation, validate_device_model};
                         match validate_device_model(&info, &device_model) {
                             ModelValidation::Match { .. } => {
-                                ltbox_core::live!(
-                                    log,
-                                    "[Rescue] {}",
-                                    ltbox_core::i18n::tr("live_rescue_model_check_ok")
-                                );
+                                live_tr!(log, "Rescue", "live_rescue_model_check_ok");
                             }
                             ModelValidation::Unidentified {
                                 fingerprint,
                                 device_model,
                             } => {
-                                ltbox_core::live!(
+                                live_tr!(
                                     log,
-                                    "[Rescue] {}",
-                                    tr_args!(
-                                        "live_image_fingerprint_unidentified",
-                                        fingerprint = fingerprint,
-                                        model = device_model
-                                    )
+                                    "Rescue",
+                                    "live_image_fingerprint_unidentified",
+                                    fingerprint = fingerprint,
+                                    model = device_model
                                 );
                             }
                             ModelValidation::Missing => {
-                                ltbox_core::live!(
-                                    log,
-                                    "[Rescue] {}",
-                                    ltbox_core::i18n::tr("live_rescue_no_fingerprint_skip")
-                                );
+                                live_tr!(log, "Rescue", "live_rescue_no_fingerprint_skip");
                             }
                             ModelValidation::Mismatch {
                                 fingerprint,
                                 device_model,
                             } => {
-                                ltbox_core::live!(
+                                live_tr!(
                                     log,
-                                    "[Rescue] {}",
-                                    tr_args!(
-                                        "live_rescue_model_mismatch_abort",
-                                        device = device_model,
-                                        fingerprint = fingerprint
-                                    )
+                                    "Rescue",
+                                    "live_rescue_model_mismatch_abort",
+                                    device = device_model,
+                                    fingerprint = fingerprint
                                 );
                                 leave_unwritten_session(&mut session, edl_start, &mut log);
                                 return Err(ltbox_core::i18n::tr("err_rescue_model_mismatch"));
@@ -397,10 +348,11 @@ pub(crate) fn sysupdate_worker(
                         }
                     }
                     Err(e) => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!("live_rescue_avb_inspect_skip", error = e.to_string())
+                            "Rescue",
+                            "live_rescue_avb_inspect_skip",
+                            error = e.to_string()
                         );
                     }
                 }
@@ -430,26 +382,20 @@ pub(crate) fn sysupdate_worker(
                     .find(|(b, s, _)| b == "vendor_boot" && s == slot);
                 let vbm_src = dumped.iter().find(|(b, s, _)| b == "vbmeta" && s == slot);
                 let (Some(vb_src), Some(vbm_src)) = (vb_src, vbm_src) else {
-                    ltbox_core::live!(
-                        log,
-                        "[Rescue] {}",
-                        tr_args!("live_rescue_slot_missing_dump", slot = slot)
-                    );
+                    live_tr!(log, "Rescue", "live_rescue_slot_missing_dump", slot = slot);
                     continue;
                 };
 
                 let vb_patched = work_dir.join(format!("vendor_boot_{slot}.patched.img"));
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[Rescue] {}",
-                    tr_args!(
-                        "live_rescue_patching_vendor_boot",
-                        slot = slot,
-                        target = match region {
-                            RescueRegion::Prc => "PRC",
-                            RescueRegion::Row => "ROW",
-                        }
-                    )
+                    "Rescue",
+                    "live_rescue_patching_vendor_boot",
+                    slot = slot,
+                    target = match region {
+                        RescueRegion::Prc => "PRC",
+                        RescueRegion::Row => "ROW",
+                    }
                 );
                 let n = match ltbox_patch::region::patch_vendor_boot(
                     &vb_src.2,
@@ -460,33 +406,30 @@ pub(crate) fn sysupdate_worker(
                 ) {
                     Ok(n) => n,
                     Err(e) => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!(
-                                "live_rescue_region_patch_failed",
-                                slot = slot,
-                                error = e.to_string()
-                            )
+                            "Rescue",
+                            "live_rescue_region_patch_failed",
+                            slot = slot,
+                            error = e.to_string()
                         );
                         continue;
                     }
                 };
                 if n == 0 {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Rescue] {}",
-                        tr_args!("live_rescue_no_region_bytes_changed", slot = slot)
+                        "Rescue",
+                        "live_rescue_no_region_bytes_changed",
+                        slot = slot
                     );
                 } else {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Rescue] {}",
-                        tr_args!(
-                            "live_rescue_occurrences_patched",
-                            slot = slot,
-                            count = n.to_string()
-                        )
+                        "Rescue",
+                        "live_rescue_occurrences_patched",
+                        slot = slot,
+                        count = n.to_string()
                     );
                 }
 
@@ -494,14 +437,12 @@ pub(crate) fn sysupdate_worker(
                 let vb_info = match ltbox_patch::avb::extract_image_avb_info(&vb_src.2) {
                     Ok(i) => i,
                     Err(e) => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!(
-                                "live_rescue_vendor_boot_avb_failed",
-                                slot = slot,
-                                error = e.to_string()
-                            )
+                            "Rescue",
+                            "live_rescue_vendor_boot_avb_failed",
+                            slot = slot,
+                            error = e.to_string()
                         );
                         continue;
                     }
@@ -523,14 +464,12 @@ pub(crate) fn sysupdate_worker(
                 if let Err(e) =
                     ltbox_patch::avb::add_hash_footer(&vb_patched, &vb_info, vb_key_spec, None)
                 {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Rescue] {}",
-                        tr_args!(
-                            "live_rescue_add_hash_footer_failed",
-                            slot = slot,
-                            error = e.to_string()
-                        )
+                        "Rescue",
+                        "live_rescue_add_hash_footer_failed",
+                        slot = slot,
+                        error = e.to_string()
                     );
                     continue;
                 }
@@ -540,14 +479,12 @@ pub(crate) fn sysupdate_worker(
                 let vbm_info = match ltbox_patch::avb::extract_image_avb_info(&vbm_src.2) {
                     Ok(i) => i,
                     Err(e) => {
-                        ltbox_core::live!(
+                        live_tr!(
                             log,
-                            "[Rescue] {}",
-                            tr_args!(
-                                "live_rescue_vbmeta_inspect_failed",
-                                slot = slot,
-                                error = e.to_string()
-                            )
+                            "Rescue",
+                            "live_rescue_vbmeta_inspect_failed",
+                            slot = slot,
+                            error = e.to_string()
                         );
                         continue;
                     }
@@ -558,11 +495,7 @@ pub(crate) fn sysupdate_worker(
                     Ok(Some(key)) => key,
                     // Unsigned: there is no signature to refresh on this slot.
                     Ok(None) => {
-                        ltbox_core::live!(
-                            log,
-                            "[Rescue] {}",
-                            tr_args!("live_rescue_no_testkey", slot = slot)
-                        );
+                        live_tr!(log, "Rescue", "live_rescue_no_testkey", slot = slot);
                         continue;
                     }
                     Err(key) => {
@@ -582,14 +515,12 @@ pub(crate) fn sysupdate_worker(
                     vbm_key,
                     Some(vbm_info.algorithm.as_str()),
                 ) {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Rescue] {}",
-                        tr_args!(
-                            "live_rescue_rebuild_vbmeta_failed",
-                            slot = slot,
-                            error = e.to_string()
-                        )
+                        "Rescue",
+                        "live_rescue_rebuild_vbmeta_failed",
+                        slot = slot,
+                        error = e.to_string()
                     );
                     continue;
                 }
@@ -604,13 +535,11 @@ pub(crate) fn sysupdate_worker(
             }
 
             ltbox_core::live!(log, "[Rescue] {}", phases.marker(6));
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[Rescue] {}",
-                tr_args!(
-                    "live_rescue_flashing_targets",
-                    count = flash_plan.len().to_string()
-                )
+                "Rescue",
+                "live_rescue_flashing_targets",
+                count = flash_plan.len().to_string()
             );
             let requests = flash_plan
                 .iter()
@@ -635,14 +564,12 @@ pub(crate) fn sysupdate_worker(
                     },
                 )
                 .map_err(|e| {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[Rescue] {}",
-                        tr_args!(
-                            "live_rescue_flash_failed",
-                            name = e.partition,
-                            error = e.source
-                        )
+                        "Rescue",
+                        "live_rescue_flash_failed",
+                        name = e.partition,
+                        error = e.source
                     );
                     tr_args!(
                         "err_rescue_flash_failed",
@@ -652,19 +579,11 @@ pub(crate) fn sysupdate_worker(
                 })?;
 
             ltbox_core::live!(log, "[Rescue] {}", phases.marker(7));
-            ltbox_core::live!(
-                log,
-                "[Rescue] {}",
-                ltbox_core::i18n::tr("live_rescue_resetting")
-            );
+            live_tr!(log, "Rescue", "live_rescue_resetting");
             session.reset_tolerant(&mut log);
             // A failed run keeps its dumps for inspection.
             let _ = std::fs::remove_dir_all(&work_dir);
-            ltbox_core::live!(
-                log,
-                "[Rescue] {}",
-                ltbox_core::i18n::tr("live_rescue_complete")
-            );
+            live_tr!(log, "Rescue", "live_rescue_complete");
             Ok(log)
         }
     }
@@ -692,10 +611,12 @@ fn restore_package(
     log: &mut Vec<String>,
 ) -> bool {
     let failed = |log: &mut Vec<String>, error: String| {
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[ADB] {}",
-            tr_args!("live_adb_reinstall_failed", package = pkg, error = error)
+            "ADB",
+            "live_adb_reinstall_failed",
+            package = pkg,
+            error = error
         );
         false
     };
@@ -705,11 +626,9 @@ fn restore_package(
     };
     if !installed {
         match adb.shell(&format!("cmd package install-existing {pkg}")) {
-            Ok(out) if package_reinstall_succeeded(&out, pkg) => ltbox_core::live!(
-                log,
-                "[ADB] {}",
-                tr_args!("live_adb_reinstalled", package = pkg)
-            ),
+            Ok(out) if package_reinstall_succeeded(&out, pkg) => {
+                live_tr!(log, "ADB", "live_adb_reinstalled", package = pkg)
+            }
             Ok(out) => return failed(log, out),
             Err(e) => return failed(log, e.to_string()),
         }
@@ -720,17 +639,13 @@ fn restore_package(
     };
     if !disabled {
         if installed {
-            ltbox_core::live!(
-                log,
-                "[ADB] {}",
-                tr_args!("live_adb_already_enabled", package = pkg)
-            );
+            live_tr!(log, "ADB", "live_adb_already_enabled", package = pkg);
         }
         return true;
     }
     match adb.shell(&format!("pm enable --user 0 {pkg}")) {
         Ok(out) if package_state_set(&out, pkg, "enabled") => {
-            ltbox_core::live!(log, "[ADB] {}", tr_args!("live_adb_enabled", package = pkg));
+            live_tr!(log, "ADB", "live_adb_enabled", package = pkg);
             true
         }
         Ok(out) => failed(log, out),

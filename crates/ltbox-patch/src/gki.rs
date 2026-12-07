@@ -17,8 +17,7 @@ use fs_err as fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use ltbox_core::i18n::tr;
-use ltbox_core::{LtboxError, Result};
+use ltbox_core::{LtboxError, Result, live_tr};
 
 use crate::boot;
 
@@ -75,7 +74,7 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
         )));
     }
 
-    ltbox_core::live!(log, "[GKI] {}", tr("log_gki_unpack_boot"));
+    live_tr!(log, "GKI", "log_gki_unpack_boot");
     boot::unpack(&img_path, work_dir)?;
     let kernel_dst = work_dir.join("kernel");
     if !kernel_dst.exists() {
@@ -86,19 +85,16 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
 
     // Kernel-version sanity check — diagnostic only, catches wrong-kernel-family zips.
     if let Some(ver) = extract_linux_version(&kernel_dst) {
-        ltbox_core::live!(
-            log,
-            "[GKI] {}",
-            ltbox_core::tr_args!("log_gki_stock_kver", version = ver)
-        );
+        live_tr!(log, "GKI", "log_gki_stock_kver", version = ver);
     } else {
-        ltbox_core::live!(log, "[GKI] {}", tr("log_gki_stock_kver_missing"));
+        live_tr!(log, "GKI", "log_gki_stock_kver_missing");
     }
 
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[GKI] {}",
-        ltbox_core::tr_args!("log_gki_extracting_kernel", path = kernel_src.display())
+        "GKI",
+        "log_gki_extracting_kernel",
+        path = kernel_src.display()
     );
     match ext.as_deref() {
         Some("zip") => extract_kernel_from_zip(kernel_src, &kernel_dst, log)?,
@@ -107,16 +103,12 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
     }
 
     if let Some(ver) = extract_linux_version(&kernel_dst) {
-        ltbox_core::live!(
-            log,
-            "[GKI] {}",
-            ltbox_core::tr_args!("log_gki_replacement_kver", version = ver)
-        );
+        live_tr!(log, "GKI", "log_gki_replacement_kver", version = ver);
     } else {
-        ltbox_core::live!(log, "[GKI] {}", tr("log_gki_replacement_kver_missing"));
+        live_tr!(log, "GKI", "log_gki_replacement_kver_missing");
     }
 
-    ltbox_core::live!(log, "[GKI] {}", tr("log_gki_repack_boot"));
+    live_tr!(log, "GKI", "log_gki_repack_boot");
     boot::repack(img_name, work_dir)?;
     let new_boot = work_dir.join("new-boot.img");
     if !new_boot.exists() {
@@ -124,7 +116,7 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path, log: &mut Vec<String>) -> 
             "magiskboot repack produced no new-boot.img".into(),
         ));
     }
-    ltbox_core::live!(log, "[GKI] {}", tr("log_patch_complete"));
+    live_tr!(log, "GKI", "log_patch_complete");
     Ok(new_boot)
 }
 
@@ -185,14 +177,12 @@ fn extract_kernel_from_boot_img(
         .map_err(|e| LtboxError::Patch(format!("copy donor kernel: {e}")))?;
     // Best-effort: a leftover subdir is wiped by the next run.
     let _ = fs::remove_dir_all(&scratch);
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[GKI] {}",
-        ltbox_core::tr_args!(
-            "log_gki_staged",
-            source = boot_img.display(),
-            size = ltbox_core::log_format::bytes(copied)
-        )
+        "GKI",
+        "log_gki_staged",
+        source = boot_img.display(),
+        size = ltbox_core::log_format::bytes(copied)
     );
     Ok(())
 }
@@ -258,14 +248,12 @@ fn extract_kernel_from_zip(zip_path: &Path, dst: &Path, log: &mut Vec<String>) -
         )));
     }
     drop(entry);
-    ltbox_core::live!(
+    live_tr!(
         log,
-        "[GKI] {}",
-        ltbox_core::tr_args!(
-            "log_gki_staged",
-            source = name,
-            size = ltbox_core::log_format::bytes(copied)
-        )
+        "GKI",
+        "log_gki_staged",
+        source = name,
+        size = ltbox_core::log_format::bytes(copied)
     );
     Ok(())
 }

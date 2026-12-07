@@ -1,3 +1,4 @@
+use ltbox_core::live_tr;
 use std::path::Path;
 
 use ltbox_patch::rollback::{ManualRollbackPlan, RollbackIndices, plan_manual_rollback};
@@ -137,15 +138,13 @@ pub(crate) fn build_manual_rollback_overlays(
 
         let lun = ltbox_core::partition_lun::lun_for_partition(log_name)
             .ok_or_else(|| format!("no hardcoded LUN for {log_name}"))?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[ARB] {}",
-            ltbox_core::tr_args!(
-                "live_arb_manual_prepared",
-                name = log_name,
-                path = patched.display(),
-                target = target.to_string()
-            )
+            "ARB",
+            "live_arb_manual_prepared",
+            name = log_name,
+            path = patched.display(),
+            target = target.to_string()
         );
         overlays.push((format!("{log_name}{}", FULL_FLASH_SLOT), lun, patched));
     }

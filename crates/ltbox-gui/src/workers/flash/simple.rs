@@ -25,10 +25,11 @@ pub(crate) fn simple_flash_worker(
             path = fw_folder
         ));
     }
-    live!(
+    live_tr!(
         log,
-        "[SimpleFlash] {}",
-        tr_args!("live_flash_firmware_folder", path = fw_folder)
+        "SimpleFlash",
+        "live_flash_firmware_folder",
+        path = fw_folder
     );
 
     // Decrypt the firmware's own `rawprogram*.x` pack to `.xml` so the catalog scan below can read
@@ -61,14 +62,12 @@ pub(crate) fn simple_flash_worker(
     // Flash verbatim: no fingerprint or signing-key check, no region / ARB / country edits, no
     // keep-data skip.
     live!(log, "[SimpleFlash] {}", phases.marker(3));
-    live!(
+    live_tr!(
         log,
-        "[SimpleFlash] {}",
-        tr_args!(
-            "live_flash_phase3_xml_counts",
-            raw = raw_xmls.len().to_string(),
-            patch = patch_xmls.len().to_string()
-        )
+        "SimpleFlash",
+        "live_flash_phase3_xml_counts",
+        raw = raw_xmls.len().to_string(),
+        patch = patch_xmls.len().to_string()
     );
     phases.mark_writes_started();
     session
@@ -87,11 +86,7 @@ pub(crate) fn simple_flash_worker(
     }
     live!(log, "[SimpleFlash] {}", phases.marker(5));
     session.reset_tolerant(&mut log);
-    live!(
-        log,
-        "[SimpleFlash] {}",
-        ltbox_core::i18n::tr("live_flash_completed")
-    );
+    live_tr!(log, "SimpleFlash", "live_flash_completed");
     ltbox_core::app_paths::clean_work_dirs();
     Ok(log)
 }

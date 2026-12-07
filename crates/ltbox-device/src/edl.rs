@@ -8,6 +8,7 @@
 //! * kernel driver mode: `QdlBackend::Serial` (Windows COM / Linux tty exposed
 //!   by `qcom-usb-kernel-drivers`)
 
+use ltbox_core::{live_debug_tr, live_tr};
 use std::io::{Cursor, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -888,15 +889,11 @@ impl EdlSession {
         let targeted = has_target();
         edl_open_guard(targeted)?;
         let mode = qcom_driver_mode();
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_scanning"));
+        live_tr!(log, "EDL", "log_edl_scanning");
         let probe = wait_for_stable_port(mode, targeted)?;
         // In userspace mode `port` is a presence marker, not a COM port.
         let port = probe.port.clone();
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_found_on", port = port)
-        );
+        live_tr!(log, "EDL", "log_edl_found_on", port = port);
 
         // Some Lenovo packs ship the Sahara manifest only encrypted (`.x`). It
         // is decrypted to the `.xml` beside it so its relative image paths
@@ -923,13 +920,11 @@ impl EdlSession {
         // Single loader (.melf/.mbn/.elf): one-element slice at slot 0.
         let mut slots: Vec<Option<Vec<u8>>> =
             if ltbox_core::sahara_xml::is_manifest_filename(loader_path) {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_loading_programmer",
-                        path = loader_path.display()
-                    )
+                    "EDL",
+                    "log_edl_loading_programmer",
+                    path = loader_path.display()
                 );
                 let (slots, paths) = ltbox_core::sahara_xml::load_image_slots(loader_path)
                     .map_err(|e| EdlError::Session(format!("Sahara manifest: {e}")))?;
@@ -937,40 +932,34 @@ impl EdlSession {
                     .iter()
                     .filter_map(|s| s.as_ref().map(|b| b.len()))
                     .sum();
-                ltbox_core::live_debug!(
+                live_debug_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_programmer_size",
-                        size = ltbox_core::log_format::bytes(total as u64),
-                        count = paths.len()
-                    )
+                    "EDL",
+                    "log_edl_programmer_size",
+                    size = ltbox_core::log_format::bytes(total as u64),
+                    count = paths.len()
                 );
                 slots
             } else {
-                ltbox_core::live!(
+                live_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_loading_programmer",
-                        path = loader_path.display()
-                    )
+                    "EDL",
+                    "log_edl_loading_programmer",
+                    path = loader_path.display()
                 );
                 let mbn = std::fs::read(loader_path)
                     .map_err(|e| EdlError::Session(format!("Failed to read loader: {e}")))?;
-                ltbox_core::live_debug!(
+                live_debug_tr!(
                     log,
-                    "[EDL] {}",
-                    ltbox_core::tr_args!(
-                        "log_edl_programmer_size",
-                        size = ltbox_core::log_format::bytes(mbn.len() as u64),
-                        count = 1
-                    )
+                    "EDL",
+                    "log_edl_programmer_size",
+                    size = ltbox_core::log_format::bytes(mbn.len() as u64),
+                    count = 1
                 );
                 vec![Some(mbn)]
             };
 
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_transport_setup"));
+        live_tr!(log, "EDL", "log_edl_transport_setup");
         let backend = match mode {
             QcomDriverMode::Userspace => QdlBackend::Usb,
             QcomDriverMode::Kernel => QdlBackend::Serial,
@@ -1023,7 +1012,7 @@ impl EdlSession {
             reset_on_drop: false,
         };
 
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_sahara_uploading"));
+        live_tr!(log, "EDL", "log_edl_sahara_uploading");
         // qdl `sahara_run` indexes `img_arr` by image-id when len>1, else slot 0.
         // First attempt waits for the PBL's HELLO and answers with HELLO_RESP.
         let first_attempt = qdl::sahara::sahara_run(
@@ -1054,7 +1043,7 @@ impl EdlSession {
                 if !timed_out {
                     return Err(EdlError::Session(format!("Sahara failed: {e}")));
                 }
-                ltbox_core::live!(log, "[EDL] {}", tr("log_edl_sahara_skip_hello_retry"));
+                live_tr!(log, "EDL", "log_edl_sahara_skip_hello_retry");
                 qdl::sahara::sahara_send_hello_rsp(
                     &mut dev,
                     qdl::sahara::SaharaMode::WaitingForImage,
@@ -1075,7 +1064,7 @@ impl EdlSession {
                 })?;
             }
         }
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_sahara_uploaded"));
+        live_tr!(log, "EDL", "log_edl_sahara_uploaded");
         // Published here, not on `Ok(Self)`: a later Firehose failure says
         // nothing about whether the loader was right.
         publish_uploaded_loader(picked_loader);
@@ -1084,14 +1073,14 @@ impl EdlSession {
         // `EdlSession`'s `Drop` owns the missed-exit cleanup instead.
         dev.reset_on_drop = false;
 
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_firehose_configuring"));
+        live_tr!(log, "EDL", "log_edl_firehose_configuring");
         qdl::firehose_read_greeting(&mut dev)
             .map_err(|e| EdlError::Session(format!("Firehose read failed: {e}")))?;
         qdl::firehose_configure(&mut dev, false)
             .map_err(|e| EdlError::Session(format!("Firehose configure failed: {e}")))?;
         qdl::firehose_read(&mut dev, qdl::parsers::firehose_parser_configure_response)
             .map_err(|e| EdlError::Session(format!("Firehose config response failed: {e}")))?;
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_firehose_configured"));
+        live_tr!(log, "EDL", "log_edl_firehose_configured");
 
         Ok(Self {
             dev,
@@ -1151,11 +1140,7 @@ impl EdlSession {
         let sector_size = self.dev.fh_config().storage_sector_size as u64;
         let mut out = Vec::new();
         for lun in lun_range {
-            ltbox_core::live_debug!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_reading_gpt", lun = lun)
-            );
+            live_debug_tr!(log, "EDL", "log_edl_reading_gpt", lun = lun);
             match self.read_gpt_for_lun(0, lun) {
                 Ok(gpt) => {
                     for (_idx, part) in gpt.iter() {
@@ -1178,10 +1163,12 @@ impl EdlSession {
                     }
                 }
                 Err(e) => {
-                    ltbox_core::live!(
+                    live_tr!(
                         log,
-                        "[EDL] {}",
-                        ltbox_core::tr_args!("log_edl_lun_gpt_read_failed", lun = lun, error = e)
+                        "EDL",
+                        "log_edl_lun_gpt_read_failed",
+                        lun = lun,
+                        error = e
                     );
                 }
             }
@@ -1281,10 +1268,12 @@ impl EdlSession {
         lun: u8,
         log: &mut Vec<String>,
     ) -> Result<()> {
-        ltbox_core::live_debug!(
+        live_debug_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_lookup_partition", part = part_name, lun = lun)
+            "EDL",
+            "log_edl_lookup_partition",
+            part = part_name,
+            lun = lun
         );
         let (start, end) = self.find_partition(part_name, slot, lun)?;
         // GPT bounds are inclusive: end == start spans one sector.
@@ -1300,38 +1289,30 @@ impl EdlSession {
         let sectors = usize::try_from(span).map_err(|_| {
             EdlError::Session(format!("Partition {part_name} span {span} exceeds usize"))
         })?;
-        ltbox_core::live_debug!(
+        live_debug_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_found_partition",
-                part = part_name,
-                start = start,
-                end = end,
-                sectors = sectors
-            )
+            "EDL",
+            "log_edl_found_partition",
+            part = part_name,
+            start = start,
+            end = end,
+            sectors = sectors
         );
 
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_read_image",
-                part = part_name,
-                path = output.display(),
-                lun = lun
-            )
+            "EDL",
+            "log_edl_read_image",
+            part = part_name,
+            path = output.display(),
+            lun = lun
         );
         let expected = padded_transfer_bytes(sectors, self.dev.fh_config().storage_sector_size)?;
         atomic_dump::write_dump(output, expected, |file| {
             qdl::firehose_read_storage(&mut self.dev, file, sectors, slot, lun, start)
                 .map_err(|e| EdlError::Session(format!("Partition read failed: {e}")))
         })?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_dumped", part = part_name)
-        );
+        live_tr!(log, "EDL", "log_edl_dumped", part = part_name);
         Ok(())
     }
 
@@ -1345,15 +1326,13 @@ impl EdlSession {
         num_sectors: usize,
         log: &mut Vec<String>,
     ) -> Result<()> {
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_read_image",
-                part = part_name,
-                path = output.display(),
-                lun = lun
-            )
+            "EDL",
+            "log_edl_read_image",
+            part = part_name,
+            path = output.display(),
+            lun = lun
         );
         let expected =
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
@@ -1361,11 +1340,7 @@ impl EdlSession {
             qdl::firehose_read_storage(&mut self.dev, file, num_sectors, 0, lun, start_sector)
                 .map_err(|e| EdlError::Session(format!("Partition read failed: {e}")))
         })?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_dumped", part = part_name)
-        );
+        live_tr!(log, "EDL", "log_edl_dumped", part = part_name);
         Ok(())
     }
 
@@ -1399,17 +1374,15 @@ impl EdlSession {
         }
         let num_sectors = usize::try_from(image_sectors)
             .map_err(|_| EdlError::Session("Image sector count exceeds usize".into()))?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_flash_image",
-                part = part_name,
-                path = image.display(),
-                size = ltbox_core::log_format::bytes(file_len),
-                sectors = num_sectors,
-                lun = lun
-            )
+            "EDL",
+            "log_edl_flash_image",
+            part = part_name,
+            path = image.display(),
+            size = ltbox_core::log_format::bytes(file_len),
+            sectors = num_sectors,
+            lun = lun
         );
         let transfer_bytes =
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
@@ -1428,11 +1401,7 @@ impl EdlSession {
             },
         )
         .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_flashed", part = part_name)
-        );
+        live_tr!(log, "EDL", "log_edl_flashed", part = part_name);
         Ok(())
     }
 
@@ -1451,10 +1420,12 @@ impl EdlSession {
                 header.backup_lba
             ))
         })?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_lun_total_sectors", lun = lun, total = total)
+            "EDL",
+            "log_edl_lun_total_sectors",
+            lun = lun,
+            total = total
         );
         Ok(total)
     }
@@ -1468,15 +1439,13 @@ impl EdlSession {
         log: &mut Vec<String>,
     ) -> Result<()> {
         let total = self.physical_lun_sector_count(lun, log)?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_dump_lun_cmd",
-                lun = lun,
-                path = output.display(),
-                total = total
-            )
+            "EDL",
+            "log_edl_dump_lun_cmd",
+            lun = lun,
+            path = output.display(),
+            total = total
         );
         let sectors = usize::try_from(total)
             .map_err(|_| EdlError::Session("LUN sector count exceeds usize".into()))?;
@@ -1485,11 +1454,7 @@ impl EdlSession {
             qdl::firehose_read_storage(&mut self.dev, file, sectors, 0, lun, 0)
                 .map_err(|e| EdlError::Session(format!("Physical LUN read failed: {e}")))
         })?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_dumped_lun", lun = lun)
-        );
+        live_tr!(log, "EDL", "log_edl_dumped_lun", lun = lun);
         Ok(())
     }
 
@@ -1520,16 +1485,14 @@ impl EdlSession {
                 "Flash LUN {lun}: image sector count {image_sectors} exceeds usize"
             ))
         })?;
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_flash_lun_cmd",
-                lun = lun,
-                path = image.display(),
-                bytes = file_len,
-                sectors = num_sectors
-            )
+            "EDL",
+            "log_edl_flash_lun_cmd",
+            lun = lun,
+            path = image.display(),
+            bytes = file_len,
+            sectors = num_sectors
         );
         let transfer_bytes =
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
@@ -1547,11 +1510,7 @@ impl EdlSession {
             |completed, total| update_flash_progress(&mut last_percent, &label, completed, total),
         )
         .map_err(|e| EdlError::Session(format!("Physical LUN write failed: {e}")))?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_flashed_lun", lun = lun)
-        );
+        live_tr!(log, "EDL", "log_edl_flashed_lun", lun = lun);
         Ok(())
     }
 
@@ -1565,16 +1524,14 @@ impl EdlSession {
         num_sectors: usize,
         log: &mut Vec<String>,
     ) -> Result<()> {
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_erase_part_cmd",
-                part = part_name,
-                lun = lun,
-                start = start_sector,
-                sectors = num_sectors
-            )
+            "EDL",
+            "log_edl_erase_part_cmd",
+            part = part_name,
+            lun = lun,
+            start = start_sector,
+            sectors = num_sectors
         );
         if part_name == "efisp" {
             // On GBL devices a Firehose <erase> can read back as zero in-session
@@ -1594,16 +1551,14 @@ impl EdlSession {
             register_flash_bytes(bytes);
             begin_partition_progress(part_name, bytes, false);
             let mut last_percent = None;
-            ltbox_core::live!(
+            live_tr!(
                 log,
-                "[EDL] {}",
-                ltbox_core::tr_args!(
-                    "log_edl_zero_fill",
-                    part = part_name,
-                    size = ltbox_core::log_format::bytes(bytes),
-                    lun = lun,
-                    start = start_sector
-                )
+                "EDL",
+                "log_edl_zero_fill",
+                part = part_name,
+                size = ltbox_core::log_format::bytes(bytes),
+                lun = lun,
+                start = start_sector
             );
             qdl::firehose_program_storage_with_progress(
                 &mut self.dev,
@@ -1622,11 +1577,7 @@ impl EdlSession {
             send_firehose_erase(&mut self.dev, num_sectors, lun, start_sector)
                 .map_err(|e| EdlError::Session(format!("Erase {part_name} failed: {e}")))?;
         }
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_erased_part", part = part_name)
-        );
+        live_tr!(log, "EDL", "log_edl_erased_part", part = part_name);
         Ok(())
     }
 
@@ -1652,10 +1603,12 @@ impl EdlSession {
         lun: u8,
         log: &mut Vec<String>,
     ) -> Result<()> {
-        ltbox_core::live_debug!(
+        live_debug_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_lookup_partition", part = part_name, lun = lun)
+            "EDL",
+            "log_edl_lookup_partition",
+            part = part_name,
+            lun = lun
         );
         let (start, end) = self.find_partition(part_name, slot, lun)?;
         let num_sectors = Self::partition_span_sectors(part_name, start, end)?;
@@ -1671,10 +1624,12 @@ impl EdlSession {
         lun: u8,
         log: &mut Vec<String>,
     ) -> Result<()> {
-        ltbox_core::live_debug!(
+        live_debug_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_lookup_partition", part = part_name, lun = lun)
+            "EDL",
+            "log_edl_lookup_partition",
+            part = part_name,
+            lun = lun
         );
         let (start, end) = self.find_partition(part_name, slot, lun)?;
         let span = Self::partition_span_sectors(part_name, start, end)?;
@@ -1697,17 +1652,15 @@ impl EdlSession {
                 "Flash {part_name}: image is {num_sectors} sectors but the partition spans only {span}"
             )));
         }
-        ltbox_core::live!(
+        live_tr!(
             log,
-            "[EDL] {}",
-            ltbox_core::tr_args!(
-                "log_edl_flash_image",
-                part = part_name,
-                path = image.display(),
-                size = ltbox_core::log_format::bytes(file_len),
-                sectors = num_sectors,
-                lun = lun
-            )
+            "EDL",
+            "log_edl_flash_image",
+            part = part_name,
+            path = image.display(),
+            size = ltbox_core::log_format::bytes(file_len),
+            sectors = num_sectors,
+            lun = lun
         );
 
         let transfer_bytes =
@@ -1727,20 +1680,16 @@ impl EdlSession {
             },
         )
         .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
-        ltbox_core::live!(
-            log,
-            "[EDL] {}",
-            ltbox_core::tr_args!("log_edl_flashed", part = part_name)
-        );
+        live_tr!(log, "EDL", "log_edl_flashed", part = part_name);
         Ok(())
     }
 
     pub fn reset(&mut self, log: &mut Vec<String>) -> Result<()> {
         self.exited = true;
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_reset_cmd"));
+        live_tr!(log, "EDL", "log_edl_reset_cmd");
         qdl::firehose_reset(&mut self.dev, &FirehoseResetMode::Reset, 2)
             .map_err(|e| EdlError::Session(format!("Reset failed: {e}")))?;
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_reset_initiated"));
+        live_tr!(log, "EDL", "log_edl_reset_initiated");
         Ok(())
     }
 
@@ -1748,11 +1697,7 @@ impl EdlSession {
     /// while qdl still reports an error. Use only after every write is done.
     pub fn reset_tolerant(&mut self, log: &mut Vec<String>) {
         if let Err(e) = self.reset(log) {
-            ltbox_core::live!(
-                log,
-                "[EDL] {}",
-                ltbox_core::tr_args!("log_edl_reboot_handoff_error", error = e)
-            );
+            live_tr!(log, "EDL", "log_edl_reboot_handoff_error", error = e);
         }
     }
 
@@ -1761,10 +1706,10 @@ impl EdlSession {
     /// otherwise Sahara times out.
     pub fn reset_to_edl(&mut self, log: &mut Vec<String>) -> Result<()> {
         self.exited = true;
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_reset_to_edl_cmd"));
+        live_tr!(log, "EDL", "log_edl_reset_to_edl_cmd");
         qdl::firehose_reset(&mut self.dev, &FirehoseResetMode::ResetToEdl, 0)
             .map_err(|e| EdlError::Session(format!("reset_to_edl failed: {e}")))?;
-        ltbox_core::live!(log, "[EDL] {}", tr("log_edl_reset_to_edl_sent"));
+        live_tr!(log, "EDL", "log_edl_reset_to_edl_sent");
         Ok(())
     }
 
@@ -1773,11 +1718,7 @@ impl EdlSession {
     /// Call after flashing Lenovo's `_a` firmware so the next reset boots it.
     pub fn set_active_slot_a(&mut self, log: &mut Vec<String>) -> Result<()> {
         const XBL_A_LUN: u8 = 1;
-        ltbox_core::live!(
-            log,
-            "[Flash] {}",
-            ltbox_core::tr_args!("live_flash_set_bootable", lun = XBL_A_LUN)
-        );
+        live_tr!(log, "Flash", "live_flash_set_bootable", lun = XBL_A_LUN);
         qdl::firehose_set_bootable(&mut self.dev, XBL_A_LUN)
             .map_err(|e| EdlError::Session(format!("setbootablestoragedrive failed: {e}")))
     }
