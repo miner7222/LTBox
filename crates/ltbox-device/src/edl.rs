@@ -21,8 +21,11 @@ mod partition_flash;
 mod rawprogram;
 #[cfg(test)]
 mod test_support;
-pub use firmware_xml::collect_firmware_xmls_for_flash;
+pub use firmware_xml::{
+    RawprogramXml, collect_firmware_sources_for_flash, collect_firmware_xmls_for_flash,
+};
 pub use partition_flash::{PartitionFlash, PartitionFlashError, PartitionOperation};
+pub use rawprogram::RawprogramMode;
 
 use crate::driver::{QcomDriverMode, qcom_driver_mode};
 use crate::selection::{DeviceMode, UsbCandidate, UsbLocation, UsbSelectionError};
@@ -1494,6 +1497,17 @@ impl EdlSession {
         start_sector: &str,
         num_sectors: usize,
     ) -> Result<()> {
+        self.erase_partition_at_with_start(part_name, lun, start_sector, num_sectors, || {})
+    }
+
+    fn erase_partition_at_with_start(
+        &mut self,
+        part_name: &str,
+        lun: u8,
+        start_sector: &str,
+        num_sectors: usize,
+        mut start: impl FnMut(),
+    ) -> Result<()> {
         live_tr!(
             "EDL",
             "log_edl_erase_part_cmd",
@@ -1528,7 +1542,7 @@ impl EdlSession {
                 lun = lun,
                 start = start_sector
             );
-            qdl::firehose_program_storage_with_progress(
+            qdl::firehose_program_storage_with_callbacks(
                 &mut self.dev,
                 &mut zeros,
                 part_name,
@@ -1539,9 +1553,11 @@ impl EdlSession {
                 |completed, total| {
                     update_flash_progress(&mut last_percent, part_name, completed, total)
                 },
+                start,
             )
             .map_err(|e| EdlError::Session(format!("Zero-fill {part_name} failed: {e}")))?;
         } else {
+            start();
             send_firehose_erase(&mut self.dev, num_sectors, lun, start_sector)
                 .map_err(|e| EdlError::Session(format!("Erase {part_name} failed: {e}")))?;
         }

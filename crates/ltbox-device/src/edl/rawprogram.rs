@@ -89,6 +89,7 @@ struct ProgramWrite {
     slot: u8,
     start_sector: String,
     num_sectors: usize,
+    file_len: u64,
     /// Byte offset into `image_path`, already bounded by the file length.
     byte_offset: u64,
 }
@@ -159,6 +160,7 @@ fn plan_program_node(
     Ok(ProgramNodePlan::Write(ProgramWrite {
         label,
         image_path,
+        file_len,
         lun,
         slot,
         start_sector,
@@ -212,13 +214,30 @@ fn ranges_overlap(start: u64, num: u64, other_start: u64, other_num: u64) -> Res
     Ok(num != 0 && other_num != 0 && start < other_end && other_start < end)
 }
 
-fn collect_protected_ranges(program_xmls: &[PathBuf]) -> Result<Vec<ProtectedRange>> {
+type Source<'a> = (&'a Path, roxmltree::Document<'a>);
+
+fn documents(xmls: &[RawprogramXml]) -> Result<Vec<Source<'_>>> {
+    xmls.iter()
+        .map(|xml| Ok((xml.path(), xml.document()?)))
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RawprogramMode {
+    KeepData,
+    Wipe,
+    Verbatim,
+}
+
+enum Step {
+    Program(ProgramNodePlan),
+    Erase(EraseNodePlan),
+    Protected(String),
+}
+
+fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<ProtectedRange>> {
     let mut ranges = Vec::new();
-    for path in program_xmls {
-        let content = ltbox_core::xml::read(path)?;
-        let doc = ltbox_core::xml::parse(&content).map_err(|e| {
-            EdlError::Session(format!("XML parse error in {}: {e}", path.display()))
-        })?;
+    for (_, doc) in program_xmls {
         for node in doc
             .descendants()
             .filter(|n| n.tag_name().name().eq_ignore_ascii_case("program"))
@@ -250,44 +269,44 @@ fn collect_protected_ranges(program_xmls: &[PathBuf]) -> Result<Vec<ProtectedRan
     Ok(ranges)
 }
 
-fn keep_data_erase_label<'a>(
-    node: &'a roxmltree::Node<'_, '_>,
-    wipe: bool,
+/// Both program and erase use the same half-open geometry. Leave programmer
+/// expressions verbatim, as with the LUN bounds check.
+fn protected_overlap<'a>(
     ranges: &'a [ProtectedRange],
-) -> Result<Option<String>> {
-    if wipe {
-        return Ok(None);
-    }
-    let label = node.attribute("label").unwrap_or("").trim();
-    if EdlSession::keep_data_skip_labels(label) {
-        return Ok(Some(label.to_string()));
-    }
-    let Ok(start) = node
-        .attribute("start_sector")
-        .unwrap_or("")
-        .trim()
-        .parse::<u64>()
-    else {
+    lun: u8,
+    start_sector: &str,
+    num_sectors: usize,
+) -> Result<Option<&'a str>> {
+    let Ok(start) = start_sector.trim().parse::<u64>() else {
         return Ok(None);
     };
-    let Some(plan) = plan_erase_node(node)? else {
-        return Ok(None);
-    };
-    for range in ranges.iter().filter(|range| range.lun == plan.lun) {
-        if ranges_overlap(
-            start,
-            plan.num_sectors as u64,
-            range.start,
-            range.num_sectors,
-        )? {
-            return Ok(Some(if label.is_empty() {
-                range.label.clone()
-            } else {
-                label.to_string()
-            }));
+    for range in ranges.iter().filter(|range| range.lun == lun) {
+        if ranges_overlap(start, num_sectors as u64, range.start, range.num_sectors)? {
+            return Ok(Some(&range.label));
         }
     }
     Ok(None)
+}
+
+fn plan_erase_step(
+    node: &roxmltree::Node<'_, '_>,
+    keep: bool,
+    ranges: &[ProtectedRange],
+) -> Result<Option<Step>> {
+    let label = node.attribute("label").unwrap_or("").trim();
+    if keep && EdlSession::keep_data_skip_labels(label) {
+        return Ok(Some(Step::Protected(label.to_owned())));
+    }
+    let Some(plan) = plan_erase_node(node)? else {
+        return Ok(None);
+    };
+    if keep
+        && let Some(protected) =
+            protected_overlap(ranges, plan.lun, &plan.start_sector, plan.num_sectors)?
+    {
+        return Ok(Some(Step::Protected(protected.to_owned())));
+    }
+    Ok(Some(Step::Erase(plan)))
 }
 
 /// Parse an XML attribute: absent → `default`; malformed → `EdlError::Session`.
@@ -420,13 +439,8 @@ impl EdlSession {
     }
 
     /// Require every referenced split-super image before any device mutation.
-    /// Other missing images are logged and skipped by `flash_program_node`.
-    fn preflight_rawprogram_super_images(program_xmls: &[PathBuf]) -> Result<()> {
-        for xml_path in program_xmls {
-            let xml_content = ltbox_core::xml::read(xml_path)?;
-            let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-                EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-            })?;
+    fn check_super_images(program_xmls: &[Source<'_>]) -> Result<()> {
+        for (xml_path, doc) in program_xmls {
             let xml_dir = xml_path.parent().unwrap_or(Path::new("."));
 
             for node in doc
@@ -465,130 +479,93 @@ impl EdlSession {
         Ok(())
     }
 
-    /// Flash rawprograms, then apply patches. `wipe=true` first erases
-    /// userdata/metadata (and slot variants); `wipe=false` skips those
-    /// `<program>` nodes and any `<erase>` overlapping them.
+    /// Apply the keep-data or wipe policy to the selected XML files.
     pub fn flash_rawprogram_with_wipe(
         &mut self,
         program_xmls: &[PathBuf],
         patch_xmls: &[PathBuf],
         wipe: bool,
     ) -> Result<()> {
-        let patch_plans = patch_xmls
-            .iter()
-            .map(|path| plan_patch_xml(path))
-            .collect::<Result<Vec<_>>>()?;
-        Self::preflight_rawprogram_super_images(program_xmls)?;
-        let protected_ranges = if wipe {
-            Vec::new()
+        let mode = if wipe {
+            RawprogramMode::Wipe
         } else {
-            collect_protected_ranges(program_xmls)?
+            RawprogramMode::KeepData
         };
-        self.preflight_rawprogram_nodes(program_xmls, !wipe, wipe, &protected_ranges)?;
-        register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, wipe)?);
-
-        if wipe {
-            live_tr!("Flash", "log_flash_wipe_enabled");
-            self.pre_erase_wipe_labels(program_xmls)?;
-        } else {
-            live_tr!("Flash", "log_flash_wipe_disabled");
-        }
-
-        for xml_path in program_xmls {
-            live_tr!("EDL", "log_edl_flash_cmd", path = xml_path.display());
-            self.flash_one_rawprogram(xml_path, wipe, &protected_ranges)?;
-        }
-        for (xml_path, plans) in patch_xmls.iter().zip(&patch_plans) {
-            // File name only; the firmware folder is already known.
-            let display_name = xml_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| xml_path.display().to_string());
-            live_tr!("EDL", "log_edl_patch_xml_cmd", path = display_name);
-            self.apply_patch_plans(plans)?;
-        }
-        Ok(())
+        self.flash_rawprogram_sources(
+            &RawprogramXml::read_all(program_xmls)?,
+            patch_xmls,
+            mode,
+            || {},
+        )
     }
 
-    /// Flash every `<program>` / `<erase>` node as listed, then apply patch
-    /// XMLs, with no keep-data skip and no pre-erase. Like a stock Lenovo
-    /// script, the data outcome is decided by which rawprogram was selected
-    /// (`save_persist` vs `write_persist`). For a keep/wipe policy use
-    /// [`Self::flash_rawprogram_with_wipe`].
+    /// Apply the stock script verbatim, with no keep-data skip or pre-erase.
     pub fn flash_rawprogram_verbatim(
         &mut self,
         program_xmls: &[PathBuf],
         patch_xmls: &[PathBuf],
     ) -> Result<()> {
+        self.flash_rawprogram_sources(
+            &RawprogramXml::read_all(program_xmls)?,
+            patch_xmls,
+            RawprogramMode::Verbatim,
+            || {},
+        )
+    }
+
+    /// Finish all preflight checks before issuing a destructive command. Notify
+    /// the caller once, immediately before the first attempted mutation, even
+    /// if that command times out or receives a NAK.
+    pub fn flash_rawprogram_sources(
+        &mut self,
+        program_xmls: &[RawprogramXml],
+        patch_xmls: &[PathBuf],
+        mode: RawprogramMode,
+        on_first_write: impl FnOnce(),
+    ) -> Result<()> {
         let patch_plans = patch_xmls
             .iter()
             .map(|path| plan_patch_xml(path))
             .collect::<Result<Vec<_>>>()?;
-        Self::preflight_rawprogram_super_images(program_xmls)?;
-        self.preflight_rawprogram_nodes(program_xmls, false, false, &[])?;
-        register_flash_bytes(self.rawprogram_transfer_bytes(program_xmls, true)?);
-
-        for xml_path in program_xmls {
-            live_tr!("EDL", "log_edl_flash_cmd", path = xml_path.display());
-            // `wipe = true` only disables the keep-data skip; no pre-erase runs.
-            self.flash_one_rawprogram(xml_path, true, &[])?;
-        }
-        for (xml_path, plans) in patch_xmls.iter().zip(&patch_plans) {
-            let display_name = xml_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| xml_path.display().to_string());
-            live_tr!("EDL", "log_edl_patch_xml_cmd", path = display_name);
-            self.apply_patch_plans(plans)?;
-        }
-        Ok(())
-    }
-
-    /// Total padded bytes the rawprogram pass will write, registered up front
-    /// so the progress denominator stays stable.
-    fn rawprogram_transfer_bytes(&self, program_xmls: &[PathBuf], wipe: bool) -> Result<u64> {
-        let sector_size = self.dev.fh_config().storage_sector_size;
-        let mut total = 0u64;
-        for xml_path in program_xmls {
-            let xml_content = ltbox_core::xml::read(xml_path)?;
-            let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-                EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-            })?;
-            let xml_dir = xml_path.parent().unwrap_or(Path::new("."));
-            for node in doc
-                .descendants()
-                .filter(|node| node.tag_name().name().eq_ignore_ascii_case("program"))
-            {
-                let label = node.attribute("label").unwrap_or("").trim();
-                if !wipe && Self::keep_data_skip_labels(label) {
-                    continue;
-                }
-                let filename = node.attribute("filename").unwrap_or("").trim();
-                let ctx = format!("{} <program label={label}>", xml_path.display());
-                let num_sectors: usize =
-                    parse_xml_attr(&node, "num_partition_sectors", 0usize, &ctx)?;
-                if filename.is_empty() || num_sectors == 0 {
-                    continue;
-                }
-                let image_path = ltbox_core::safe_path::safe_join(xml_dir, filename)
-                    .map_err(|e| EdlError::Session(e.to_string()))?;
-                if image_path.exists() {
-                    total = total.saturating_add(padded_transfer_bytes(num_sectors, sector_size)?);
-                }
-            }
-        }
-        Ok(total)
-    }
-
-    /// Erase every `<program>` whose label is in `WIPE_ERASE_BASES`
-    /// using XML-reported coordinates. Skips partitions absent from the XMLs.
-    fn pre_erase_wipe_labels(&mut self, program_xmls: &[PathBuf]) -> Result<()> {
-        for entry in Self::collect_wipe_erase_plan(program_xmls)? {
-            // The pre-erase takes the same untrusted XML geometry as the
-            // `<program>` pass, so it gets the same capacity bound.
+        let docs = documents(program_xmls)?;
+        Self::check_super_images(&docs)?;
+        let ranges = if mode == RawprogramMode::KeepData {
+            collect_protected_ranges(&docs)?
+        } else {
+            Vec::new()
+        };
+        let wipe_plan = if mode == RawprogramMode::Wipe {
+            Self::wipe_plan(&docs)?
+        } else {
+            Vec::new()
+        };
+        for entry in &wipe_plan {
             let ctx = format!("<program label={}> pre-erase", entry.label);
             self.guard_node_within_lun(&ctx, entry.lun, &entry.start_sector, entry.num_sectors)?;
+        }
+
+        let mut programs = Vec::new();
+        let mut total = 0u64;
+        for (path, doc) in docs {
+            let steps = self.plan_steps(path, &doc, mode, &ranges, &mut total)?;
+            programs.push((path, steps));
+        }
+
+        register_flash_bytes(total);
+        let mut first = Some(on_first_write);
+        let mut start = || {
+            if let Some(notify) = first.take() {
+                notify();
+            }
+        };
+        match mode {
+            RawprogramMode::Wipe => live_tr!("Flash", "log_flash_wipe_enabled"),
+            RawprogramMode::KeepData => live_tr!("Flash", "log_flash_wipe_disabled"),
+            RawprogramMode::Verbatim => {}
+        }
+        for entry in wipe_plan {
             ltbox_core::live!("{}", entry.log_line());
+            start();
             send_firehose_erase(
                 &mut self.dev,
                 entry.num_sectors,
@@ -597,18 +574,37 @@ impl EdlSession {
             )
             .map_err(|e| EdlError::Session(format!("Erase {} failed: {e}", entry.label)))?;
         }
+        for (path, steps) in programs {
+            live_tr!("EDL", "log_edl_flash_cmd", path = path.display());
+            for step in steps {
+                match step {
+                    Step::Protected(label) => {
+                        live_tr!("EDL", "log_edl_skip_keep_data", label = label)
+                    }
+                    Step::Program(plan) => self.flash_program_node(plan, &mut start)?,
+                    Step::Erase(plan) => self.erase_program_node(plan, &mut start)?,
+                }
+            }
+        }
+        for (path, plans) in patch_xmls.iter().zip(&patch_plans) {
+            let display_name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            live_tr!("EDL", "log_edl_patch_xml_cmd", path = display_name);
+            self.apply_patch_plans(plans, &mut start)?;
+        }
         Ok(())
     }
 
-    pub(super) fn collect_wipe_erase_plan(
-        program_xmls: &[PathBuf],
-    ) -> Result<Vec<WipeErasePlanEntry>> {
+    #[cfg(test)]
+    pub(super) fn collect_wipe_erase_plan(paths: &[PathBuf]) -> Result<Vec<WipeErasePlanEntry>> {
+        Self::wipe_plan(&documents(&RawprogramXml::read_all(paths)?)?)
+    }
+
+    fn wipe_plan(program_xmls: &[Source<'_>]) -> Result<Vec<WipeErasePlanEntry>> {
         let mut plan = Vec::new();
-        for xml_path in program_xmls {
-            let xml_content = ltbox_core::xml::read(xml_path)?;
-            let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-                EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-            })?;
+        for (xml_path, doc) in program_xmls {
             for node in doc.descendants() {
                 if !node.tag_name().name().eq_ignore_ascii_case("program") {
                     continue;
@@ -638,118 +634,63 @@ impl EdlSession {
         Ok(plan)
     }
 
-    fn flash_one_rawprogram(
+    fn plan_steps(
         &mut self,
-        xml_path: &Path,
-        wipe: bool,
-        protected_ranges: &[ProtectedRange],
-    ) -> Result<()> {
-        let xml_content = ltbox_core::xml::read(xml_path)?;
-        let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-            EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-        })?;
-        let xml_dir = xml_path.parent().unwrap_or(Path::new("."));
-
+        path: &Path,
+        doc: &roxmltree::Document<'_>,
+        mode: RawprogramMode,
+        ranges: &[ProtectedRange],
+        total: &mut u64,
+    ) -> Result<Vec<Step>> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let sector_size = self.dev.fh_config().storage_sector_size;
+        let keep = mode == RawprogramMode::KeepData;
+        let mut steps = Vec::new();
         for node in doc.descendants() {
-            match node.tag_name().name().to_lowercase().as_str() {
-                "program" => {
-                    // Keep-data: skip userdata/metadata entries.
-                    if !wipe {
-                        let label = node.attribute("label").unwrap_or("").trim();
-                        if Self::keep_data_skip_labels(label) {
-                            live_tr!("EDL", "log_edl_skip_keep_data", label = label);
-                            continue;
-                        }
-                    }
-                    self.flash_program_node(&node, xml_dir)?;
+            let kind = node.tag_name().name();
+            if kind.eq_ignore_ascii_case("program") {
+                let label = node.attribute("label").unwrap_or("").trim();
+                if keep && Self::keep_data_skip_labels(label) {
+                    steps.push(Step::Protected(label.to_owned()));
+                    continue;
                 }
-                "erase" => {
-                    if let Some(label) = keep_data_erase_label(&node, wipe, protected_ranges)? {
-                        live_tr!("EDL", "log_edl_skip_keep_data", label = label);
-                        continue;
-                    }
-                    self.erase_program_node(&node)?;
+                let plan = plan_program_node(&node, dir, sector_size as u64)?;
+                if let ProgramNodePlan::Write(write) = &plan {
+                    let ctx = format!("{} <program label={label}>", path.display());
+                    self.guard_node_within_lun(
+                        &ctx,
+                        write.lun,
+                        &write.start_sector,
+                        write.num_sectors,
+                    )?;
+                    *total = total
+                        .saturating_add(padded_transfer_bytes(write.num_sectors, sector_size)?);
                 }
-                _ => continue,
+                steps.push(Step::Program(plan));
+            } else if kind.eq_ignore_ascii_case("erase")
+                && let Some(step) = plan_erase_step(&node, keep, ranges)?
+            {
+                if let Step::Erase(plan) = &step {
+                    let ctx = format!("{} <erase>", path.display());
+                    self.guard_node_within_lun(
+                        &ctx,
+                        plan.lun,
+                        &plan.start_sector,
+                        plan.num_sectors,
+                    )?;
+                }
+                steps.push(step);
             }
         }
-        Ok(())
+        Ok(steps)
     }
 
-    /// Resolve and bound every node a rawprogram pass will touch before the
-    /// first write, so a bad node in a later XML cannot abort a half-written
-    /// flash. The transfer runs the same planners, so the two cannot drift.
-    fn preflight_rawprogram_nodes(
+    fn flash_program_node(
         &mut self,
-        program_xmls: &[PathBuf],
-        skip_keep_data: bool,
-        pre_erase: bool,
-        protected_ranges: &[ProtectedRange],
+        plan: ProgramNodePlan,
+        start: &mut impl FnMut(),
     ) -> Result<()> {
-        let sector_size = self.dev.fh_config().storage_sector_size as u64;
-        for xml_path in program_xmls {
-            let xml_content = ltbox_core::xml::read(xml_path)?;
-            let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-                EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-            })?;
-            let xml_dir = xml_path.parent().unwrap_or(Path::new("."));
-            for node in doc.descendants() {
-                match node.tag_name().name().to_lowercase().as_str() {
-                    "program" => {
-                        let label = node.attribute("label").unwrap_or("").trim();
-                        if skip_keep_data && Self::keep_data_skip_labels(label) {
-                            continue;
-                        }
-                        if let ProgramNodePlan::Write(write) =
-                            plan_program_node(&node, xml_dir, sector_size)?
-                        {
-                            let ctx =
-                                format!("{} <program label={}>", xml_path.display(), write.label);
-                            self.guard_node_within_lun(
-                                &ctx,
-                                write.lun,
-                                &write.start_sector,
-                                write.num_sectors,
-                            )?;
-                        }
-                    }
-                    "erase" => {
-                        if keep_data_erase_label(&node, !skip_keep_data, protected_ranges)?
-                            .is_some()
-                        {
-                            continue;
-                        }
-                        if let Some(erase) = plan_erase_node(&node)? {
-                            let ctx = format!("{} <erase>", xml_path.display());
-                            self.guard_node_within_lun(
-                                &ctx,
-                                erase.lun,
-                                &erase.start_sector,
-                                erase.num_sectors,
-                            )?;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if pre_erase {
-            for entry in Self::collect_wipe_erase_plan(program_xmls)? {
-                let ctx = format!("<program label={}> pre-erase", entry.label);
-                self.guard_node_within_lun(
-                    &ctx,
-                    entry.lun,
-                    &entry.start_sector,
-                    entry.num_sectors,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    fn flash_program_node(&mut self, node: &roxmltree::Node<'_, '_>, xml_dir: &Path) -> Result<()> {
-        let sector_size = self.dev.fh_config().storage_sector_size as u64;
-        let write = match plan_program_node(node, xml_dir, sector_size)? {
+        let write = match plan {
             ProgramNodePlan::Skip => return Ok(()),
             ProgramNodePlan::MissingImage { label, image_path } => {
                 live_tr!(
@@ -765,15 +706,21 @@ impl EdlSession {
         let ProgramWrite {
             label,
             image_path,
+            file_len,
             lun,
             slot,
             start_sector,
             num_sectors,
             byte_offset,
         } = write;
-        let ctx = format!("<program label={label}>");
-
         let mut file = std::fs::File::open(&image_path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() != file_len {
+            return Err(EdlError::Session(format!(
+                "Image changed after preflight: {}",
+                image_path.display()
+            )));
+        }
         if byte_offset > 0 {
             file.seek(SeekFrom::Start(byte_offset))?;
         }
@@ -791,13 +738,11 @@ impl EdlSession {
             sectors = num_sectors
         );
 
-        self.guard_node_within_lun(&ctx, lun, &start_sector, num_sectors)?;
-
         let transfer_bytes =
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
         begin_partition_progress(&label, transfer_bytes, false);
         let mut last_percent: Option<u8> = None;
-        qdl::firehose_program_storage_with_progress(
+        qdl::firehose_program_storage_with_callbacks(
             &mut self.dev,
             &mut file,
             &label,
@@ -806,27 +751,28 @@ impl EdlSession {
             lun,
             &start_sector,
             |completed, total| update_flash_progress(&mut last_percent, &label, completed, total),
+            start,
         )
         .map_err(|e| EdlError::Session(format!("Program {label} failed: {e}")))?;
         Ok(())
     }
 
-    pub(super) fn erase_program_node(&mut self, node: &roxmltree::Node<'_, '_>) -> Result<()> {
-        let Some(EraseNodePlan {
+    fn erase_program_node(&mut self, plan: EraseNodePlan, start: &mut impl FnMut()) -> Result<()> {
+        let EraseNodePlan {
             lun,
             start_sector,
             num_sectors,
             efisp,
-        }) = plan_erase_node(node)?
-        else {
-            return Ok(());
-        };
-
-        self.guard_node_within_lun("<erase>", lun, &start_sector, num_sectors)?;
-
+        } = plan;
         // Named EFISP erases are zero-programmed (see `erase_partition_at`).
         if efisp {
-            return self.erase_partition_at("efisp", lun, &start_sector, num_sectors);
+            return self.erase_partition_at_with_start(
+                "efisp",
+                lun,
+                &start_sector,
+                num_sectors,
+                start,
+            );
         }
 
         live_tr!(
@@ -836,12 +782,17 @@ impl EdlSession {
             start = start_sector,
             sectors = num_sectors
         );
+        start();
         send_firehose_erase(&mut self.dev, num_sectors, lun, &start_sector)
             .map_err(|e| EdlError::Session(format!("Erase failed: {e}")))?;
         Ok(())
     }
 
-    fn apply_patch_plans(&mut self, plans: &[PatchNodePlan]) -> Result<()> {
+    fn apply_patch_plans(
+        &mut self,
+        plans: &[PatchNodePlan],
+        start: &mut impl FnMut(),
+    ) -> Result<()> {
         for PatchNodePlan {
             byte_off,
             slot,
@@ -860,6 +811,7 @@ impl EdlSession {
                 bytes = size,
                 value = value
             );
+            start();
             qdl::firehose_patch(
                 &mut self.dev,
                 *byte_off,
@@ -894,28 +846,21 @@ mod tests {
     fn unlabeled_erase_respects_keep_data_across_xmls() {
         let fw = crate::edl::test_support::TempFirmwareDir::new();
         fw.write("rawprogram0.xml", r#"<data><program label="userdata" physical_partition_number="0" start_sector="100" num_partition_sectors="20"/></data>"#);
-        let ranges = collect_protected_ranges(&[fw.path().join("rawprogram0.xml")]).unwrap();
+        let xmls = RawprogramXml::read_all(&[fw.path().join("rawprogram0.xml")]).unwrap();
+        let ranges = collect_protected_ranges(&documents(&xmls).unwrap()).unwrap();
         let doc = ltbox_core::xml::parse(r#"<data><erase physical_partition_number="0" start_sector="90" num_partition_sectors="40"/><erase physical_partition_number="1" start_sector="90" num_partition_sectors="40"/><erase physical_partition_number="0" start_sector="NUM_DISK_SECTORS-1." num_partition_sectors="40"/></data>"#).unwrap();
         let nodes: Vec<_> = doc
             .descendants()
             .filter(|n| n.has_tag_name("erase"))
             .collect();
-        assert_eq!(
-            keep_data_erase_label(&nodes[0], false, &ranges).unwrap(),
-            Some("userdata".into())
-        );
-        assert_eq!(
-            keep_data_erase_label(&nodes[0], true, &ranges).unwrap(),
-            None
-        );
-        assert_eq!(
-            keep_data_erase_label(&nodes[1], false, &ranges).unwrap(),
-            None
-        );
-        assert_eq!(
-            keep_data_erase_label(&nodes[2], false, &ranges).unwrap(),
-            None
-        );
+        assert!(matches!(plan_erase_step(&nodes[0], true, &ranges).unwrap(),
+            Some(Step::Protected(label)) if label=="userdata"));
+        for (i, keep) in [(0, false), (1, true), (2, true)] {
+            assert!(matches!(
+                plan_erase_step(&nodes[i], keep, &ranges).unwrap(),
+                Some(Step::Erase(_))
+            ));
+        }
     }
 
     #[test]
@@ -970,6 +915,7 @@ mod tests {
                 slot: 1,
                 start_sector: "100".into(),
                 num_sectors: 8,
+                file_len: 4096,
                 byte_offset: 1024,
             })
         );
@@ -1164,8 +1110,10 @@ mod tests {
         );
 
         let rawprogram = fw.path().join("rawprogram0.xml");
-        let err = EdlSession::preflight_rawprogram_super_images(&[rawprogram])
-            .expect_err("missing split-super image must fail preflight");
+        let err = EdlSession::check_super_images(
+            &documents(&RawprogramXml::read_all(&[rawprogram]).unwrap()).unwrap(),
+        )
+        .expect_err("missing split-super image must fail preflight");
 
         assert!(matches!(err, EdlError::Session(_)));
         let message = err.to_string();
@@ -1199,7 +1147,9 @@ mod tests {
         );
 
         let rawprogram = fw.path().join("rawprogram0.xml");
-        EdlSession::preflight_rawprogram_super_images(&[rawprogram])
-            .expect("present split-super and optional missing images should pass preflight");
+        EdlSession::check_super_images(
+            &documents(&RawprogramXml::read_all(&[rawprogram]).unwrap()).unwrap(),
+        )
+        .expect("present split-super and optional missing images should pass preflight");
     }
 }

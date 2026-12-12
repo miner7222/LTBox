@@ -92,12 +92,52 @@ fn select_devinfo_xml(paths: Vec<PathBuf>, allow_dp_filenames: bool) -> Option<P
     }
 }
 
-fn validate_dp_filename_usage(raw_xmls: &[PathBuf], allow_dp_filenames: bool) -> Result<()> {
-    for xml_path in raw_xmls {
-        let xml_content = ltbox_core::xml::read(xml_path)?;
-        let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
-            EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
-        })?;
+/// The bytes checked during selection are also used for ABL/efisp policy and transfer.
+#[derive(Clone, Debug)]
+pub struct RawprogramXml {
+    path: PathBuf,
+    content: String,
+}
+
+impl RawprogramXml {
+    pub fn read(path: &Path) -> Result<Self> {
+        Ok(Self {
+            path: path.to_owned(),
+            content: ltbox_core::xml::read(path)?,
+        })
+    }
+
+    /// Retaining the set through transfer must not multiply the XML memory
+    /// budget by the number of files in an untrusted firmware directory.
+    pub(super) fn read_all(paths: &[PathBuf]) -> Result<Vec<Self>> {
+        let mut remaining = ltbox_core::xml::MAX_XML_BYTES;
+        paths
+            .iter()
+            .map(|path| {
+                let xml = Self::read(path)?;
+                remaining = remaining.checked_sub(xml.content.len()).ok_or_else(|| {
+                    EdlError::Session("Combined rawprogram XML input exceeds size limit".into())
+                })?;
+                Ok(xml)
+            })
+            .collect()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn document(&self) -> Result<roxmltree::Document<'_>> {
+        ltbox_core::xml::parse(&self.content).map_err(|e| {
+            EdlError::Session(format!("XML parse error in {}: {e}", self.path.display()))
+        })
+    }
+}
+
+fn validate_dp_filename_usage(raw_xmls: &[RawprogramXml], allow_dp_filenames: bool) -> Result<()> {
+    for xml in raw_xmls {
+        let xml_path = xml.path();
+        let doc = xml.document()?;
         let xml_dir = xml_path.parent().unwrap_or(Path::new("."));
         for node in doc.descendants() {
             if !node.tag_name().name().eq_ignore_ascii_case("program") {
@@ -140,6 +180,15 @@ pub fn collect_firmware_xmls_for_flash(
     dir: &Path,
     allow_dp_filenames: bool,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let (raw, patches) = collect_firmware_sources_for_flash(dir, allow_dp_filenames)?;
+    Ok((raw.into_iter().map(|xml| xml.path).collect(), patches))
+}
+
+/// Retain the selected rawprograms for the duration of a flash.
+pub fn collect_firmware_sources_for_flash(
+    dir: &Path,
+    allow_dp_filenames: bool,
+) -> Result<(Vec<RawprogramXml>, Vec<PathBuf>)> {
     let mut raw_xmls = Vec::new();
     let mut patch_xmls = Vec::new();
     let mut persist_xmls = Vec::new();
@@ -197,6 +246,7 @@ pub fn collect_firmware_xmls_for_flash(
 
     raw_xmls.sort();
     patch_xmls.sort();
+    let raw_xmls = RawprogramXml::read_all(&raw_xmls)?;
     validate_dp_filename_usage(&raw_xmls, allow_dp_filenames)?;
     Ok((raw_xmls, patch_xmls))
 }
