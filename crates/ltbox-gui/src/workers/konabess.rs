@@ -437,7 +437,10 @@ impl KonaBessFlashBackend for FlashDeviceBackend<'_> {
                 &prepared.work_dir.join("abl-current.img"),
             )
         } else {
-            crate::verify_abl_efisp(&prepared.work_dir.join("abl.img"))
+            crate::verify_abl_efisp(
+                &prepared.work_dir.join("abl.img"),
+                &format!("abl{}", prepared.slot_suffix),
+            )
         }
     }
 

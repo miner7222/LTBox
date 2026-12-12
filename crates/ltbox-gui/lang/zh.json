@@ -233,6 +233,8 @@
   "err_country_target_missing": "未选择目标国家代码；请在开始前从弹窗中选择。",
   "err_country_work_dir_failed": "创建国家代码工作文件夹失败：{error}",
   "err_decrypt_file_failed": "{path}：解密失败：{error}",
+  "err_device_abl_efisp_unknown": "无法确认 {partition} 是否加载 efisp，已在写入前停止操作。",
+  "err_device_abl_no_efisp": "设备的 {partition} 不加载 efisp，无法使用 GBL。已在写入前停止操作。",
   "err_device_key_lenovo": "此设备的固件由联想密钥签名，无法执行{work}。",
   "err_edl_probe_work_dir_failed": "创建 EDL 探测工作文件夹失败：{error}",
   "err_edl_session_open_failed": "打开 EDL 会话失败：{error}",

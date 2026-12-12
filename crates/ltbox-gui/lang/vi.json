@@ -233,6 +233,8 @@
   "err_country_target_missing": "Chưa chọn mã quốc gia đích; hãy chọn trong cửa sổ bật lên trước khi bắt đầu.",
   "err_country_work_dir_failed": "Tạo thư mục làm việc cho mã quốc gia thất bại: {error}",
   "err_decrypt_file_failed": "{path}: giải mã thất bại: {error}",
+  "err_device_abl_efisp_unknown": "Không thể xác định liệu {partition} có tải efisp hay không. Đã dừng thao tác trước khi ghi dữ liệu.",
+  "err_device_abl_no_efisp": "Trên thiết bị này, {partition} không tải efisp nên không thể dùng GBL. Đã dừng thao tác trước khi ghi dữ liệu.",
   "err_device_key_lenovo": "Thiết bị này đang dùng firmware ký bằng khóa Lenovo nên không thể chạy {work}.",
   "err_edl_probe_work_dir_failed": "Tạo thư mục làm việc dò EDL thất bại: {error}",
   "err_edl_session_open_failed": "Mở phiên EDL thất bại: {error}",

@@ -233,6 +233,8 @@
   "err_country_target_missing": "対象の国コードが選択されていません。開始前にポップアップで選択してください。",
   "err_country_work_dir_failed": "国コード作業フォルダーの作成に失敗しました：{error}",
   "err_decrypt_file_failed": "{path}: 復号に失敗しました：{error}",
+  "err_device_abl_efisp_unknown": "{partition} が efisp を読み込むか確認できないため、書き込み前に作業を中止しました。",
+  "err_device_abl_no_efisp": "デバイスの {partition} が efisp を読み込まないため、GBL を使用できません。書き込み前に作業を中止しました。",
   "err_device_key_lenovo": "このデバイスのファームウェアは Lenovo 鍵で署名されているため、{work} を実行できません。",
   "err_edl_probe_work_dir_failed": "EDL プローブ作業フォルダーの作成に失敗しました：{error}",
   "err_edl_session_open_failed": "EDL セッションを開けませんでした：{error}",

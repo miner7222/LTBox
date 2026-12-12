@@ -233,6 +233,8 @@
   "err_country_target_missing": "Aucun code pays cible sélectionné ; choisissez-en un dans la fenêtre avant de démarrer.",
   "err_country_work_dir_failed": "Échec de la création du dossier de travail pays : {error}",
   "err_decrypt_file_failed": "{path} : échec du déchiffrement : {error}",
+  "err_device_abl_efisp_unknown": "Impossible de vérifier si {partition} charge efisp. L’opération a été interrompue avant toute écriture.",
+  "err_device_abl_no_efisp": "Sur cet appareil, {partition} ne charge pas efisp. GBL est donc indisponible. L’opération a été interrompue avant toute écriture.",
   "err_device_key_lenovo": "Le firmware de cet appareil est signé avec la clé Lenovo : {work} ne peut pas s’exécuter.",
   "err_edl_probe_work_dir_failed": "Échec de la création du dossier de travail de la sonde EDL : {error}",
   "err_edl_session_open_failed": "Échec de l’ouverture de la session EDL : {error}",

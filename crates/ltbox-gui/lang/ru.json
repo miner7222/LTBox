@@ -233,6 +233,8 @@
   "err_country_target_missing": "Целевой код страны не выбран; выберите его во всплывающем окне перед запуском.",
   "err_country_work_dir_failed": "Не удалось создать рабочую папку кода страны: {error}",
   "err_decrypt_file_failed": "{path}: ошибка расшифровки: {error}",
+  "err_device_abl_efisp_unknown": "Не удалось проверить, загружает ли {partition} раздел efisp. Операция остановлена до начала записи.",
+  "err_device_abl_no_efisp": "На устройстве {partition} не загружает раздел efisp, поэтому GBL недоступен. Операция остановлена до начала записи.",
   "err_device_key_lenovo": "На устройстве установлена прошивка, подписанная ключом Lenovo, поэтому операцию «{work}» выполнить невозможно.",
   "err_edl_probe_work_dir_failed": "Не удалось создать рабочую папку EDL-проверки: {error}",
   "err_edl_session_open_failed": "Не удалось открыть EDL-сессию: {error}",
