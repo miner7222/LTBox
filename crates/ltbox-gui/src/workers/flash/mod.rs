@@ -4,9 +4,9 @@
 
 use crate::{
     ConnectionStatus, CountryPatchProgress, FirmwareIdentity, LiveLabels, PhaseReporter,
-    WorkflowConfig, active_slot_suffix, build_testkey_arb_overlays, efisp_suffix_for_vendor_boot,
-    fetch_efisp_asset, find_firmware_loader, fingerprint_token_match, is_rollback_protected_model,
-    open_edl_session, transition_to_edl,
+    WorkflowConfig, build_testkey_arb_overlays, efisp_suffix_for_vendor_boot, fetch_efisp_asset,
+    find_firmware_loader, fingerprint_token_match, is_rollback_protected_model, open_edl_session,
+    transition_to_edl,
 };
 use ltbox_core::{live, live_debug_tr, live_tr, tr_args};
 
@@ -355,12 +355,8 @@ pub(super) fn dump_avb_info(
     result
 }
 
-/// Device active-slot identity (read from vbmeta_system), for the AVB key-class
-/// policy.
+/// Signing policy and rollback evidence never identify a booted slot.
 struct DeviceVbmeta {
-    /// Active slot suffix (`_a` / `_b`).
-    slot: &'static str,
-    /// Device key class indicated by the active-slot vbmeta_system signer.
     class: ltbox_patch::key_map::KeyClass,
     /// Device-committed per-location rollback floors — the MAX of each location
     /// across BOTH slots (AVB indices are per-location; the slots can differ).
@@ -368,14 +364,34 @@ struct DeviceVbmeta {
     vbs_floor: u64,
 }
 
-/// Read the device's active-slot key class and committed rollback floors from vbmeta_system,
-/// the unified identity source: its signer gives the key class (not necessarily the root vbmeta
-/// signer) and it carries the fingerprint and per-location rollback index. The active slot is
-/// `known_active` (Fastboot `current-slot`) when set; otherwise (EDL-start) the valid
-/// vbmeta_system side, or the higher vbmeta_system index when both parse (ties favour `_a`).
-/// Floors are component-wise maxima of `boot` + `vbmeta_system` across both slots, since one
-/// slot can understate a location. Errors (the caller resets to the start mode and aborts) when
-/// no slot's vbmeta_system / floors parse.
+/// A failed OTA can leave newer, readable images on an unbootable slot.
+/// Even a single valid vbmeta does not prove which ABL the device used.
+fn confirmed_abl_slot(slot: Option<&str>) -> Result<&'static str, String> {
+    match slot {
+        Some("_a") => Ok("_a"),
+        Some("_b") => Ok("_b"),
+        _ => Err(ltbox_core::i18n::tr("err_flash_abl_slot_unknown")),
+    }
+}
+
+fn device_key_class(
+    known_active: Option<&str>,
+    classes: [Option<ltbox_patch::key_map::KeyClass>; 2],
+) -> Result<ltbox_patch::key_map::KeyClass, String> {
+    if known_active.is_some() {
+        let slot = confirmed_abl_slot(known_active)?;
+        return classes[usize::from(slot == "_b")]
+            .ok_or_else(|| format!("device vbmeta_system{slot} AVB unreadable"));
+    }
+    match classes {
+        [Some(a), Some(b)] if a != b => Ok(ltbox_patch::key_map::KeyClass::Unknown),
+        [Some(class), _] | [_, Some(class)] => Ok(class),
+        [None, None] => Err("no device vbmeta_system parsed on either slot".into()),
+    }
+}
+
+/// Read per-location floors from both slots. Only use the signer for key
+/// policy when the active slot is known or all readable signers agree.
 fn read_device_vbmeta(
     session: &mut ltbox_device::edl::EdlSession,
     known_active: Option<&str>,
@@ -392,34 +408,18 @@ fn read_device_vbmeta(
     let mut boot_idx: [Option<u64>; 2] = [None, None];
     for (i, slot) in ["_a", "_b"].into_iter().enumerate() {
         // A dump failure aborts instead of falling through as "absent": the
-        // active-slot inference and the rollback floor below both read a
+        // key policy and the rollback floor below both read a
         // missing slot as a fact about the device.
         vbs_info[i] = dump_avb_info(session, &format!("vbmeta_system{slot}"), vbs_lun, work_dir)?;
         boot_idx[i] = dump_avb_info(session, &format!("boot{slot}"), boot_lun, work_dir)?
             .map(|info| info.rollback_index);
     }
 
-    let active = match known_active {
-        Some(s) => usize::from(active_slot_suffix(Some(s)) == "_b"),
-        None => match (vbs_info[0].as_ref(), vbs_info[1].as_ref()) {
-            (Some(_), None) => 0,
-            (None, Some(_)) => 1,
-            (Some(a), Some(b)) => usize::from(b.rollback_index > a.rollback_index),
-            (None, None) => {
-                return Err("no device vbmeta_system parsed on either slot".to_string());
-            }
-        },
-    };
-    let slot = if active == 1 { "_b" } else { "_a" };
-
-    // Device key class from the active-slot vbmeta_system pubkey. Do not retain
-    // its exact testkey spec: vbmeta_system may use RSA-2048 while root vbmeta
-    // uses RSA-4096, and Lenovo-key-firmware re-sign targets that RSA-4096 root.
-    let active_info = vbs_info[active]
-        .as_ref()
-        .ok_or_else(|| format!("device vbmeta_system{slot} AVB unreadable"))?;
-    let pubkey = active_info.public_key_sha1.as_deref();
-    let class = ltbox_patch::key_map::classify_pubkey(pubkey);
+    let classes = vbs_info.each_ref().map(|info| {
+        info.as_ref()
+            .map(|image| ltbox_patch::key_map::classify_pubkey(image.public_key_sha1.as_deref()))
+    });
+    let class = device_key_class(known_active, classes)?;
 
     let vbs_idx = [
         vbs_info[0].as_ref().map(|i| i.rollback_index),
@@ -429,7 +429,6 @@ fn read_device_vbmeta(
         .ok_or_else(|| "device boot/vbmeta_system AVB unreadable on both slots".to_string())?;
 
     Ok(DeviceVbmeta {
-        slot,
         class,
         boot_floor,
         vbs_floor,
@@ -441,9 +440,10 @@ fn read_device_vbmeta(
 /// restore later targets `abl_a` (firmware always lands on `_a`).
 fn backup_device_abl(
     session: &mut ltbox_device::edl::EdlSession,
-    slot: &str,
+    active_slot: Option<&str>,
     work_dir: &std::path::Path,
 ) -> std::result::Result<(u8, std::path::PathBuf), String> {
+    let slot = confirmed_abl_slot(active_slot)?;
     let abl_part = format!("abl{slot}");
     // Static LUN map (abl is mapped to LUN 4) with a GPT-scan fallback.
     let lun = session
@@ -1149,6 +1149,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn abl_backup_requires_direct_slot_evidence_even_when_metadata_is_readable() {
+        use ltbox_patch::key_map::KeyClass::{Lenovo, Testkey, Unknown};
+        assert!(super::confirmed_abl_slot(None).is_err());
+        assert!(super::confirmed_abl_slot(Some("?")).is_err());
+        let classes = [Some(Lenovo), Some(Testkey)];
+        assert_eq!(super::device_key_class(None, classes), Ok(Unknown));
+        assert_eq!(
+            super::device_key_class(None, [None, Some(Testkey)]),
+            Ok(Testkey)
+        );
+        assert_eq!(super::device_key_class(None, [Some(Lenovo); 2]), Ok(Lenovo));
+        for (slot, class) in [("_a", Lenovo), ("_b", Testkey)] {
+            assert_eq!(super::confirmed_abl_slot(Some(slot)), Ok(slot));
+            assert_eq!(super::device_key_class(Some(slot), classes), Ok(class));
+        }
+        assert!(super::device_key_class(Some("_b"), [Some(Lenovo), None]).is_err());
     }
 
     #[test]

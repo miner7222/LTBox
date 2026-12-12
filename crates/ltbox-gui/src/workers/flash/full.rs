@@ -769,11 +769,7 @@ pub(crate) fn flash_worker(
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)
                 .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            let slot = match active_slot.as_deref() {
-                Some(slot) => active_slot_suffix(Some(slot)),
-                None => read_device_vbmeta(&mut session, None, &dir)?.slot,
-            };
-            let (lun, path) = backup_device_abl(&mut session, slot, &dir)?;
+            let (lun, path) = backup_device_abl(&mut session, active_slot.as_deref(), &dir)?;
             let load = std::fs::read(&path)
                 .map(|data| ltbox_patch::efisp_load::detect(&data))
                 .unwrap_or_default();
@@ -930,7 +926,7 @@ pub(crate) fn flash_worker(
                 if let Some(path) = &user_abl {
                     abl_restore = Some((4, path.clone()));
                 } else {
-                    match backup_device_abl(&mut session, dev.slot, &arb_work_dir) {
+                    match backup_device_abl(&mut session, active_slot.as_deref(), &arb_work_dir) {
                         Ok(backup) => abl_restore = Some(backup),
                         Err(e) => {
                             abort_before_writes(&mut session, edl_start);

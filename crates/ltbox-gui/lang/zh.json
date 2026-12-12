@@ -253,6 +253,7 @@
   "err_fastboot_open_failed": "无法打开 Fastboot 设备：{error}",
   "err_fastboot_recovery_unsupported": "LTBox 无法从 Fastboot 模式直接重启到恢复模式；请先重启到系统。",
   "err_flash_abl_restore_failed": "刷写：恢复原始引导加载程序 (abl_a) 失败——设备保持在 EDL 模式：{error}",
+  "err_flash_abl_slot_unknown": "无法确定要备份 ABL 的活动槽位。请在 Fastboot 模式下连接设备，然后重试。",
   "err_flash_arb_partition_failed": "ARB 刷写 {label} 失败：{error}",
   "err_flash_device_abl_no_efisp": "安装其他区域的固件需要能加载 efisp 的 ABL，但设备上的 ABL 不加载 efisp。已在写入任何分区前中止刷写。请选择能加载 efisp 的 ABL 后重试。",
   "err_flash_device_key_unknown": "刷写：设备 vbmeta 的签名密钥未知——写入前中止",
