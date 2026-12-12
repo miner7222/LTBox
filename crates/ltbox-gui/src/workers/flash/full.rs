@@ -1,10 +1,11 @@
 use super::*;
 use crate::{ManualRollbackIndices, PhaseReporter};
+use ltbox_device::edl::{RawprogramMode, RawprogramXml};
 use ltbox_patch::rollback::RollbackIndices;
 
 /// Leave Firehose after an abort that wrote nothing: return to EDL for
 /// recovery starts, otherwise boot to system.
-fn abort_before_writes(session: &mut ltbox_device::edl::EdlSession, edl_start: bool) {
+pub(super) fn abort_before_writes(session: &mut ltbox_device::edl::EdlSession, edl_start: bool) {
     if edl_start {
         let _ = session.reset_to_edl();
     } else {
@@ -534,7 +535,7 @@ pub(crate) fn flash_worker(
         decrypt_rawprogram_x_files(fw_dir)?;
     }
     let (raw_xmls, patch_xmls) =
-        match ltbox_device::edl::collect_firmware_xmls_for_flash(fw_dir, false) {
+        match ltbox_device::edl::collect_firmware_sources_for_flash(fw_dir, false) {
             Ok(xmls) => xmls,
             Err(e) => {
                 reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
@@ -1315,10 +1316,23 @@ pub(crate) fn flash_worker(
         validate_canoe_rawprogram(&raw_xmls, canoe_abl_snapshot.as_deref(), no_efisp_load)
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
     }
-    phases.mark_writes_started();
-    if let Err(e) = session.flash_rawprogram_with_wipe(&raw_xmls, &patch_xmls, cfg.wipe) {
+    let abort_transfer = |session: &mut ltbox_device::edl::EdlSession| {
+        if phases.writes_started() {
+            restore_abl_best_effort(session, &abl_restore);
+        } else {
+            abort_before_writes(session, edl_start);
+        }
+    };
+    let mode = if cfg.wipe {
+        RawprogramMode::Wipe
+    } else {
+        RawprogramMode::KeepData
+    };
+    if let Err(e) = session.flash_rawprogram_sources(&raw_xmls, &patch_xmls, mode, || {
+        phases.mark_writes_started()
+    }) {
         let err = tr_args!("err_flash_firmware_failed", error = e.to_string());
-        restore_abl_best_effort(&mut session, &abl_restore);
+        abort_transfer(&mut session);
         return Err(err);
     }
 
@@ -1349,7 +1363,7 @@ pub(crate) fn flash_worker(
             label = e.partition,
             error = e.source.to_string()
         );
-        restore_abl_best_effort(&mut session, &abl_restore);
+        abort_transfer(&mut session);
         return Err(err);
     }
 
@@ -1610,15 +1624,14 @@ fn validate_canoe_efisp_choice(
 /// one, require a complete ABL input. A no-load run must never program efisp,
 /// including through an image entry supplied by the firmware package itself.
 fn validate_canoe_rawprogram(
-    xmls: &[std::path::PathBuf],
+    xmls: &[RawprogramXml],
     expected_abl: Option<&[u8]>,
     no_efisp_load: bool,
 ) -> Result<(), String> {
     let invalid = || ltbox_core::i18n::tr("err_abl_efisp_undetermined");
     let mut found_abl = false;
     for xml in xmls {
-        let content = ltbox_core::xml::read(xml).map_err(|_| invalid())?;
-        let doc = ltbox_core::xml::parse(&content).map_err(|_| invalid())?;
+        let doc = xml.document().map_err(|_| invalid())?;
         for node in doc.descendants() {
             let label = node.attribute("label").unwrap_or("").trim();
             if !matches!(label, "abl_a" | "efisp") {
@@ -1656,9 +1669,11 @@ fn validate_canoe_rawprogram(
                 if offset != 0 || sectors.saturating_mul(4096) < expected.len() as u64 {
                     return Err(invalid());
                 }
-                let path =
-                    ltbox_core::safe_path::safe_join(xml.parent().ok_or_else(invalid)?, file)
-                        .map_err(|_| invalid())?;
+                let path = ltbox_core::safe_path::safe_join(
+                    xml.path().parent().ok_or_else(invalid)?,
+                    file,
+                )
+                .map_err(|_| invalid())?;
                 if std::fs::read(path).map_err(|_| invalid())? != expected {
                     return Err(invalid());
                 }
@@ -1677,17 +1692,14 @@ fn validate_canoe_rawprogram(
 /// failure or unsafe path for an entry counts as not shipped, and so does any
 /// `<erase label="efisp">`: rawprogram runs entries in order, so an erase can
 /// leave the partition empty after the program.
-fn package_ships_efisp(xmls: &[std::path::PathBuf]) -> bool {
+fn package_ships_efisp(xmls: &[RawprogramXml]) -> bool {
     let mut programs = false;
     for xml in xmls {
-        let Some(dir) = xml.parent() else {
+        let Some(dir) = xml.path().parent() else {
             continue;
         };
-        let Ok(content) = ltbox_core::xml::read(xml) else {
-            continue;
-        };
-        let Ok(doc) = ltbox_core::xml::parse(&content) else {
-            continue;
+        let Ok(doc) = xml.document() else {
+            return false;
         };
         for node in doc.descendants() {
             if node.attribute("label").unwrap_or("").trim() != "efisp" {
@@ -1887,9 +1899,9 @@ mod tests {
             n += 1;
             let path = dir.path().join(format!("rawprogram{n}.xml"));
             std::fs::write(&path, format!("<data>{body}</data>")).unwrap();
-            path
+            super::RawprogramXml::read(&path).unwrap()
         };
-        let ships = |p: &std::path::PathBuf| super::package_ships_efisp(std::slice::from_ref(p));
+        let ships = |p: &super::RawprogramXml| super::package_ships_efisp(std::slice::from_ref(p));
 
         let good =
             xml(r#"<program label="efisp" filename="efisp.img" num_partition_sectors="768"/>"#);
@@ -1918,9 +1930,7 @@ mod tests {
         assert!(!ships(&xml(
             r#"<program label="efisp" filename="../efisp.img" num_partition_sectors="768"/>"#
         )));
-        assert!(!super::package_ships_efisp(&[dir
-            .path()
-            .join("absent.xml")]));
+        assert!(super::RawprogramXml::read(&dir.path().join("absent.xml")).is_err());
         assert!(super::package_ships_efisp(&[other.clone(), good.clone()]));
         // An efisp erase anywhere can leave the partition empty after the program.
         assert!(!ships(&xml(
@@ -1950,7 +1960,11 @@ mod tests {
             std::fs::write(&xml, format!(
                 r#"<data><program label="abl_a" filename="{file}" num_partition_sectors="256" file_sector_offset="{offset}"/>{extra}</data>"#
             )).unwrap();
-            super::validate_canoe_rawprogram(std::slice::from_ref(&xml), Some(expected), true)
+            super::validate_canoe_rawprogram(
+                &[super::RawprogramXml::read(&xml).unwrap()],
+                Some(expected),
+                true,
+            )
         };
         assert!(check("abl.elf", 0, "").is_ok());
         assert!(check("other.elf", 0, "").is_err());

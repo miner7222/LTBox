@@ -467,7 +467,9 @@ fn restore_abl_best_effort(
 ) {
     if let Some((lun, abl_img)) = abl_restore {
         live_tr!("ARB", "live_flash_abl_restore");
-        let _ = session.flash_partition("abl_a", abl_img, 0, *lun);
+        if let Err(error) = session.flash_partition("abl_a", abl_img, 0, *lun) {
+            live_tr!("ARB", "err_flash_abl_restore_failed", error = error);
+        }
     }
 }
 

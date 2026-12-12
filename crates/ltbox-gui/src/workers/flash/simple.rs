@@ -7,7 +7,7 @@ use super::*;
 /// and **no** region / rollback / country / wipe handling. It decrypts the firmware's own
 /// `rawprogram*.x` pack to `.xml`, transitions to EDL per the current connection mode, and flashes
 /// the selected rawprogram + patch XMLs verbatim. The XML selection is the same
-/// [`collect_firmware_xmls_for_flash`](ltbox_device::edl::collect_firmware_xmls_for_flash) the full
+/// [`collect_firmware_sources_for_flash`](ltbox_device::edl::collect_firmware_sources_for_flash) the full
 /// flash uses, so only the persist-less LUN0 rawprogram is included, first. Whether user data is
 /// wiped is decided solely by the firmware package.
 pub(crate) fn simple_flash_worker(
@@ -45,8 +45,9 @@ pub(crate) fn simple_flash_worker(
 
     // Same XML selection as the full flash, so the persist-less rawprogram0 stays first and only
     // it is included.
-    let (raw_xmls, patch_xmls) = ltbox_device::edl::collect_firmware_xmls_for_flash(fw_dir, false)
-        .map_err(|e| tr_args!("err_flash_xml_selection_failed", error = e.to_string()))?;
+    let (raw_xmls, patch_xmls) =
+        ltbox_device::edl::collect_firmware_sources_for_flash(fw_dir, false)
+            .map_err(|e| tr_args!("err_flash_xml_selection_failed", error = e.to_string()))?;
     if raw_xmls.is_empty() {
         return Err(tr_args!("err_flash_no_rawprogram_xml", path = fw_folder));
     }
@@ -66,10 +67,20 @@ pub(crate) fn simple_flash_worker(
         raw = raw_xmls.len().to_string(),
         patch = patch_xmls.len().to_string()
     );
-    phases.mark_writes_started();
-    session
-        .flash_rawprogram_verbatim(&raw_xmls, &patch_xmls)
-        .map_err(|e| tr_args!("err_flash_firmware_failed", error = e.to_string()))?;
+    if let Err(error) = session.flash_rawprogram_sources(
+        &raw_xmls,
+        &patch_xmls,
+        ltbox_device::edl::RawprogramMode::Verbatim,
+        || phases.mark_writes_started(),
+    ) {
+        if !phases.writes_started() {
+            full::abort_before_writes(&mut session, matches!(conn, ConnectionStatus::Edl));
+        }
+        return Err(tr_args!(
+            "err_flash_firmware_failed",
+            error = error.to_string()
+        ));
+    }
 
     // Mark `_a` active before reset (Lenovo rawprograms only target `_a`), as in the stock script
     // and the full flash, so the device boots the freshly written slot.
