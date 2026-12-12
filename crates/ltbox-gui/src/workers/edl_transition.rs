@@ -50,8 +50,17 @@ fn target_reached_edl(targeted: bool, refused: &mut Option<String>) -> bool {
     }
 }
 
-/// Wait for the EDL (9008) port to appear and log the outcome. `Err` means it never did; the
-/// caller aborts after the no-port notice.
+pub(super) fn edl_error_detail(error: &ltbox_device::edl::EdlError) -> String {
+    use ltbox_device::edl::EdlError;
+    match error {
+        EdlError::PortNotSeen(d) => tr_args!("live_edl_not_seen_timeout", seconds = d.as_secs()),
+        EdlError::PortTimeout(d) => tr_args!("live_edl_wait_timeout", seconds = d.as_secs()),
+        EdlError::PortNotFound => ltbox_core::i18n::tr("live_edl_port_not_found"),
+        other => other.to_string(),
+    }
+}
+
+/// Require a stable, unambiguous port before opening a transport.
 pub(crate) fn wait_for_edl_ready(tag: &str) -> Result<(), ()> {
     ltbox_core::live!("[{tag}] {}", ltbox_core::i18n::tr("live_wait_edl_port"));
     match ltbox_device::edl::wait_for_device() {
@@ -60,31 +69,17 @@ pub(crate) fn wait_for_edl_ready(tag: &str) -> Result<(), ()> {
             Ok(())
         }
         Err(e) => {
-            // Localize the common wait failures so the detail isn't raw
-            // English; rarer variants keep their Display text.
-            let detail = match &e {
-                ltbox_device::edl::EdlError::PortTimeout(d) => {
-                    tr_args!("live_edl_wait_timeout", seconds = d.as_secs().to_string())
-                }
-                ltbox_device::edl::EdlError::PortNotFound => {
-                    ltbox_core::i18n::tr("live_edl_port_not_found")
-                }
-                other => other.to_string(),
-            };
-            ltbox_core::live!("[{tag}] {}", tr_args!("live_edl_not_found", error = detail));
-            // Only the reboot / manual-wait paths reach here, so the device was sent toward EDL but its port
-            // never appeared. No write has happened yet; reassure the user before the caller aborts.
-            ltbox_core::live!("{}", ltbox_core::i18n::tr("live_edl_reboot_no_port_notice"));
+            ltbox_core::live!("[{tag}] {}", edl_error_detail(&e));
+            ltbox_core::live!(
+                "{}",
+                ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
+            );
             Err(())
         }
     }
 }
 
-/// Open the first EDL session after a successful transition. On failure the
-/// device reached EDL and its port was found, but the Sahara/Firehose handshake
-/// did not complete — nothing has been written yet, so reassure the user and
-/// point them to a manual reboot (mirrors `wait_for_edl_ready`'s no-port notice)
-/// before the caller aborts. Use for the FIRST session open of any operation.
+/// The first open can fail during loader checks, port selection, or handshake.
 pub(crate) fn open_edl_session(
     loader: &std::path::Path,
 ) -> Result<ltbox_device::edl::EdlSession, String> {
@@ -97,7 +92,7 @@ pub(crate) fn open_edl_session(
             );
             Err(tr_args!(
                 "err_edl_session_open_failed",
-                error = e.to_string()
+                error = edl_error_detail(&e)
             ))
         }
     }

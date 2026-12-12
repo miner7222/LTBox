@@ -35,19 +35,13 @@ fn scan_lun_partitions(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
-            ltbox_core::live!(
-                "[{}] {}",
-                tag,
-                tr_args!(open_failed_key, error = e.to_string())
-            );
+            let detail = super::edl_transition::edl_error_detail(&e);
+            ltbox_core::live!("[{}] {}", tag, tr_args!(open_failed_key, error = detail));
             ltbox_core::live!(
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
-            return Err(tr_args!(
-                "err_edl_session_open_failed",
-                error = e.to_string()
-            ));
+            return Err(tr_args!("err_edl_session_open_failed", error = detail));
         }
     };
 
@@ -204,19 +198,13 @@ pub(crate) fn flash_parts_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
-            live_tr!(
-                "FlashParts",
-                "err_edl_session_open_failed",
-                error = e.to_string()
-            );
+            let detail = super::edl_transition::edl_error_detail(&e);
+            live_tr!("FlashParts", "err_edl_session_open_failed", error = detail);
             ltbox_core::live!(
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
-            return Err(tr_args!(
-                "err_edl_session_open_failed",
-                error = e.to_string()
-            ));
+            return Err(tr_args!("err_edl_session_open_failed", error = detail));
         }
     };
 
@@ -470,7 +458,8 @@ pub(crate) fn dump_parts_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
-            let msg = tr_args!("err_edl_session_open_failed", error = e.to_string());
+            let detail = super::edl_transition::edl_error_detail(&e);
+            let msg = tr_args!("err_edl_session_open_failed", error = detail);
             ltbox_core::live!("[DumpParts] {msg}");
             return Err(msg);
         }
@@ -598,7 +587,8 @@ pub(crate) fn dump_physical_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
-            let msg = tr_args!("err_edl_session_open_failed", error = e.to_string());
+            let detail = super::edl_transition::edl_error_detail(&e);
+            let msg = tr_args!("err_edl_session_open_failed", error = detail);
             ltbox_core::live!("[DumpPhys] {msg}");
             return Err(msg);
         }
@@ -669,19 +659,13 @@ pub(crate) fn flash_physical_execute(
     let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
-            live_tr!(
-                "FlashPhys",
-                "err_edl_session_open_failed",
-                error = e.to_string()
-            );
+            let detail = super::edl_transition::edl_error_detail(&e);
+            live_tr!("FlashPhys", "err_edl_session_open_failed", error = detail);
             ltbox_core::live!(
                 "{}",
                 ltbox_core::i18n::tr("live_edl_open_failed_reboot_notice")
             );
-            return Err(tr_args!(
-                "err_edl_session_open_failed",
-                error = e.to_string()
-            ));
+            return Err(tr_args!("err_edl_session_open_failed", error = detail));
         }
     };
 
