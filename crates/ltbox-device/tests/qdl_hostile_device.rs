@@ -115,3 +115,24 @@ fn unsolicited_memory_debug_request_is_refused_before_any_reply() {
     assert!(error.to_string().contains("unsolicited"), "{error:#}");
     assert!(channel.writes.is_empty());
 }
+
+#[test]
+fn failed_end_of_image_keeps_image_id_and_status() {
+    // Packet reported in #130. Do not infer a HELLO version from its length.
+    let mut channel = LoopingChannel::new(&[4, 0, 0, 0, 16, 0, 0, 0, 13, 0, 0, 0, 1, 0, 0, 0]);
+    let error = qdl::sahara::sahara_run(
+        &mut channel,
+        qdl::sahara::SaharaMode::WaitingForImage,
+        None,
+        &mut [],
+        Vec::new(),
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("image=13") && error.contains("status=1"),
+        "{error}"
+    );
+    assert!(channel.writes.is_empty());
+}

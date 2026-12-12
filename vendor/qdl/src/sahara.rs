@@ -898,7 +898,11 @@ pub fn sahara_run<T: QdlChan>(
                     if req.status == 0 {
                         sahara_send_done(channel)?;
                     } else {
-                        bail!("Received unsuccessful End of Image packet");
+                        bail!(
+                            "Received unsuccessful End of Image packet (image={}, status={})",
+                            req.image,
+                            req.status
+                        );
                     }
                 }
             }

@@ -36,6 +36,10 @@ carrying the minimal patches we need.
 
 ## Local patches
 
+- **Keep Sahara failure details** (`src/sahara.rs`). A failed End of Image
+  response reports the image ID and status supplied by the device (#130).
+  See `crates/ltbox-device/tests/qdl_hostile_device.rs`.
+
 - **Refuse unsolicited ramdumps and unsafe dump names** (`src/sahara.rs`).
   `sahara_run` rejects `SaharaMemDebug64` unless the caller asked for
   `SaharaMode::MemoryDebug`; LTBox only uploads programmers, so a device could
