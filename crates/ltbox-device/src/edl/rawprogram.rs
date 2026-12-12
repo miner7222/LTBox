@@ -70,7 +70,7 @@ impl WipeErasePlanEntry {
 /// A rawprogram `<program>` node resolved against its image file, with no
 /// device I/O. Shared by the preflight and the transfer.
 #[derive(Debug, PartialEq, Eq)]
-enum ProgramNodePlan {
+enum ProgramNodePlan<'a> {
     /// GPT placeholder or empty entry (qdl CLI `parse_program_cmd`).
     Skip,
     /// The package does not ship the referenced image.
@@ -78,27 +78,32 @@ enum ProgramNodePlan {
         label: String,
         image_path: PathBuf,
     },
-    Write(ProgramWrite),
+    Write(ProgramWrite<'a>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct ProgramWrite {
+struct ProgramWrite<'a> {
     label: String,
     image_path: PathBuf,
     lun: u8,
     slot: u8,
     start_sector: String,
     num_sectors: usize,
-    file_len: u64,
-    /// Byte offset into `image_path`, already bounded by the file length.
-    byte_offset: u64,
+    source: ProgramSource<'a>,
 }
 
-fn plan_program_node(
+#[derive(Debug, PartialEq, Eq)]
+enum ProgramSource<'a> {
+    File { file_len: u64, byte_offset: u64 },
+    VerifiedAbl(&'a [u8]),
+}
+
+fn plan_program_node<'a>(
     node: &roxmltree::Node<'_, '_>,
     xml_dir: &Path,
     sector_size: u64,
-) -> Result<ProgramNodePlan> {
+    verified_abl: Option<&'a [u8]>,
+) -> Result<ProgramNodePlan<'a>> {
     let label = node.attribute("label").unwrap_or("").trim().to_string();
     let filename = node.attribute("filename").unwrap_or("").trim();
     let ctx = format!("<program label={label}>");
@@ -115,7 +120,8 @@ fn plan_program_node(
 
     let image_path = ltbox_core::safe_path::safe_join(xml_dir, filename)
         .map_err(|e| EdlError::Session(e.to_string()))?;
-    if !image_path.exists() {
+    let pinned = verified_abl.filter(|_| label == "abl_a");
+    if pinned.is_none() && !image_path.exists() {
         return Ok(ProgramNodePlan::MissingImage { label, image_path });
     }
     // The transfer zero-pads to `num_sectors`, so an empty file would zero the
@@ -157,15 +163,32 @@ fn plan_program_node(
         }
     }
 
+    let source = if let Some(bytes) = pinned {
+        // The GUI verified this complete image before opening the transfer.
+        // Check the negotiated sector size as well as the XML geometry.
+        if file_len != bytes.len() as u64
+            || file_sector_offset != 0
+            || (num_sectors as u64).saturating_mul(sector_size) < file_len
+        {
+            return Err(EdlError::Session(format!(
+                "{ctx}: cannot program the complete verified ABL"
+            )));
+        }
+        ProgramSource::VerifiedAbl(bytes)
+    } else {
+        ProgramSource::File {
+            file_len,
+            byte_offset,
+        }
+    };
     Ok(ProgramNodePlan::Write(ProgramWrite {
         label,
         image_path,
-        file_len,
+        source,
         lun,
         slot,
         start_sector,
         num_sectors,
-        byte_offset,
     }))
 }
 
@@ -229,8 +252,8 @@ pub enum RawprogramMode {
     Verbatim,
 }
 
-enum Step {
-    Program(ProgramNodePlan),
+enum Step<'a> {
+    Program(ProgramNodePlan<'a>),
     Erase(EraseNodePlan),
     Protected(String),
 }
@@ -320,7 +343,7 @@ fn plan_erase_step(
     node: &roxmltree::Node<'_, '_>,
     keep: bool,
     ranges: &[ProtectedRange],
-) -> Result<Option<Step>> {
+) -> Result<Option<Step<'static>>> {
     let label = node.attribute("label").unwrap_or("").trim();
     if keep && EdlSession::keep_data_skip_labels(label) {
         return Ok(Some(Step::Protected(label.to_owned())));
@@ -524,6 +547,7 @@ impl EdlSession {
             &RawprogramXml::read_all(program_xmls)?,
             patch_xmls,
             mode,
+            None,
             || {},
         )
     }
@@ -538,6 +562,7 @@ impl EdlSession {
             &RawprogramXml::read_all(program_xmls)?,
             patch_xmls,
             RawprogramMode::Verbatim,
+            None,
             || {},
         )
     }
@@ -545,11 +570,15 @@ impl EdlSession {
     /// Finish all preflight checks before issuing a destructive command. Notify
     /// the caller once, immediately before the first attempted mutation, even
     /// if that command times out or receives a NAK.
+    /// When supplied, `verified_abl` is the complete firmware image already
+    /// validated against the selected `abl_a` entries. Transfer those bytes
+    /// directly so a later file replacement cannot change the boot policy.
     pub fn flash_rawprogram_sources(
         &mut self,
         program_xmls: &[RawprogramXml],
         patch_xmls: &[PathBuf],
         mode: RawprogramMode,
+        verified_abl: Option<&[u8]>,
         on_first_write: impl FnOnce(),
     ) -> Result<()> {
         let patch_plans = patch_xmls
@@ -581,7 +610,7 @@ impl EdlSession {
         let mut programs = Vec::new();
         let mut total = 0u64;
         for (path, doc) in docs {
-            let steps = self.plan_steps(path, &doc, mode, &ranges, &mut total)?;
+            let steps = self.plan_steps(path, &doc, mode, &ranges, verified_abl, &mut total)?;
             programs.push((path, steps));
         }
 
@@ -668,14 +697,15 @@ impl EdlSession {
         Ok(plan)
     }
 
-    fn plan_steps(
+    fn plan_steps<'a>(
         &mut self,
         path: &Path,
         doc: &roxmltree::Document<'_>,
         mode: RawprogramMode,
         ranges: &[ProtectedRange],
+        verified_abl: Option<&'a [u8]>,
         total: &mut u64,
-    ) -> Result<Vec<Step>> {
+    ) -> Result<Vec<Step<'a>>> {
         let dir = path.parent().unwrap_or(Path::new("."));
         let sector_size = self.dev.fh_config().storage_sector_size;
         let keep = mode == RawprogramMode::KeepData;
@@ -688,7 +718,7 @@ impl EdlSession {
                     steps.push(Step::Protected(label.to_owned()));
                     continue;
                 }
-                let plan = plan_program_node(&node, dir, sector_size as u64)?;
+                let plan = plan_program_node(&node, dir, sector_size as u64, verified_abl)?;
                 if let ProgramNodePlan::Write(write) = &plan {
                     let ctx = format!("{} <program label={label}>", path.display());
                     if keep
@@ -731,7 +761,7 @@ impl EdlSession {
 
     fn flash_program_node(
         &mut self,
-        plan: ProgramNodePlan,
+        plan: ProgramNodePlan<'_>,
         start: &mut impl FnMut(),
     ) -> Result<()> {
         let write = match plan {
@@ -750,24 +780,32 @@ impl EdlSession {
         let ProgramWrite {
             label,
             image_path,
-            file_len,
+            source,
             lun,
             slot,
             start_sector,
             num_sectors,
-            byte_offset,
         } = write;
-        let mut file = std::fs::File::open(&image_path)?;
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() != file_len {
-            return Err(EdlError::Session(format!(
-                "Image changed after preflight: {}",
-                image_path.display()
-            )));
-        }
-        if byte_offset > 0 {
-            file.seek(SeekFrom::Start(byte_offset))?;
-        }
+        let mut input: Box<dyn std::io::Read + '_> = match source {
+            ProgramSource::VerifiedAbl(bytes) => Box::new(bytes),
+            ProgramSource::File {
+                file_len,
+                byte_offset,
+            } => {
+                let mut file = std::fs::File::open(&image_path)?;
+                let meta = file.metadata()?;
+                if !meta.is_file() || meta.len() != file_len {
+                    return Err(EdlError::Session(format!(
+                        "Image changed after preflight: {}",
+                        image_path.display()
+                    )));
+                }
+                if byte_offset > 0 {
+                    file.seek(SeekFrom::Start(byte_offset))?;
+                }
+                Box::new(file)
+            }
+        };
 
         live_tr!(
             "EDL",
@@ -788,7 +826,7 @@ impl EdlSession {
         let mut last_percent: Option<u8> = None;
         qdl::firehose_program_storage_with_callbacks(
             &mut self.dev,
-            &mut file,
+            &mut input,
             &label,
             num_sectors,
             slot,
@@ -951,7 +989,7 @@ mod tests {
             .collect();
 
         assert_eq!(
-            plan_program_node(&nodes[0], fw.path(), 512).unwrap(),
+            plan_program_node(&nodes[0], fw.path(), 512, None).unwrap(),
             ProgramNodePlan::Write(ProgramWrite {
                 label: "boot_a".into(),
                 image_path: fw.path().join("boot.img"),
@@ -959,16 +997,18 @@ mod tests {
                 slot: 1,
                 start_sector: "100".into(),
                 num_sectors: 8,
-                file_len: 4096,
-                byte_offset: 1024,
+                source: ProgramSource::File {
+                    file_len: 4096,
+                    byte_offset: 1024
+                },
             })
         );
         assert_eq!(
-            plan_program_node(&nodes[1], fw.path(), 512).unwrap(),
+            plan_program_node(&nodes[1], fw.path(), 512, None).unwrap(),
             ProgramNodePlan::Skip
         );
         assert_eq!(
-            plan_program_node(&nodes[2], fw.path(), 512).unwrap(),
+            plan_program_node(&nodes[2], fw.path(), 512, None).unwrap(),
             ProgramNodePlan::MissingImage {
                 label: "dtbo_a".into(),
                 image_path: fw.path().join("dtbo.img"),
@@ -996,7 +1036,7 @@ mod tests {
             let xml = format!("<data>{node_xml}</data>");
             let doc = ltbox_core::xml::parse(&xml).unwrap();
             assert!(
-                plan_program_node(&first_node(&doc, "program"), fw.path(), 512).is_err(),
+                plan_program_node(&first_node(&doc, "program"), fw.path(), 512, None).is_err(),
                 "{node_xml}"
             );
         }

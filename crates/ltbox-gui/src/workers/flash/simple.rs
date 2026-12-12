@@ -71,6 +71,7 @@ pub(crate) fn simple_flash_worker(
         &raw_xmls,
         &patch_xmls,
         ltbox_device::edl::RawprogramMode::Verbatim,
+        None,
         || phases.mark_writes_started(),
     ) {
         if !phases.writes_started() {

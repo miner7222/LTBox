@@ -1328,9 +1328,13 @@ pub(crate) fn flash_worker(
     } else {
         RawprogramMode::KeepData
     };
-    if let Err(e) = session.flash_rawprogram_sources(&raw_xmls, &patch_xmls, mode, || {
-        phases.mark_writes_started()
-    }) {
+    if let Err(e) = session.flash_rawprogram_sources(
+        &raw_xmls,
+        &patch_xmls,
+        mode,
+        canoe_abl_snapshot.as_deref(),
+        || phases.mark_writes_started(),
+    ) {
         let err = tr_args!("err_flash_firmware_failed", error = e.to_string());
         abort_transfer(&mut session);
         return Err(err);
