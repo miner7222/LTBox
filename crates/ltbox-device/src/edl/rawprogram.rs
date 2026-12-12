@@ -238,10 +238,11 @@ enum Step {
 fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<ProtectedRange>> {
     let mut ranges = Vec::new();
     for (_, doc) in program_xmls {
-        for node in doc
-            .descendants()
-            .filter(|n| n.tag_name().name().eq_ignore_ascii_case("program"))
-        {
+        for node in doc.descendants() {
+            let kind = node.tag_name().name();
+            if !kind.eq_ignore_ascii_case("program") && !kind.eq_ignore_ascii_case("erase") {
+                continue;
+            }
             let label = node.attribute("label").unwrap_or("").trim();
             if !EdlSession::keep_data_skip_labels(label) {
                 continue;
@@ -254,9 +255,10 @@ fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<Protected
             else {
                 continue;
             };
-            require_destructive_coords(&node, "<program>")?;
-            let lun = parse_xml_attr(&node, "physical_partition_number", 0u8, "<program>")?;
-            let num_sectors = parse_xml_attr(&node, "num_partition_sectors", 0u64, "<program>")?;
+            let ctx = format!("<{kind} label={label}>");
+            require_destructive_coords(&node, &ctx)?;
+            let lun = parse_xml_attr(&node, "physical_partition_number", 0u8, &ctx)?;
+            let num_sectors = parse_xml_attr(&node, "num_partition_sectors", 0u64, &ctx)?;
             ranges_overlap(start, num_sectors, start, num_sectors)?;
             ranges.push(ProtectedRange {
                 lun,
@@ -269,23 +271,49 @@ fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<Protected
     Ok(ranges)
 }
 
-/// Both program and erase use the same half-open geometry. Leave programmer
-/// expressions verbatim, as with the LUN bounds check.
-fn protected_overlap<'a>(
-    ranges: &'a [ProtectedRange],
+/// Compare half-open sector ranges on one LUN. As with the LUN bounds check,
+/// callers leave programmer-side expressions verbatim.
+fn protected_overlap(
+    ranges: &[ProtectedRange],
     lun: u8,
-    start_sector: &str,
-    num_sectors: usize,
-) -> Result<Option<&'a str>> {
-    let Ok(start) = start_sector.trim().parse::<u64>() else {
-        return Ok(None);
-    };
+    start: u64,
+    num_sectors: u64,
+) -> Result<Option<&str>> {
     for range in ranges.iter().filter(|range| range.lun == lun) {
-        if ranges_overlap(start, num_sectors as u64, range.start, range.num_sectors)? {
+        if ranges_overlap(start, num_sectors, range.start, range.num_sectors)? {
             return Ok(Some(&range.label));
         }
     }
     Ok(None)
+}
+
+impl PatchNodePlan {
+    fn check_keep_data(&self, ranges: &[ProtectedRange], sector_size: u64) -> Result<()> {
+        let Ok(base) = self.start_sector.trim().parse::<u64>() else {
+            return Ok(());
+        };
+        if sector_size == 0 || self.size == 0 {
+            return Err(EdlError::Session(
+                "Invalid DISK patch size or sector size".into(),
+            ));
+        }
+        // byte_offset can span whole sectors. Round only the exclusive end up.
+        let overflow = || EdlError::Session("DISK patch range overflow".into());
+        let first = self.byte_off / sector_size;
+        let end = self
+            .byte_off
+            .checked_add(self.size)
+            .ok_or_else(overflow)?
+            .div_ceil(sector_size);
+        let start = base.checked_add(first).ok_or_else(overflow)?;
+        if let Some(label) = protected_overlap(ranges, self.lun, start, end - first)? {
+            return Err(EdlError::Session(format!(
+                "DISK patch on LUN {} at sector {start} overlaps protected {label}",
+                self.lun
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn plan_erase_step(
@@ -301,8 +329,9 @@ fn plan_erase_step(
         return Ok(None);
     };
     if keep
+        && let Ok(start) = plan.start_sector.trim().parse::<u64>()
         && let Some(protected) =
-            protected_overlap(ranges, plan.lun, &plan.start_sector, plan.num_sectors)?
+            protected_overlap(ranges, plan.lun, start, plan.num_sectors as u64)?
     {
         return Ok(Some(Step::Protected(protected.to_owned())));
     }
@@ -530,7 +559,12 @@ impl EdlSession {
         let docs = documents(program_xmls)?;
         Self::check_super_images(&docs)?;
         let ranges = if mode == RawprogramMode::KeepData {
-            collect_protected_ranges(&docs)?
+            let ranges = collect_protected_ranges(&docs)?;
+            let sector_size = self.dev.fh_config().storage_sector_size as u64;
+            for patch in patch_plans.iter().flatten() {
+                patch.check_keep_data(&ranges, sector_size)?;
+            }
+            ranges
         } else {
             Vec::new()
         };
@@ -657,6 +691,16 @@ impl EdlSession {
                 let plan = plan_program_node(&node, dir, sector_size as u64)?;
                 if let ProgramNodePlan::Write(write) = &plan {
                     let ctx = format!("{} <program label={label}>", path.display());
+                    if keep
+                        && let Ok(start) = write.start_sector.trim().parse::<u64>()
+                        && let Some(protected) =
+                            protected_overlap(ranges, write.lun, start, write.num_sectors as u64)?
+                    {
+                        return Err(EdlError::Session(format!(
+                            "{ctx}: LUN {} write at sector {} overlaps protected {protected}",
+                            write.lun, write.start_sector
+                        )));
+                    }
                     self.guard_node_within_lun(
                         &ctx,
                         write.lun,

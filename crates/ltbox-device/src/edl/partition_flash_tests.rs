@@ -874,6 +874,144 @@ fn rawprogram_rejects_empty_or_non_file_images_before_any_destructive_command() 
 }
 
 #[test]
+fn keep_data_rejects_conflicting_programs_across_xmls_before_any_write() {
+    for (label, lun, start, blocked) in [
+        ("", 4, 160, true),
+        ("cache", 4, 159, true),
+        ("boot_b", 4, 161, true),
+        ("", 4, 158, false),
+        ("cache", 4, 162, false),
+        ("cache", 3, 160, false),
+    ] {
+        for mode in ["keep", "wipe", "verbatim"] {
+            let mut fixture = Fixture::new(512, false, None);
+            let dir = crate::edl::test_support::TempFirmwareDir::new();
+            let raw = rawprogram_fixture(dir.path());
+            let conflict = dir.path().join("second.xml");
+            let protected = dir.path().join("last.xml");
+            std::fs::write(
+                &conflict,
+                format!(
+                    r#"<data>
+                <program label="{label}" filename="image.bin" physical_partition_number="{lun}"
+                    start_sector="{start}" num_partition_sectors="2"/>
+            </data>"#
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                &protected,
+                r#"<data>
+                <program label="METADATA_b" physical_partition_number="4"
+                    start_sector="160" num_partition_sectors="2"/>
+            </data>"#,
+            )
+            .unwrap();
+            let result = run_rawprogram(&mut fixture, mode, &[raw, conflict, protected], &[]);
+            let events = fixture.events.lock().unwrap();
+            if mode == "keep" && blocked {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("overlaps protected")
+                );
+                assert!(events.is_empty());
+            } else {
+                result.unwrap();
+                assert!(events.contains(&Event::Program(start, 2)));
+            }
+        }
+    }
+}
+
+#[test]
+fn keep_data_protects_erase_only_ranges_across_xmls() {
+    let dir = crate::edl::test_support::TempFirmwareDir::new();
+    let raw = rawprogram_fixture(dir.path());
+    let protected = dir.path().join("protected.xml");
+    std::fs::write(&protected, r#"<data>
+        <erase label="METADATA_b" physical_partition_number="4" start_sector="80" num_partition_sectors="2"/>
+    </data>"#).unwrap();
+    let other = dir.path().join("other.xml");
+    for kind in ["program", "erase"] {
+        let mut fixture = Fixture::new(512, false, None);
+        std::fs::write(&other, format!(r#"<data>
+            <{kind} filename="image.bin" physical_partition_number="4" start_sector="81" num_partition_sectors="1"/>
+        </data>"#)).unwrap();
+        let result = run_rawprogram(
+            &mut fixture,
+            "keep",
+            &[raw.clone(), other.clone(), protected.clone()],
+            &[],
+        );
+        let events = fixture.events.lock().unwrap().clone();
+        if kind == "program" {
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("overlaps protected METADATA_b")
+            );
+            assert!(events.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(
+                events,
+                [Event::Program(64, 1), Event::Payload(vec![0x5a; 512])]
+            );
+        }
+    }
+}
+
+#[test]
+fn keep_data_checks_disk_patch_byte_ranges_before_the_first_write() {
+    let dir = crate::edl::test_support::TempFirmwareDir::new();
+    let raw = rawprogram_fixture(dir.path());
+    let patch = dir.path().join("patch.xml");
+    for (lun, sector, offset, size, blocked) in [
+        (4, 160, 0, 4, true),
+        (4, 159, 509, 4, true),
+        (4, 158, 1024, 4, true),
+        (4, 159, 508, 4, false),
+        (4, 160, 512, 4, false),
+        (3, 160, 0, 4, false),
+        (4, 160, u64::MAX, 4, true),
+        (4, u64::MAX, 512, 4, true),
+        (4, 160, 0, 0, true),
+    ] {
+        std::fs::write(
+            &patch,
+            format!(
+                r#"<data>
+            <patch filename="DISK" physical_partition_number="{lun}" start_sector="{sector}"
+                byte_offset="{offset}" size_in_bytes="{size}" value="1"/>
+        </data>"#
+            ),
+        )
+        .unwrap();
+        let mut fixture = Fixture::new(512, false, None);
+        let result = run_rawprogram(
+            &mut fixture,
+            "keep",
+            std::slice::from_ref(&raw),
+            std::slice::from_ref(&patch),
+        );
+        let events = fixture.events.lock().unwrap().clone();
+        if blocked {
+            assert!(result.is_err());
+            assert!(events.is_empty());
+        } else {
+            result.unwrap();
+            assert_eq!(
+                events.last(),
+                Some(&Event::Patch(sector.to_string(), "1".into()))
+            );
+        }
+    }
+}
+
+#[test]
 fn rawprogram_executes_only_the_selected_and_preflighted_xml() {
     let mut fixture = Fixture::new(512, false, None);
     let dir = crate::edl::test_support::TempFirmwareDir::new();
