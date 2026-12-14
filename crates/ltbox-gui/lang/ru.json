@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "Стоковый SHA-1: {sha1}",
   "log_nightly_artifact": "{repo}: nightly-артефакт: {artifact}",
   "log_nightly_auto_detect": "{repo}: автоопределение последнего успешного запуска {workflow} (ветка {branch})",
+  "log_nightly_fallback_verified": "{artifact}: SHA-256 совпадает с дайджестом, предоставленным GitHub",
+  "log_nightly_mirror_fallback": "Не удалось загрузить {artifact} через nightly.link ({error}); повтор через gh-proxy.com",
   "log_nightly_using_run_id": "{repo}: используется run id {id}",
   "log_nightly_validating_manual": "{repo}: проверка ручного run id {id} в workflow {workflow} (ветка {branch})",
   "log_op_starting": "Запуск: {what}",

@@ -21,8 +21,8 @@ use super::magisk::{
     download_magisk_apk_nightly, download_magisk_release_apk, fetch_nightly_apk_outer_zip,
 };
 use super::{
-    RootFamily, RootPipelineConfig, RootProvider, RootVersion, nightly_artifact_id,
-    nightly_artifact_url, provider_repo, resolve_nightly_run,
+    RootFamily, RootPipelineConfig, RootProvider, RootVersion, download_nightly_artifact,
+    nightly_artifact, provider_repo, resolve_nightly_run,
 };
 
 fn download_ksu_manager_apk_release(
@@ -87,8 +87,7 @@ fn download_ksu_manager_apk_nightly(
     fetch_nightly_apk_outer_zip(
         "KSU",
         repo,
-        nightly_artifact_id(&artifacts, repo, run_id, &artifact_name)?,
-        &artifact_name,
+        nightly_artifact(&artifacts, repo, run_id, &artifact_name)?,
         "ksu_manager_nightly",
         work_dir,
         manager_apk,
@@ -509,25 +508,21 @@ fn verify_nightly_artifact_zip(
     }
 }
 
-fn artifact_digest<'a>(artifacts: &'a [WorkflowArtifact], name: &str) -> Option<&'a str> {
-    artifacts
-        .iter()
-        .find(|artifact| artifact.name == name)
-        .and_then(|artifact| artifact.digest.as_deref())
-}
-
 fn download_ksu_ko_artifact(
     repo: &str,
-    artifact_id: u64,
-    ko_artifact: &str,
-    reported_digest: Option<&str>,
+    artifact: &WorkflowArtifact,
     digest_policy: ArtifactDigestPolicy,
     staging_dir: &Path,
 ) -> Result<()> {
+    let ko_artifact = artifact.name.as_str();
     let ko_zip_path = staging_dir.join("ksu_lkm_artifact.zip");
-    let ko_url = nightly_artifact_url(repo, artifact_id);
-    download_to_file(&ko_url, &ko_zip_path)?;
-    verify_nightly_artifact_zip(&ko_zip_path, ko_artifact, reported_digest, digest_policy)?;
+    download_nightly_artifact(repo, artifact, &ko_zip_path)?;
+    verify_nightly_artifact_zip(
+        &ko_zip_path,
+        ko_artifact,
+        artifact.digest.as_deref(),
+        digest_policy,
+    )?;
     {
         let f = fs::File::open(&ko_zip_path)?;
         let mut archive = zip::ZipArchive::new(f)
@@ -855,16 +850,9 @@ pub(super) fn download_ksu_release_payload(
             "log_ksu_downloading_lkm_workflow_artifact",
             name = ko_artifact
         );
-        nightly_artifact_id(&artifacts, repo, run_id, &ko_artifact)
-            .and_then(|artifact_id| {
-                download_ksu_ko_artifact(
-                    repo,
-                    artifact_id,
-                    &ko_artifact,
-                    artifact_digest(&artifacts, &ko_artifact),
-                    digest_policy,
-                    staging_dir,
-                )
+        nightly_artifact(&artifacts, repo, run_id, &ko_artifact)
+            .and_then(|artifact| {
+                download_ksu_ko_artifact(repo, artifact, digest_policy, staging_dir)
             })
             .map_err(|e| stable_lkm_sources_exhausted(&tag, &kver, e))?;
     }
@@ -877,21 +865,18 @@ pub(super) fn download_ksu_release_payload(
             "No arm64-safe `ksuinit*` workflow artifact on run {run_id} of {repo}"
         ))
     })?;
-    let nightly_url = nightly_artifact_url(
-        repo,
-        nightly_artifact_id(&artifacts, repo, run_id, &ksuinit_artifact)?,
-    );
+    let ksuinit = nightly_artifact(&artifacts, repo, run_id, &ksuinit_artifact)?;
     live_tr!(
         "KSU",
         "log_ksu_downloading_ksuinit",
         name = ksuinit_artifact
     );
     let tmp_zip = staging_dir.join(format!("{ksuinit_artifact}.zip"));
-    download_to_file(&nightly_url, &tmp_zip)?;
+    download_nightly_artifact(repo, ksuinit, &tmp_zip)?;
     verify_nightly_artifact_zip(
         &tmp_zip,
         &ksuinit_artifact,
-        artifact_digest(&artifacts, &ksuinit_artifact),
+        ksuinit.digest.as_deref(),
         digest_policy,
     )?;
 
@@ -975,9 +960,7 @@ pub fn download_ksu_payload_nightly(
     );
     download_ksu_ko_artifact(
         repo,
-        nightly_artifact_id(&artifacts, repo, run_id, &ko_artifact)?,
-        &ko_artifact,
-        artifact_digest(&artifacts, &ko_artifact),
+        nightly_artifact(&artifacts, repo, run_id, &ko_artifact)?,
         ArtifactDigestPolicy::Optional,
         staging_dir,
     )?;
@@ -993,15 +976,12 @@ pub fn download_ksu_payload_nightly(
         artifact = init_artifact
     );
     let init_zip_path = staging_dir.join("ksu_nightly_init.zip");
-    let init_url = nightly_artifact_url(
-        repo,
-        nightly_artifact_id(&artifacts, repo, run_id, &init_artifact)?,
-    );
-    download_to_file(&init_url, &init_zip_path)?;
+    let init = nightly_artifact(&artifacts, repo, run_id, &init_artifact)?;
+    download_nightly_artifact(repo, init, &init_zip_path)?;
     verify_nightly_artifact_zip(
         &init_zip_path,
         &init_artifact,
-        artifact_digest(&artifacts, &init_artifact),
+        init.digest.as_deref(),
         ArtifactDigestPolicy::Optional,
     )?;
     {

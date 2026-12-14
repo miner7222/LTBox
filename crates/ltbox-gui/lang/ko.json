@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "순정 SHA-1: {sha1}",
   "log_nightly_artifact": "{repo}: 나이틀리 아티팩트: {artifact}",
   "log_nightly_auto_detect": "{repo}: {workflow}({branch} 브랜치)의 최신 성공 실행 자동 감지 중",
+  "log_nightly_fallback_verified": "{artifact}: SHA-256이 GitHub에서 제공한 다이제스트와 일치함",
+  "log_nightly_mirror_fallback": "nightly.link에서 {artifact} 다운로드 실패({error}). gh-proxy.com으로 다시 시도",
   "log_nightly_using_run_id": "{repo}: 실행 ID {id} 사용",
   "log_nightly_validating_manual": "{repo}: 워크플로 {workflow}({branch} 브랜치)에서 수동 실행 ID {id} 검증 중",
   "log_op_starting": "시작: {what}",

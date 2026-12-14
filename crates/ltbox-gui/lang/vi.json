@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "SHA-1 gốc: {sha1}",
   "log_nightly_artifact": "{repo}: artifact nightly: {artifact}",
   "log_nightly_auto_detect": "{repo}: đang tự tìm lần chạy thành công mới nhất của {workflow} (nhánh {branch})",
+  "log_nightly_fallback_verified": "{artifact}: SHA-256 khớp với mã do GitHub cung cấp",
+  "log_nightly_mirror_fallback": "Tải {artifact} qua nightly.link thất bại ({error}); thử lại qua gh-proxy.com",
   "log_nightly_using_run_id": "{repo}: dùng run id {id}",
   "log_nightly_validating_manual": "{repo}: đang kiểm tra run id thủ công {id} với workflow {workflow} (nhánh {branch})",
   "log_op_starting": "Bắt đầu: {what}",

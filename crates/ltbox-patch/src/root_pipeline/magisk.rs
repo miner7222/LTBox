@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use fs_err as fs;
 
 use ltbox_core::downloader::download_to_file;
-use ltbox_core::github::GitHubClient;
+use ltbox_core::github::{GitHubClient, WorkflowArtifact};
 use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
 use super::apk::{collect_apks_recursive, pick_preferred_apk_path};
 use super::{
-    RootProvider, nightly_artifact_id, nightly_artifact_url, provider_repo, resolve_nightly_run,
+    RootProvider, download_nightly_artifact, nightly_artifact, provider_repo, resolve_nightly_run,
 };
 
 /// Download latest Magisk APK into `dst_path`; returns the tag name.
@@ -54,15 +54,14 @@ pub(super) fn download_magisk_release_apk(
 pub(super) fn fetch_nightly_apk_outer_zip(
     log_tag: &str,
     repo: &str,
-    artifact_id: u64,
-    artifact_name: &str,
+    artifact: &WorkflowArtifact,
     staging_name: &str,
     work_dir: &Path,
     dst_apk: &Path,
 ) -> Result<()> {
+    let artifact_name = &artifact.name;
     let outer_zip_path = work_dir.join(format!("{staging_name}.zip"));
-    let url = nightly_artifact_url(repo, artifact_id);
-    download_to_file(&url, &outer_zip_path)?;
+    download_nightly_artifact(repo, artifact, &outer_zip_path)?;
 
     let staging = work_dir.join(staging_name);
     if staging.exists() {
@@ -168,8 +167,7 @@ pub fn download_magisk_apk_nightly(
     fetch_nightly_apk_outer_zip(
         "Magisk",
         repo,
-        nightly_artifact_id(&artifacts, repo, run_id, &artifact_name)?,
-        &artifact_name,
+        nightly_artifact(&artifacts, repo, run_id, &artifact_name)?,
         "magisk_nightly",
         work_dir,
         dst_path,

@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "純正 SHA-1：{sha1}",
   "log_nightly_artifact": "{repo}: nightly アーティファクト：{artifact}",
   "log_nightly_auto_detect": "{repo}: {workflow} (ブランチ {branch}) の最新の成功した実行を自動検出中",
+  "log_nightly_fallback_verified": "{artifact}: SHA-256 が GitHub から報告されたダイジェストと一致",
+  "log_nightly_mirror_fallback": "nightly.link からの {artifact} のダウンロードに失敗 ({error})。gh-proxy.com 経由で再試行",
   "log_nightly_using_run_id": "{repo}: 実行ID {id} を使用",
   "log_nightly_validating_manual": "{repo}: ワークフロー {workflow} (ブランチ {branch}) に対して手動実行ID {id} を検証中",
   "log_op_starting": "開始：{what}",

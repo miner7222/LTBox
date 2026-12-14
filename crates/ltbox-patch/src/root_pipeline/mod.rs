@@ -4,7 +4,7 @@
 //! `ltbox_device::edl`. Outputs land in `cfg.output_dir` (patched root image +
 //! rebuilt vbmeta), then flash pushes them to the active slot.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // fs_err: io::Error Display includes the path, so bare `?` gives readable errors.
 use fs_err as fs;
@@ -359,22 +359,84 @@ pub fn ensure_nightly_run_id(cfg: &mut RootPipelineConfig) -> Result<()> {
 ///
 /// The run + name form (`/actions/runs/{run}/{name}.zip`) 404s for existing
 /// artifacts, so downloads go through the artifact ID.
-pub(super) fn nightly_artifact_url(repo: &str, artifact_id: u64) -> String {
+fn nightly_artifact_url(repo: &str, artifact_id: u64) -> String {
     format!("https://nightly.link/{repo}/actions/artifacts/{artifact_id}.zip")
 }
 
-/// ID of the artifact called `name` among `run_id`'s `artifacts`. A name that
+/// `gh-proxy.com` URL for the same artifact ZIP. It is a closed third-party
+/// relay, so it is used only through [`download_nightly_artifact`], which
+/// requires the bytes to match the digest GitHub reports.
+fn nightly_fallback_url(repo: &str, artifact_id: u64) -> String {
+    format!(
+        "https://gh-proxy.com/https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip"
+    )
+}
+
+/// Download a workflow artifact ZIP to `out_path`: `nightly.link` first, then
+/// `gh-proxy.com` when the mirror fails.
+///
+/// The fallback is never trusted on its own. It is tried only when GitHub
+/// reports a SHA-256 digest for the artifact, and its download is deleted
+/// unless it matches that digest.
+pub(super) fn download_nightly_artifact(
+    repo: &str,
+    artifact: &ltbox_core::github::WorkflowArtifact,
+    out_path: &Path,
+) -> Result<()> {
+    download_nightly_artifact_with(
+        repo,
+        artifact,
+        out_path,
+        ltbox_core::downloader::download_to_file,
+    )
+}
+
+fn download_nightly_artifact_with(
+    repo: &str,
+    artifact: &ltbox_core::github::WorkflowArtifact,
+    out_path: &Path,
+    fetch: impl Fn(&str, &Path) -> Result<()>,
+) -> Result<()> {
+    let mirror_error = match fetch(&nightly_artifact_url(repo, artifact.id), out_path) {
+        Ok(()) => return Ok(()),
+        Err(e) => e,
+    };
+    let name = &artifact.name;
+    let digest = artifact.digest.as_deref();
+    if !digest.is_some_and(|digest| digest.starts_with("sha256:")) {
+        return Err(LtboxError::Download(format!(
+            "{mirror_error}; gh-proxy.com fallback not tried: GitHub reports no SHA-256 digest for artifact `{name}`"
+        )));
+    }
+    live_tr!(
+        "Nightly",
+        "log_nightly_mirror_fallback",
+        artifact = name,
+        error = mirror_error
+    );
+    fetch(&nightly_fallback_url(repo, artifact.id), out_path)
+        .and_then(|()| ltbox_core::crypto::verify_github_sha256_digest(out_path, digest))
+        .map_err(|fallback_error| {
+            let _ = fs::remove_file(out_path);
+            LtboxError::Download(format!(
+                "{mirror_error}; gh-proxy.com fallback for artifact `{name}`: {fallback_error}"
+            ))
+        })?;
+    live_tr!("Nightly", "log_nightly_fallback_verified", artifact = name);
+    Ok(())
+}
+
+/// The artifact called `name` among `run_id`'s `artifacts`. A name that
 /// cannot be resolved is a hard error: there is no run + name URL fallback.
-pub(super) fn nightly_artifact_id(
-    artifacts: &[ltbox_core::github::WorkflowArtifact],
+pub(super) fn nightly_artifact<'a>(
+    artifacts: &'a [ltbox_core::github::WorkflowArtifact],
     repo: &str,
     run_id: u64,
     name: &str,
-) -> Result<u64> {
+) -> Result<&'a ltbox_core::github::WorkflowArtifact> {
     artifacts
         .iter()
         .find(|artifact| artifact.name == name)
-        .map(|artifact| artifact.id)
         .ok_or_else(|| {
             LtboxError::Download(format!(
                 "{repo} run {run_id}: cannot resolve an artifact ID for `{name}`"
@@ -847,11 +909,98 @@ mod root_target_tests {
             expires_at: String::new(),
         };
         assert_eq!(
-            nightly_artifact_id(std::slice::from_ref(&artifact), "o/r", 9, "manager").unwrap(),
+            nightly_artifact(std::slice::from_ref(&artifact), "o/r", 9, "manager")
+                .unwrap()
+                .id,
             7
         );
-        let err = nightly_artifact_id(&[artifact], "o/r", 9, "other").unwrap_err();
+        let err = nightly_artifact(&[artifact], "o/r", 9, "other").unwrap_err();
         assert!(err.to_string().contains("run 9") && err.to_string().contains("other"));
+    }
+
+    /// Run the artifact download against a fake transport: `nightly.link`
+    /// fails with a 500 and `gh-proxy.com` serves `proxied`. Returns the
+    /// result, the URLs requested, and whether a download was left behind.
+    fn fallback_download(
+        digest: Option<String>,
+        proxied: &[u8],
+    ) -> (Result<()>, Vec<String>, bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("artifact.zip");
+        let artifact = ltbox_core::github::WorkflowArtifact {
+            id: 7,
+            name: "manager".into(),
+            digest,
+            expired: false,
+            created_at: String::new(),
+            expires_at: String::new(),
+        };
+        let requested = std::cell::RefCell::new(Vec::new());
+        let result = download_nightly_artifact_with("o/r", &artifact, &out, |url, path| {
+            requested.borrow_mut().push(url.to_string());
+            if url.starts_with("https://nightly.link/") {
+                return Err(LtboxError::Download("http status: 500".into()));
+            }
+            fs::write(path, proxied)?;
+            Ok(())
+        });
+        (result, requested.into_inner(), out.exists())
+    }
+
+    #[test]
+    fn nightly_fallback_requires_a_matching_github_digest() {
+        const PROXY_URL: &str =
+            "https://gh-proxy.com/https://api.github.com/repos/o/r/actions/artifacts/7/zip";
+        let payload = b"artifact zip bytes";
+        let hashed = tempfile::NamedTempFile::new().unwrap();
+        fs::write(hashed.path(), payload).unwrap();
+        let good = format!(
+            "sha256:{}",
+            ltbox_core::crypto::sha256_file_hex(hashed.path()).unwrap()
+        );
+
+        let (result, requested, kept) = fallback_download(Some(good.clone()), payload);
+        result.unwrap();
+        assert_eq!(requested.len(), 2);
+        assert_eq!(requested[1], PROXY_URL);
+        assert!(kept);
+
+        // Bytes that do not match the digest are rejected and deleted.
+        let (result, _, kept) = fallback_download(Some(good), b"tampered");
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains("http status: 500") && err.contains("SHA-256 mismatch"));
+        assert!(!kept);
+
+        // No usable digest: the proxy is never contacted.
+        for digest in [None, Some("md5:abcd".to_string())] {
+            let (result, requested, kept) = fallback_download(digest, payload);
+            assert!(result.unwrap_err().to_string().contains("not tried"));
+            assert_eq!(requested.len(), 1);
+            assert!(!kept);
+        }
+    }
+
+    /// Live contract for the fallback leg alone: with `nightly.link` forced to
+    /// fail, `gh-proxy.com` must serve bytes matching GitHub's digest.
+    #[test]
+    #[ignore = "hits the GitHub API + gh-proxy.com; run manually"]
+    fn gh_proxy_fallback_serves_the_digest_github_reports() {
+        let (repo, run_id) = resolve_nightly_run(RootProvider::KernelSU, None).unwrap();
+        let artifacts = GitHubClient::new(repo)
+            .unwrap()
+            .workflow_artifact_details(run_id)
+            .unwrap();
+        let artifact = nightly_artifact(&artifacts, repo, run_id, "manager").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let out = temp.path().join("manager.zip");
+        download_nightly_artifact_with(repo, artifact, &out, |url, path| {
+            if url.starts_with("https://nightly.link/") {
+                return Err(LtboxError::Download("forced mirror failure".into()));
+            }
+            ltbox_core::downloader::download_to_file(url, path)
+        })
+        .unwrap();
+        ltbox_core::crypto::verify_github_sha256_digest(&out, artifact.digest.as_deref()).unwrap();
     }
 
     #[test]

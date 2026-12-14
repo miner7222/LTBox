@@ -108,8 +108,7 @@ pub fn download_apatch_payload_nightly(
     fetch_nightly_apk_outer_zip(
         "APatch",
         repo,
-        super::nightly_artifact_id(&artifacts, repo, run_id, artifact_name)?,
-        artifact_name,
+        super::nightly_artifact(&artifacts, repo, run_id, artifact_name)?,
         "apatch_nightly",
         work_dir,
         &apk_path,

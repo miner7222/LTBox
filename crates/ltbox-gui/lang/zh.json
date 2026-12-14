@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "原厂 SHA-1：{sha1}",
   "log_nightly_artifact": "{repo}: nightly 构件：{artifact}",
   "log_nightly_auto_detect": "{repo}：自动检测 {workflow}（{branch} 分支）的最近一次成功运行",
+  "log_nightly_fallback_verified": "{artifact}：SHA-256 与 GitHub 提供的值一致",
+  "log_nightly_mirror_fallback": "从 nightly.link 下载 {artifact} 失败（{error}）；改用 gh-proxy.com 重试",
   "log_nightly_using_run_id": "{repo}：使用运行 ID {id}",
   "log_nightly_validating_manual": "{repo}：在工作流 {workflow}（{branch} 分支）中校验手动运行 ID {id}",
   "log_op_starting": "开始：{what}",

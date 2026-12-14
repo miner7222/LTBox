@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "SHA-1 d’origine : {sha1}",
   "log_nightly_artifact": "{repo} : artefact nightly : {artifact}",
   "log_nightly_auto_detect": "{repo} : détection automatique de la dernière exécution réussie de {workflow} (branche {branch})",
+  "log_nightly_fallback_verified": "{artifact} : le SHA-256 correspond à l’empreinte fournie par GitHub",
+  "log_nightly_mirror_fallback": "Échec du téléchargement de {artifact} via nightly.link ({error}) ; nouvelle tentative via gh-proxy.com",
   "log_nightly_using_run_id": "{repo} : utilisation du run id {id}",
   "log_nightly_validating_manual": "{repo} : validation du run id manuel {id} pour le workflow {workflow} (branche {branch})",
   "log_op_starting": "Démarrage : {what}",

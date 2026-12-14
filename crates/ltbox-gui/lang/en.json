@@ -888,6 +888,8 @@
   "log_magisk_stock_sha1": "Stock SHA-1: {sha1}",
   "log_nightly_artifact": "{repo}: nightly artifact: {artifact}",
   "log_nightly_auto_detect": "{repo}: auto-detecting latest successful run for {workflow} (branch {branch})",
+  "log_nightly_fallback_verified": "{artifact}: SHA-256 matches the digest reported by GitHub",
+  "log_nightly_mirror_fallback": "nightly.link download of {artifact} failed ({error}); retrying through gh-proxy.com",
   "log_nightly_using_run_id": "{repo}: using run id {id}",
   "log_nightly_validating_manual": "{repo}: validating manual run id {id} against workflow {workflow} (branch {branch})",
   "log_op_starting": "Starting: {what}",
