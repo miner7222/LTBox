@@ -129,21 +129,26 @@ pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
         .collect())
 }
 
+/// The 64 hex digits of a GitHub `sha256:<hex>` digest, or `None` when it is
+/// absent, malformed or another algorithm.
+pub fn github_sha256_hex(reported: Option<&str>) -> Option<&str> {
+    reported?
+        .strip_prefix("sha256:")
+        .filter(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Require `path` to match a GitHub `sha256:<hex>` asset digest.
 ///
 /// For downloads that run with privilege: an absent, malformed or
 /// non-SHA-256 digest fails exactly like a mismatch.
 pub fn verify_github_sha256_digest(path: &Path, reported: Option<&str>) -> Result<()> {
-    let reported = reported.unwrap_or_default();
-    let expected = reported
-        .strip_prefix("sha256:")
-        .filter(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            LtboxError::Download(format!(
-                "{}: no usable SHA-256 digest reported (got {reported:?})",
-                path.display()
-            ))
-        })?;
+    let expected = github_sha256_hex(reported).ok_or_else(|| {
+        LtboxError::Download(format!(
+            "{}: no usable SHA-256 digest reported (got {:?})",
+            path.display(),
+            reported.unwrap_or_default()
+        ))
+    })?;
     let actual = sha256_file_hex(path)?;
     if !expected.eq_ignore_ascii_case(&actual) {
         return Err(LtboxError::Download(format!(

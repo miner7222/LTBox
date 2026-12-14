@@ -376,8 +376,8 @@ fn nightly_fallback_url(repo: &str, artifact_id: u64) -> String {
 /// `gh-proxy.com` when the mirror fails.
 ///
 /// The fallback is never trusted on its own. It is tried only when GitHub
-/// reports a SHA-256 digest for the artifact, and its download is deleted
-/// unless it matches that digest.
+/// reports a well-formed SHA-256 digest for the artifact, and its bytes reach
+/// `out_path` only after matching that digest.
 pub(super) fn download_nightly_artifact(
     repo: &str,
     artifact: &ltbox_core::github::WorkflowArtifact,
@@ -403,7 +403,7 @@ fn download_nightly_artifact_with(
     };
     let name = &artifact.name;
     let digest = artifact.digest.as_deref();
-    if !digest.is_some_and(|digest| digest.starts_with("sha256:")) {
+    if ltbox_core::crypto::github_sha256_hex(digest).is_none() {
         return Err(LtboxError::Download(format!(
             "{mirror_error}; gh-proxy.com fallback not tried: GitHub reports no SHA-256 digest for artifact `{name}`"
         )));
@@ -414,10 +414,16 @@ fn download_nightly_artifact_with(
         artifact = name,
         error = mirror_error
     );
-    fetch(&nightly_fallback_url(repo, artifact.id), out_path)
-        .and_then(|()| ltbox_core::crypto::verify_github_sha256_digest(out_path, digest))
+    // Verify in a sibling nobody reads, so unverified bytes never sit at
+    // `out_path` even if the cleanup below fails.
+    let mut unverified = out_path.as_os_str().to_owned();
+    unverified.push(".unverified");
+    let unverified = PathBuf::from(unverified);
+    fetch(&nightly_fallback_url(repo, artifact.id), &unverified)
+        .and_then(|()| ltbox_core::crypto::verify_github_sha256_digest(&unverified, digest))
+        .and_then(|()| Ok(fs::rename(&unverified, out_path)?))
         .map_err(|fallback_error| {
-            let _ = fs::remove_file(out_path);
+            let _ = fs::remove_file(&unverified);
             LtboxError::Download(format!(
                 "{mirror_error}; gh-proxy.com fallback for artifact `{name}`: {fallback_error}"
             ))
@@ -972,7 +978,11 @@ mod root_target_tests {
         assert!(!kept);
 
         // No usable digest: the proxy is never contacted.
-        for digest in [None, Some("md5:abcd".to_string())] {
+        for digest in [
+            None,
+            Some("md5:abcd".to_string()),
+            Some("sha256:bad".to_string()),
+        ] {
             let (result, requested, kept) = fallback_download(digest, payload);
             assert!(result.unwrap_err().to_string().contains("not tried"));
             assert_eq!(requested.len(), 1);
