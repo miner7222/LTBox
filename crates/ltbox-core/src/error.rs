@@ -16,6 +16,12 @@ pub enum LtboxError {
     #[error("Download error: {0}")]
     Download(String),
 
+    /// A download that never got a response: DNS, connect, TLS or a timeout
+    /// before the status line. Only this proves nothing about the host's
+    /// answer, so only this may fall back to the opt-in GitHub relay.
+    #[error("Download error: {0}")]
+    Unreachable(String),
+
     #[error("Config error: {0}")]
     Config(String),
 

@@ -100,6 +100,15 @@ impl App {
                 self.persist_settings();
                 Task::none()
             }
+            SettingsMsg::SetGithubRelay(allowed) => {
+                if self.github_relay_allowed == allowed {
+                    return Task::none();
+                }
+                self.github_relay_allowed = allowed;
+                ltbox_core::github_relay::set_allowed(allowed);
+                self.persist_settings();
+                Task::none()
+            }
             SettingsMsg::OpenBackupFolder => {
                 let path = ltbox_core::app_paths::backup_root();
                 if let Err(error) = std::fs::create_dir_all(&path) {

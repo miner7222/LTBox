@@ -290,7 +290,7 @@ pub(super) fn resolve_nightly_run(
             "resolve_nightly_run: no workflow metadata for {provider:?}"
         ))
     })?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
 
     let run_id = match manual_run_id {
         Some(id) => {
@@ -375,9 +375,11 @@ fn nightly_fallback_url(repo: &str, artifact_id: u64) -> String {
 /// Download a workflow artifact ZIP to `out_path`: `nightly.link` first, then
 /// `gh-proxy.com` when the mirror fails.
 ///
-/// The fallback is never trusted on its own. It is tried only when GitHub
-/// reports a well-formed SHA-256 digest for the artifact, and its bytes reach
-/// `out_path` only after matching that digest.
+/// The fallback is never trusted on its own. It is tried only when the
+/// artifact metadata carries a well-formed SHA-256 digest, and its bytes reach
+/// `out_path` only after matching that digest. Because of that check it needs
+/// no relay consent while the metadata came from GitHub directly; where GitHub
+/// is blocked the metadata needs [`ltbox_core::github_relay`] consent first.
 pub(super) fn download_nightly_artifact(
     repo: &str,
     artifact: &ltbox_core::github::WorkflowArtifact,

@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
-use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::{GitHubClient, WorkflowArtifact};
+use ltbox_core::github_relay::download_to_file;
 use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
 use super::apk::{collect_apks_recursive, pick_preferred_apk_path};
@@ -28,7 +28,7 @@ pub(super) fn download_magisk_release_apk(
 ) -> Result<String> {
     let repo = provider_repo(provider)
         .ok_or_else(|| LtboxError::Patch("Magisk forks need a local APK for patching".into()))?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let (tag, assets) = client.selected_release_assets(release_tag)?;
     let (name, url) = assets
         .into_iter()
@@ -142,7 +142,7 @@ pub fn download_magisk_apk_nightly(
     dst_path: &Path,
 ) -> Result<u64> {
     let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
         .iter()

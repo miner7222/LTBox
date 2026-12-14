@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod downloader;
 pub mod error;
 pub mod github;
+pub mod github_relay;
 pub mod i18n;
 pub mod install_source;
 pub mod lenovo_info;

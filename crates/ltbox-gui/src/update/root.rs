@@ -207,7 +207,7 @@ impl App {
                         move || {
                             ltbox_core::github::GitHubClient::new(repo)
                                 .and_then(|client| {
-                                    let client = client.without_cache();
+                                    let client = client.without_cache().with_relay();
                                     if nightly {
                                         let (workflow, branch) =
                                             ltbox_patch::root_pipeline::provider_workflow(provider)

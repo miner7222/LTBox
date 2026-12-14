@@ -5,8 +5,8 @@ use std::path::Path;
 
 use fs_err as fs;
 
-use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::GitHubClient;
+use ltbox_core::github_relay::download_to_file;
 use ltbox_core::{LtboxError, Result, live_tr};
 
 use super::magisk::fetch_nightly_apk_outer_zip;
@@ -52,7 +52,7 @@ pub(super) fn download_apatch_release_payload(
             "download_apatch_payload: unsupported provider {provider:?}"
         ))
     })?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let (tag, assets) = client.selected_release_assets(release_tag)?;
     let (name, url) = assets
         .into_iter()
@@ -80,7 +80,7 @@ pub fn download_apatch_payload_nightly(
     work_dir: &Path,
 ) -> Result<u64> {
     let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
         .iter()

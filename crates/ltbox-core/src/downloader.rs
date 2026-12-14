@@ -76,10 +76,13 @@ where
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let mut resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| LtboxError::Download(format!("GET {url}: {e}")))?;
+    let mut resp = agent.get(url).call().map_err(|e| {
+        let message = format!("GET {url}: {e}");
+        match e {
+            ureq::Error::StatusCode(_) => LtboxError::Download(message),
+            _ => LtboxError::Unreachable(message),
+        }
+    })?;
     let total: Option<u64> = resp
         .headers()
         .get(ureq::http::header::CONTENT_LENGTH)

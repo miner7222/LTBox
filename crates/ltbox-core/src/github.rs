@@ -43,7 +43,12 @@ fn cached_json<T: serde::de::DeserializeOwned>(
             Ok::<_, LtboxError>(Arc::new(body))
         })
         .map_err(|error| {
-            Arc::try_unwrap(error).unwrap_or_else(|error| LtboxError::Other(error.to_string()))
+            // A coalesced miss shares the error; keep `Unreachable` typed so
+            // every waiter can still decide on the relay.
+            Arc::try_unwrap(error).unwrap_or_else(|error| match &*error {
+                LtboxError::Unreachable(message) => LtboxError::Unreachable(message.clone()),
+                other => LtboxError::Other(other.to_string()),
+            })
         })?;
     parse(&body)
 }
@@ -52,6 +57,7 @@ pub struct GitHubClient {
     owner_repo: String,
     agent: ureq::Agent,
     bypass_cache: bool,
+    relay: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,7 +169,16 @@ impl GitHubClient {
             owner_repo: owner_repo.to_string(),
             agent,
             bypass_cache: false,
+            relay: false,
         })
+    }
+
+    /// Let this client retry through the opt-in [`crate::github_relay`] when
+    /// GitHub is unreachable. Only root-payload and efisp GBL lookups use it:
+    /// self-update and driver installs never trust the relay.
+    pub fn with_relay(mut self) -> Self {
+        self.relay = true;
+        self
     }
 
     /// Fetch fresh metadata for an explicit version-picker query or retry.
@@ -188,14 +203,30 @@ impl GitHubClient {
 
     fn get_json<T: serde::de::DeserializeOwned>(&self, endpoint: &str) -> Result<T> {
         let url = format!("{API_BASE}/repos/{}{endpoint}", self.owner_repo);
-        cached_json(&RESPONSE_CACHE, &url, self.bypass_cache, || {
+        let direct = cached_json(&RESPONSE_CACHE, &url, self.bypass_cache, || {
             self.fetch_json(&url)
+        });
+        let Err(error) = &direct else {
+            return direct;
+        };
+        if !self.relay {
+            return direct;
+        }
+        let Some(relayed) = crate::github_relay::retry_url(&url, error) else {
+            return direct;
+        };
+        // Cached under the relay URL, so a relayed body is never served to a
+        // client that did not opt into the relay.
+        cached_json(&RESPONSE_CACHE, &relayed, self.bypass_cache, || {
+            self.fetch_json(&relayed)
         })
     }
 
     fn fetch_json(&self, url: &str) -> Result<String> {
         // Retry transport errors and 5xx; do not retry 4xx.
         let mut last_err: Option<LtboxError> = None;
+        // Any status proves the host answered, even if a later retry did not.
+        let mut answered = false;
         for attempt in 0..3_u32 {
             if attempt > 0 {
                 let delay_ms = 100u64 * 4u64.pow(attempt - 1);
@@ -206,7 +237,8 @@ impl GitHubClient {
                 request = request.header("Cache-Control", "no-cache");
             }
             // Optional CI token is sent only to api.github.com, never asset hosts.
-            if let Ok(token) = std::env::var("LTBOX_GITHUB_TOKEN")
+            if !crate::github_relay::is_relay_url(url)
+                && let Ok(token) = std::env::var("LTBOX_GITHUB_TOKEN")
                 && !token.is_empty()
             {
                 request = request.header("Authorization", &format!("Bearer {token}"));
@@ -225,10 +257,16 @@ impl GitHubClient {
                     if (400..500).contains(&code) {
                         return Err(LtboxError::Download(format!("GitHub API {code}: {url}")));
                     }
+                    answered = true;
                     last_err = Some(LtboxError::Download(format!("GitHub API {code}: {url}")));
                 }
                 Err(e) => {
-                    last_err = Some(LtboxError::Download(format!("Request failed: {e}")));
+                    let message = format!("Request failed: {e}");
+                    last_err = Some(if answered {
+                        LtboxError::Download(message)
+                    } else {
+                        LtboxError::Unreachable(message)
+                    });
                 }
             }
         }

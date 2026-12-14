@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use fs_err as fs;
 
-use ltbox_core::downloader::download_to_file;
 use ltbox_core::github::{GitHubClient, WorkflowArtifact};
+use ltbox_core::github_relay::download_to_file;
 use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
 use super::apatch::{download_apatch_payload_nightly, download_apatch_release_payload};
@@ -36,7 +36,7 @@ fn download_ksu_manager_apk_release(
             "download_ksu_manager_apk: unsupported provider {provider:?}"
         ))
     })?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let (tag, assets) = client.selected_release_assets(release_tag)?;
     let (name, url) = select_manager_asset(&assets, ksu_manager_stable_preferences(provider))
         .ok_or_else(|| LtboxError::Download(format!("No manager APK artifact on latest {repo}")))?;
@@ -47,7 +47,8 @@ fn download_ksu_manager_apk_release(
         tag = tag,
         name = name
     );
-    let asset_path = work_dir.join(&name);
+    // The name is remote metadata: keep it inside `work_dir`.
+    let asset_path = ltbox_core::safe_path::safe_join(work_dir, &name)?;
     download_to_file(&url, &asset_path)?;
     stage_manager_from_downloaded_asset(&asset_path, manager_apk, "KSU")?;
     Ok(tag)
@@ -60,7 +61,7 @@ fn download_ksu_manager_apk_nightly(
     manager_apk: &Path,
 ) -> Result<u64> {
     let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
         .iter()
@@ -109,7 +110,7 @@ fn select_skroot_manager_asset(assets: &[(String, String)]) -> Option<(String, S
 fn download_skroot_manager_apk(work_dir: &Path, manager_apk: &Path) -> Result<String> {
     let repo = provider_repo(RootProvider::Skroot)
         .ok_or_else(|| LtboxError::Patch("SKRoot provider repo missing".into()))?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let (tag, assets) = client.latest_release_assets()?;
     let (name, url) = select_skroot_manager_asset(&assets)
         .ok_or_else(|| LtboxError::Download(format!("No SKRoot Lite APK on latest {repo}")))?;
@@ -120,7 +121,7 @@ fn download_skroot_manager_apk(work_dir: &Path, manager_apk: &Path) -> Result<St
         tag = tag,
         name = name
     );
-    let asset_path = work_dir.join(&name);
+    let asset_path = ltbox_core::safe_path::safe_join(work_dir, &name)?;
     download_to_file(&url, &asset_path)?;
     stage_manager_from_downloaded_asset(&asset_path, manager_apk, "SKRoot")?;
     Ok(tag)
@@ -744,7 +745,7 @@ pub(super) fn download_ksu_release_payload(
 ) -> Result<()> {
     let repo = provider_repo(provider)
         .ok_or_else(|| LtboxError::Patch(format!("Unknown KSU provider: {provider:?}")))?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let (tag, assets) = client.selected_release_assets(release_tag)?;
     live_tr!("KSU", "log_ksu_latest_release", tag = tag);
 
@@ -871,7 +872,8 @@ pub(super) fn download_ksu_release_payload(
         "log_ksu_downloading_ksuinit",
         name = ksuinit_artifact
     );
-    let tmp_zip = staging_dir.join(format!("{ksuinit_artifact}.zip"));
+    let tmp_zip =
+        ltbox_core::safe_path::safe_join(staging_dir, &format!("{ksuinit_artifact}.zip"))?;
     download_nightly_artifact(repo, ksuinit, &tmp_zip)?;
     verify_nightly_artifact_zip(
         &tmp_zip,
@@ -925,7 +927,7 @@ pub fn download_ksu_payload_nightly(
     staging_dir: &Path,
 ) -> Result<u64> {
     let (repo, run_id) = resolve_nightly_run(provider, manual_run_id)?;
-    let client = GitHubClient::new(repo)?;
+    let client = GitHubClient::new(repo)?.with_relay();
     let artifacts = client.workflow_artifact_details(run_id)?;
     let artifact_names: Vec<String> = artifacts
         .iter()
