@@ -24,16 +24,16 @@ cask "ltbox" do
   # signature while preserving the USB entitlement. The marker must be a
   # resource: codesign treats anything under Contents/MacOS as a code object
   # and refuses to sign a bundle containing an unsigned one.
-  preflight do
-    (staged_path/"LTBox.app/Contents/Resources/ltbox.install-source").write("homebrew")
-    system_command "/usr/bin/codesign",
-                   args: [
-                     "--force",
-                     "--preserve-metadata=entitlements",
-                     "--sign",
-                     "-",
-                     staged_path/"LTBox.app",
-                   ]
+  preflight_steps do
+    write_file "LTBox.app/Contents/Resources/ltbox.install-source", "homebrew"
+    run "/usr/bin/codesign",
+        args: [
+          "--force",
+          "--preserve-metadata=entitlements",
+          "--sign",
+          "-",
+          "{{staged_path}}/LTBox.app",
+        ]
   end
 
   uninstall quit: "io.github.miner7222.LTBox"
