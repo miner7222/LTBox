@@ -774,7 +774,10 @@ pub(crate) fn root_worker(
                 // A partition write already began. Rebooting now risks
                 // booting a half-written boot/vbmeta/efisp chain. Leave
                 // the device in EDL and surface recovery guidance.
-                let msg = tr_args!("err_root_partial_write_recovery", error = e);
+                let msg = tr_args!(
+                    "err_root_partial_write_recovery",
+                    error = ltbox_core::i18n::without_final_stop(&e.to_string())
+                );
                 Err(msg)
             } else {
                 // Pre-write failure: best-effort open a fresh session on the same loader and ask the device to

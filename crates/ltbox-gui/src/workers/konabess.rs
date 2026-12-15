@@ -361,7 +361,10 @@ pub(crate) fn konabess_inspection_worker(
         }
         Err(error) => {
             let error = if backend.writes_started {
-                tr_args!("err_root_partial_write_recovery", error = error)
+                tr_args!(
+                    "err_root_partial_write_recovery",
+                    error = ltbox_core::i18n::without_final_stop(&error)
+                )
             } else {
                 backend.recover_after_error();
                 error
@@ -587,7 +590,7 @@ fn run_flash<B: KonaBessFlashBackend>(
             // rebuilt AVB pair. The retained backup is the recovery source.
             Err(tr_args!(
                 "err_konabess_partial_write_recovery",
-                error = error
+                error = ltbox_core::i18n::without_final_stop(&error)
             ))
         }
         Err(error) => {

@@ -39,6 +39,13 @@ pub fn tr(key: &str) -> String {
     key.to_string()
 }
 
+/// An error about to be embedded mid-sentence (`…: {error}. Next sentence`):
+/// drop its own final full stop so the template's is the only one.
+pub fn without_final_stop(text: &str) -> &str {
+    let text = text.trim_end();
+    text.strip_suffix(['.', '。']).unwrap_or(text)
+}
+
 /// Substitute named values in a translated template in one pass. Values are
 /// opaque: braces in a file path or error must not become new placeholders.
 pub fn format_template(template: &str, values: &[(&str, String)]) -> String {

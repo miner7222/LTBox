@@ -922,7 +922,7 @@ pub(super) fn download_ksu_release_payload(
     })?;
     if conclusion == TagRunConclusion::Failure {
         ltbox_core::live!(
-            "[KSU] WARNING: {}",
+            "[KSU] {}",
             tr_args!(
                 "log_ksu_tag_run_failed_fallback",
                 workflow = workflow,

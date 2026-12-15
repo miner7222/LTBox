@@ -1713,3 +1713,62 @@ fn timeout_and_capacity_units_follow_the_selected_locale() {
         assert_eq!(table["unit_gigabytes"].replace("{value}", "16"), gigabytes);
     }
 }
+
+fn ends_with_full_stop(text: &str) -> bool {
+    text.ends_with('.') || text.ends_with('。')
+}
+
+/// Sentence ends: CJK stops anywhere, Latin stops only before a space or the end
+/// (`boot.img` and `{speed}/s` are not sentence ends).
+fn sentence_count(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .iter()
+        .enumerate()
+        .filter(|&(index, ch)| match *ch {
+            '。' | '！' | '？' => true,
+            '.' | '!' | '?' => chars.get(index + 1).is_none_or(|next| next.is_whitespace()),
+            _ => false,
+        })
+        .count()
+}
+
+/// Log keys whose text is also returned as an operation error.
+const LOG_KEYS_SHOWN_AS_ERRORS: &[&str] = &[
+    "live_edl_not_seen_timeout",
+    "live_edl_port_not_found",
+    "live_edl_wait_timeout",
+];
+
+#[test]
+fn single_sentence_log_lines_have_no_trailing_full_stop() {
+    // Korean logs are polite full sentences, which keep their full stop.
+    for locale in locale_codes().into_iter().filter(|locale| locale != "ko") {
+        for (key, text) in load_locale(&locale) {
+            if !(key.starts_with("live_") || key.starts_with("log_"))
+                || LOG_KEYS_SHOWN_AS_ERRORS.contains(&key.as_str())
+            {
+                continue;
+            }
+            assert!(
+                !(ends_with_full_stop(&text) && sentence_count(&text) == 1),
+                "{locale}: {key} is a one-sentence log line ending in a full stop: {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn error_messages_end_with_a_full_stop_or_a_placeholder() {
+    for locale in locale_codes() {
+        for (key, text) in load_locale(&locale) {
+            if !key.starts_with("err_") {
+                continue;
+            }
+            assert!(
+                ends_with_full_stop(&text) || text.ends_with('}'),
+                "{locale}: {key} must end with a full stop or a placeholder: {text}"
+            );
+        }
+    }
+}
