@@ -165,6 +165,8 @@ jobs:
           name: linux-packages-${{ matrix.release_arch }}
           path: dist/*
           if-no-files-found: error
+          # deb and rpm payloads are already compressed.
+          compression-level: 0
 
       - name: Attach Linux packages to the published release
         # A manual run inspects the artifact above instead of mutating a release.
