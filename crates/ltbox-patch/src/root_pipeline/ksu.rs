@@ -260,6 +260,17 @@ pub fn normalize_ksu_kernel_version(kver: &str) -> Option<String> {
     Some(format!("{major}.{minor_digits}"))
 }
 
+/// What the GUI keeps of a probed or typed kernel release: `major.minor`, plus
+/// the GKI branch when the release names one (`6.18-android17-5`). Both
+/// [`normalize_ksu_kernel_version`] and [`ksu_gki_branch`] read it back.
+pub fn ksu_kernel_summary(kernel_release: &str) -> Option<String> {
+    let version = normalize_ksu_kernel_version(kernel_release)?;
+    Some(match ksu_gki_branch(kernel_release) {
+        Some(branch) => format!("{version}-{branch}"),
+        None => version,
+    })
+}
+
 /// True iff `lower_filename` embeds `kver` between `-{kver}_` delimiters.
 /// The delimiters stop `"6.1"` matching 6.10 / 6.11.
 fn ksu_ko_kver_matches(lower_filename: &str, kver: &str) -> bool {
@@ -267,20 +278,63 @@ fn ksu_ko_kver_matches(lower_filename: &str, kver: &str) -> bool {
     lower_filename.contains(&needle)
 }
 
-/// The GKI branch embedded in a kernel release string — `android12` out of
-/// `5.10.198-android12-9-gabc1234`.
+/// The GKI branch and KMI generation embedded in a kernel release string —
+/// `android12-9` out of `5.10.198-android12-9-gabc1234`, or the bare branch
+/// when no generation follows it.
 ///
 /// The version alone is ambiguous (5.10 ships as `android12-5.10` and
 /// `android13-5.10`) and an LKM for the wrong branch loads silently but gives
-/// no root after reboot, so the branch is read from `/proc/version`.
+/// no root after reboot, so the branch is read from `/proc/version`. The
+/// generation picks the module where one KMI broke its ABI (`android17-6.18`
+/// ships as `-kg5` and `-kg6`).
 pub fn ksu_gki_branch(kernel_release: &str) -> Option<String> {
     let lower = kernel_release.to_ascii_lowercase();
     let start = lower.find("android")?;
-    let digits: String = lower[start + "android".len()..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    (!digits.is_empty()).then(|| format!("android{digits}"))
+    let rest = &lower[start + "android".len()..];
+    let digits = leading_digits(rest);
+    if digits.is_empty() {
+        return None;
+    }
+    let generation = rest[digits.len()..]
+        .strip_prefix('-')
+        .map(leading_digits)
+        .filter(|generation| !generation.is_empty());
+    Some(match generation {
+        Some(generation) => format!("android{digits}-{generation}"),
+        None => format!("android{digits}"),
+    })
+}
+
+fn leading_digits(text: &str) -> &str {
+    let len = text.bytes().take_while(u8::is_ascii_digit).count();
+    &text[..len]
+}
+
+/// Split a [`ksu_gki_branch`] value into the branch and its KMI generation.
+fn split_gki_branch(device_branch: &str) -> (&str, Option<u32>) {
+    match device_branch.split_once('-') {
+        Some((branch, generation)) => (branch, generation.parse().ok()),
+        None => (device_branch, None),
+    }
+}
+
+/// Split the `-kg<N>` KMI generation segment out of a lowercased module name:
+/// `android17-6.18-kg5-lkm` gives `android17-6.18-lkm` and `5`.
+fn split_kmi_generation(lower_filename: &str) -> (String, Option<u32>) {
+    let found = lower_filename
+        .match_indices("-kg")
+        .find_map(|(start, marker)| {
+            let digits = leading_digits(&lower_filename[start + marker.len()..]);
+            let generation = digits.parse().ok()?;
+            Some((start, start + marker.len() + digits.len(), generation))
+        });
+    match found {
+        Some((start, end, generation)) => (
+            format!("{}{}", &lower_filename[..start], &lower_filename[end..]),
+            Some(generation),
+        ),
+        None => (lower_filename.to_string(), None),
+    }
 }
 
 /// Whether an asset's GKI branch disqualifies it for this device.
@@ -291,7 +345,7 @@ pub fn ksu_gki_branch(kernel_release: &str) -> Option<String> {
 /// 5.10, which is taken to be the Android 12 GKI.
 fn branch_rejected(lower_filename: &str, kver: &str, device_branch: Option<&str>) -> bool {
     match device_branch {
-        Some(branch) => !lower_filename.contains(branch),
+        Some(branch) => !lower_filename.contains(split_gki_branch(branch).0),
         None => kver == "5.10" && lower_filename.contains("android13"),
     }
 }
@@ -306,11 +360,10 @@ fn select_ksu_release_ko_asset(
 ) -> Option<(String, String)> {
     let want = kver.to_lowercase();
     let names: Vec<String> = assets.iter().map(|(n, _)| n.clone()).collect();
-    let picked = select_arch_safe_artifact(&names, |n| {
-        let lower = n.to_lowercase();
+    let picked = select_ksu_module(&names, device_branch, |lower| {
         lower.ends_with("_kernelsu.ko")
-            && ksu_ko_kver_matches(&lower, &want)
-            && !branch_rejected(&lower, &want, device_branch)
+            && ksu_ko_kver_matches(lower, &want)
+            && !branch_rejected(lower, &want, device_branch)
     })?;
     assets.iter().find(|(n, _)| n == &picked).cloned()
 }
@@ -396,6 +449,53 @@ fn select_arch_safe_artifact(
         .cloned()
 }
 
+/// Pick the module among names that `matches_module` accepts once the `-kg<N>`
+/// segment is stripped. Where the candidates are split by KMI generation, take
+/// the newest one not above the device's (the oldest if all are above), as
+/// ksud's `format_kmi` does. Unlike ksud, an unknown device generation selects
+/// nothing: a module for the wrong generation is built against a different ABI.
+fn select_ksu_module(
+    artifact_names: &[String],
+    device_branch: Option<&str>,
+    matches_module: impl Fn(&str) -> bool,
+) -> Option<String> {
+    // `None` is not a module; `Some(generation)` is one.
+    let candidate = |name: &str| {
+        let (stripped, generation) = split_kmi_generation(&name.to_lowercase());
+        (artifact_architecture(name) != ArtifactArchitecture::Rejected && matches_module(&stripped))
+            .then_some(generation)
+    };
+    let generations: Vec<u32> = artifact_names
+        .iter()
+        .filter_map(|name| candidate(name).flatten())
+        .collect();
+    let wanted = if generations.is_empty() {
+        None
+    } else {
+        let current = device_branch.and_then(|branch| split_gki_branch(branch).1)?;
+        let not_newer = generations.iter().filter(|g| **g <= current).max();
+        Some(*not_newer.or(generations.iter().min())?)
+    };
+    select_arch_safe_artifact(artifact_names, |name| candidate(name) == Some(wanted))
+}
+
+/// Appended to a "no matching module" error when the modules it lists for
+/// this kernel are split by KMI generation and the device's is unknown.
+fn kmi_generation_hint(listing: &str, kver: &str, device_branch: Option<&str>) -> String {
+    let split = listing.to_lowercase().contains(&format!("-{kver}-kg"));
+    if split
+        && device_branch
+            .and_then(|branch| split_gki_branch(branch).1)
+            .is_none()
+    {
+        format!(
+            "; modules for {kver} differ by KMI generation, which needs the full kernel release such as `{kver}.32-android17-5`"
+        )
+    } else {
+        String::new()
+    }
+}
+
 fn select_ksu_nightly_ko_artifact(
     artifact_names: &[String],
     kver: &str,
@@ -406,14 +506,13 @@ fn select_ksu_nightly_ko_artifact(
     let want = kver.to_lowercase();
     let lkm_marker = format!("-{want}-lkm");
     let ksu_lkm_marker = format!("-{want}-ksu-lkm");
-    select_arch_safe_artifact(artifact_names, |n| {
-        let lower = n.to_lowercase();
+    select_ksu_module(artifact_names, device_branch, |lower| {
         // Susfs modules require a susfs-patched kernel and are never safe here.
-        if lower.contains("-susfs-lkm") || branch_rejected(&lower, &want, device_branch) {
+        if lower.contains("-susfs-lkm") || branch_rejected(lower, &want, device_branch) {
             return false;
         }
         // Legacy: "*-{kver}_kernelsu.ko"
-        if lower.contains("_kernelsu.ko") && ksu_ko_kver_matches(&lower, &want) {
+        if lower.contains("_kernelsu.ko") && ksu_ko_kver_matches(lower, &want) {
             return true;
         }
         // Artifact is a ZIP wrapper around the .ko, optionally arch-prefixed.
@@ -813,7 +912,8 @@ pub(super) fn download_ksu_release_payload(
     )
     .map_err(|e| {
         if release_ko.is_none() {
-            stable_lkm_sources_exhausted(&tag, &kver, e)
+            let hint = kmi_generation_hint(&e, &kver, device_branch);
+            stable_lkm_sources_exhausted(&tag, &kver, format!("{e}{hint}"))
         } else {
             LtboxError::Download(format!(
                 "No workflow run for tag {tag} on {repo} supplies ksuinit: {e}"
@@ -952,7 +1052,8 @@ pub fn download_ksu_payload_nightly(
     let ko_artifact = select_ksu_nightly_ko_artifact(&artifact_names, &kver, device_branch)
         .ok_or_else(|| {
             LtboxError::Patch(format!(
-            "{repo} run {run_id}: no *_kernelsu.ko artifact matching kernel {kver} (artifacts={artifact_names:?})"
+            "{repo} run {run_id}: no *_kernelsu.ko artifact matching kernel {kver}{} (artifacts={artifact_names:?})",
+            kmi_generation_hint(&format!("{artifact_names:?}"), &kver, device_branch)
         ))
     })?;
     live_tr!(
@@ -1023,10 +1124,10 @@ mod tests {
         ArtifactDigestMismatch, ArtifactDigestStatus, RootProvider, TagRunConclusion,
         compare_artifact_digest, download_ksu_manager_apk_nightly,
         download_ksu_manager_apk_release, download_ksu_payload, download_ksu_payload_nightly,
-        ksu_gki_branch, ksu_ko_kver_matches, normalize_ksu_kernel_version,
-        select_ksu_nightly_ko_artifact, select_ksu_release_ko_asset, select_ksuinit_artifact,
-        select_skroot_manager_asset, select_tag_payload_run, stable_lkm_sources_exhausted,
-        tag_run_supplies, verify_nightly_artifact_zip,
+        kmi_generation_hint, ksu_gki_branch, ksu_kernel_summary, ksu_ko_kver_matches,
+        normalize_ksu_kernel_version, select_ksu_nightly_ko_artifact, select_ksu_release_ko_asset,
+        select_ksuinit_artifact, select_skroot_manager_asset, select_tag_payload_run,
+        stable_lkm_sources_exhausted, tag_run_supplies, verify_nightly_artifact_zip,
     };
     use ltbox_core::github::WorkflowArtifact;
 
@@ -1327,14 +1428,74 @@ mod tests {
     }
 
     #[test]
+    fn a_kmi_split_by_generation_picks_the_devices_generation() {
+        // tiann/KernelSU run 49436539275.
+        let artifacts: Vec<String> = [
+            "x86_64-android17-6.18-kg5-lkm",
+            "aarch64-android16-6.12-lkm",
+            "aarch64-android17-6.18-kg6-lkm",
+            "aarch64-android17-6.18-kg5-lkm",
+            "x86_64-android17-6.18-kg6-lkm",
+            "ksuinit-aarch64",
+        ]
+        .map(String::from)
+        .to_vec();
+        let pick = |release: &str| {
+            let branch = ksu_gki_branch(release);
+            select_ksu_nightly_ko_artifact(&artifacts, "6.18", branch.as_deref())
+        };
+        let kg5 = Some("aarch64-android17-6.18-kg5-lkm".to_string());
+        let kg6 = Some("aarch64-android17-6.18-kg6-lkm".to_string());
+        assert_eq!(pick("6.18.32-android17-5-g0123456789ab-4k"), kg5);
+        assert_eq!(pick("6.18.65-android17-6-gabcdef012345"), kg6);
+        // Newest generation not above the device's, else the oldest.
+        assert_eq!(pick("6.18.65-android17-7-gabcdef012345"), kg6);
+        assert_eq!(pick("6.18.1-android17-0-gabcdef012345"), kg5);
+        // Unknown generation, wrong branch: nothing rather than a guess.
+        assert_eq!(pick("6.18.65-android17-gabcdef012345"), None);
+        assert_eq!(pick("6.18"), None);
+        assert_eq!(pick("6.18.65-android16-6-gabcdef012345"), None);
+        let listing = format!("{artifacts:?}");
+        assert!(kmi_generation_hint(&listing, "6.18", None).contains("KMI generation"));
+        assert!(kmi_generation_hint(&listing, "6.18", Some("android17-5")).is_empty());
+        assert!(kmi_generation_hint(&listing, "6.12", None).is_empty());
+        // The form the GUI keeps yields the same pick.
+        let kept = ksu_kernel_summary("6.18.32-android17-5-g0123456789ab-4k").unwrap();
+        assert_eq!(kept, "6.18-android17-5");
+        assert_eq!(normalize_ksu_kernel_version(&kept).as_deref(), Some("6.18"));
+        assert_eq!(pick(&kept), kg5);
+        assert_eq!(ksu_kernel_summary("6.18").as_deref(), Some("6.18"));
+        // An unsplit KMI ignores the device generation.
+        assert_eq!(
+            select_ksu_nightly_ko_artifact(&artifacts, "6.12", Some("android16-3")),
+            Some("aarch64-android16-6.12-lkm".to_string())
+        );
+
+        let assets: Vec<(String, String)> = ["kg6", "kg5"]
+            .iter()
+            .map(|g| (format!("android17-6.18-{g}_kernelsu.ko"), g.to_string()))
+            .collect();
+        assert_eq!(
+            select_ksu_release_ko_asset(&assets, "6.18", Some("android17-5")).map(|a| a.1),
+            Some("kg5".to_string())
+        );
+        assert_eq!(select_ksu_release_ko_asset(&assets, "6.18", None), None);
+    }
+
+    #[test]
     fn the_gki_branch_is_read_out_of_the_kernel_release() {
         assert_eq!(
             ksu_gki_branch("5.10.198-android12-9-gabc1234"),
-            Some("android12".to_string())
+            Some("android12-9".to_string())
         );
         assert_eq!(
             ksu_gki_branch("6.6.30-android15-8-g0123456-ab12345678"),
-            Some("android15".to_string())
+            Some("android15-8".to_string())
+        );
+        // No generation after the branch: the branch alone.
+        assert_eq!(
+            ksu_gki_branch("6.1.0-android14-gabc1234"),
+            Some("android14".to_string())
         );
         // Old kernels predate the GKI branch entirely.
         assert_eq!(ksu_gki_branch("4.14.180"), None);

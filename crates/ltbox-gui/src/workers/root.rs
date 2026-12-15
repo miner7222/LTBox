@@ -297,8 +297,11 @@ pub(crate) fn root_worker(
     // The kernel version probe (KSU LKM) needs an ADB shell and runs only when ADB is usable, so
     // the Fastboot-resolved-slot path doesn't wait 30 s for a shell that won't come.
     let mut kernel_version: Option<String> = gui_kernel_version.clone();
-    // Only ADB can supply this; a manually typed version carries no branch.
-    let mut kernel_gki_branch: Option<String> = None;
+    // ADB supplies this; a manually typed version carries it only when it is the full release
+    // (`6.18.32-android17-5`), which a KMI split by generation requires.
+    let mut kernel_gki_branch: Option<String> = gui_kernel_version
+        .as_deref()
+        .and_then(ltbox_patch::root_pipeline::ksu_gki_branch);
     let mut adb_ready_at_start = false;
     if !skip_adb && let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
         adb_ready_at_start = true;

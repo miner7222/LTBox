@@ -257,10 +257,8 @@ impl App {
                                 ltbox_device::adb::AdbManager::new_if_connected().and_then(
                                     |mut adb| {
                                         adb.get_kernel_version().ok().flatten().and_then(|kv| {
-                                        ltbox_patch::root_pipeline::normalize_ksu_kernel_version(
-                                            &kv,
-                                        )
-                                    })
+                                            ltbox_patch::root_pipeline::ksu_kernel_summary(&kv)
+                                        })
                                     },
                                 )
                             },
@@ -404,16 +402,17 @@ impl App {
             RootMsg::RootKernelVersionInput(text) => {
                 let filtered: String = text
                     .chars()
-                    .filter(|c| c.is_ascii_digit() || *c == '.')
-                    .take(16)
+                    // A full release (`6.18.32-android17-5`) is accepted: a KMI split by
+                    // generation cannot be matched from `6.18` alone.
+                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+                    .take(64)
                     .collect();
                 self.root.kernel_version_buffer = filtered;
                 Task::none()
             }
             RootMsg::RootKernelVersionConfirm => {
                 let input = self.root.kernel_version_buffer.trim();
-                let Some(kv) = ltbox_patch::root_pipeline::normalize_ksu_kernel_version(input)
-                else {
+                let Some(kv) = ltbox_patch::root_pipeline::ksu_kernel_summary(input) else {
                     self.error_msg = Some(self.t("root_kernel_version_invalid").to_string());
                     return Task::none();
                 };
@@ -949,6 +948,22 @@ mod tests {
         assert!(app.root.kernel_version_popup_open);
         assert!(app.root.kernel_version.is_none());
         assert_eq!(app.root.step, RootStep::Confirm);
+    }
+
+    #[test]
+    fn a_typed_full_kernel_release_keeps_its_kmi_generation() {
+        let mut app = App {
+            root: ksu_lkm_confirm_wizard(),
+            ..App::default()
+        };
+        let _task = app.update_root(RootMsg::RootKernelVersionInput(
+            " 6.18.32-android17-5-g0123456789ab ".to_string(),
+        ));
+        let _task = app.update_root(RootMsg::RootKernelVersionConfirm);
+        assert_eq!(app.root.kernel_version.as_deref(), Some("6.18-android17-5"));
+        let _task = app.update_root(RootMsg::RootKernelVersionInput("6.1".to_string()));
+        let _task = app.update_root(RootMsg::RootKernelVersionConfirm);
+        assert_eq!(app.root.kernel_version.as_deref(), Some("6.1"));
     }
 
     #[test]

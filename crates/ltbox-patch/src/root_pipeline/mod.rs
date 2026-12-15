@@ -26,7 +26,7 @@ pub mod skroot;
 // Flat public API, e.g. `ltbox_patch::root_pipeline::stage_root_manager_apk`.
 pub use apatch::{download_apatch_payload, download_apatch_payload_nightly};
 pub use ksu::{
-    download_ksu_payload, download_ksu_payload_nightly, ksu_gki_branch,
+    download_ksu_payload, download_ksu_payload_nightly, ksu_gki_branch, ksu_kernel_summary,
     normalize_ksu_kernel_version, stage_root_manager_apk,
 };
 pub use magisk::{download_latest_magisk_apk, download_magisk_apk_nightly};
