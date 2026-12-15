@@ -15,7 +15,6 @@ on:
     paths-ignore:
       - '*.md'
       - '**/*.md'
-      - 'ObsidianVault/**'
       - 'READMEs/**'
       - 'LICENSE'
   pull_request:
@@ -25,7 +24,6 @@ on:
     paths-ignore:
       - '*.md'
       - '**/*.md'
-      - 'ObsidianVault/**'
       - 'READMEs/**'
       - 'LICENSE'
   workflow_dispatch:
