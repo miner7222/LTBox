@@ -35,7 +35,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  CARGO_XWIN_VERSION: "0.23.1"
+  CARGO_XWIN_VERSION: "0.24.2"
   NODE_OPTIONS: --no-deprecation
   RUSTC_WRAPPER: ""
   RUSTFLAGS: -D warnings
