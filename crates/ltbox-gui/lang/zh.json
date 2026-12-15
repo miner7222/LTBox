@@ -220,6 +220,7 @@
   "err_abl_efisp_undetermined": "无法确认此 ABL 是否加载 efisp。请选择已确认支持的 ABL 后继续。",
   "err_active_slot_detect_failed": "无法在 {timeout} 秒内检测到活动槽位。{detail} 请让设备在 Android 或恢复模式下启用 ADB，或将设备置于 Fastboot 模式，然后重试。",
   "err_adb_server_blocking_retry": "外部 ADB 服务器正在占用 USB 接口。请从仪表盘结束它后重试。",
+  "err_adb_server_kill_failed": "无法结束 ADB 服务器：{error}",
   "err_advanced_detect_arb_dedicated": "查看回滚索引由专用工作线程执行；不应进入文件处理流程。",
   "err_advanced_image_info_dedicated": "检查镜像使用专用的多文件流程。",
   "err_arb_work_dir_failed": "创建 ARB 工作文件夹失败：{error}",

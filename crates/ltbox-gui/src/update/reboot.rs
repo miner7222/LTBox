@@ -4,6 +4,15 @@ use crate::*;
 use iced::Task;
 
 impl App {
+    /// The reboot cards disable an unreachable target and show this same reason,
+    /// so a request that still arrives gets the wording the user already saw.
+    fn reboot_unavailable_message(&self) -> String {
+        tr_args!(
+            "reboot_reason_unavailable_in",
+            transport = self.t(self.connection_label_key())
+        )
+    }
+
     pub(crate) fn update_reboot(&mut self, msg: RebootMsg) -> Task<Message> {
         match msg {
             RebootMsg::RebootRequest(target) => {
@@ -11,10 +20,7 @@ impl App {
                     return Task::none();
                 }
                 if !target.available_from(self.device.connection) {
-                    self.error_msg = Some(format!(
-                        "{:?} not reachable from {:?}",
-                        target, self.device.connection
-                    ));
+                    self.error_msg = Some(self.reboot_unavailable_message());
                     return Task::none();
                 }
                 self.reboot_confirm_target = Some(target);
@@ -36,7 +42,7 @@ impl App {
                 }
                 let conn = self.device.connection;
                 if !target.available_from(conn) {
-                    self.error_msg = Some(format!("{:?} not reachable from {:?}", target, conn));
+                    self.error_msg = Some(self.reboot_unavailable_message());
                     return Task::none();
                 }
                 // EDL needs a Firehose loader before Power(reset).

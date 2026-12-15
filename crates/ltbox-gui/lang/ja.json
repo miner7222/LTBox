@@ -220,6 +220,7 @@
   "err_abl_efisp_undetermined": "この ABL が efisp を読み込むか確認できません。確認済みの ABL を選択してください。",
   "err_active_slot_detect_failed": "{timeout}秒以内にアクティブスロットを検出できませんでした。{detail} Android またはリカバリーで ADB を利用できる状態にするか、デバイスを Fastboot モードにして再試行してください。",
   "err_adb_server_blocking_retry": "外部 ADB サーバーが USB インターフェースを保持しています。ダッシュボードから終了して再試行してください。",
+  "err_adb_server_kill_failed": "ADB サーバーを終了できませんでした：{error}",
   "err_advanced_detect_arb_dedicated": "ロールバックインデックスの確認は専用ワーカーを使用します。ファイルパイプラインでは実行できません。",
   "err_advanced_image_info_dedicated": "イメージの検査は専用の複数ファイルフローを使用します。",
   "err_arb_work_dir_failed": "ARB 作業フォルダーの作成に失敗しました：{error}",

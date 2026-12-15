@@ -220,6 +220,7 @@
   "err_abl_efisp_undetermined": "Không xác nhận được ABL này có nạp efisp hay không. Hãy chọn một ABL đã được kiểm chứng để tiếp tục.",
   "err_active_slot_detect_failed": "Không nhận diện được slot đang hoạt động trong vòng {timeout} giây. {detail} Hãy kết nối thiết bị có ADB ở Android hoặc chế độ recovery, hoặc đưa thiết bị vào chế độ Fastboot, rồi thử lại.",
   "err_adb_server_blocking_retry": "Một ADB server bên ngoài đang chiếm giao diện USB. Hãy dừng nó từ bảng điều khiển rồi thử lại.",
+  "err_adb_server_kill_failed": "Không thể dừng server ADB: {error}",
   "err_advanced_detect_arb_dedicated": "Kiểm tra chỉ số rollback dùng worker riêng; không được chạy luồng xử lý file.",
   "err_advanced_image_info_dedicated": "Kiểm tra image dùng luồng nhiều file riêng.",
   "err_arb_work_dir_failed": "Tạo thư mục làm việc ARB thất bại: {error}",

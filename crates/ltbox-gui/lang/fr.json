@@ -220,6 +220,7 @@
   "err_abl_efisp_undetermined": "Impossible de confirmer que cet ABL charge efisp. Sélectionnez un ABL vérifié pour continuer.",
   "err_active_slot_detect_failed": "Impossible de détecter le slot actif en {timeout} s. {detail} Connectez l’appareil avec ADB disponible sous Android ou en mode recovery, ou passez-le en mode Fastboot, puis réessayez.",
   "err_adb_server_blocking_retry": "Un serveur ADB externe monopolise l’interface USB. Arrêtez-le depuis le tableau de bord et réessayez.",
+  "err_adb_server_kill_failed": "Impossible d’arrêter le serveur ADB : {error}",
   "err_advanced_detect_arb_dedicated": "La vérification des index de rollback utilise un worker dédié ; le pipeline de fichiers ne doit pas s’exécuter.",
   "err_advanced_image_info_dedicated": "L’inspection des images utilise un flux multifichier dédié.",
   "err_arb_work_dir_failed": "Échec de la création du dossier de travail ARB : {error}",

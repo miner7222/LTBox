@@ -668,7 +668,7 @@ impl App {
             Message::AdbServerKillFinished(result) => {
                 self.adb_server_kill_in_flight = false;
                 if let Err(error) = result {
-                    self.error_msg = Some(format!("Kill adb server: {error}"));
+                    self.error_msg = Some(tr_args!("err_adb_server_kill_failed", error = error));
                 }
                 return self
                     .resume_after_device_poll()
