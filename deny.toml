@@ -3,6 +3,10 @@
 [advisories]
 version = 2
 yanked = "deny"
+# Transitive unmaintained crates have no upgrade path we control; audit only
+# direct dependencies. Explicit so cargo-deny before 0.22 (default "all")
+# agrees with CI. Vulnerabilities are still checked across the whole graph.
+unmaintained = "workspace"
 ignore = [
     # `rsa` Marvin timing side-channel (no fixed release yet). LTBox does AVB /
     # key work locally on the user's own machine; the attack needs an attacker
@@ -14,24 +18,6 @@ ignore = [
     # own timestamps to jiff/time would not remove it. Revisit when adb_client
     # drops chrono.
     "RUSTSEC-2026-0543", # chrono unmaintained (required by adb_client 4)
-    "RUSTSEC-2024-0436", # paste unmaintained (proc macro via wgpu/metal)
-    "RUSTSEC-2026-0192", # ttf-parser unmaintained (deep via iced cosmic-text; no upgrade path)
-    # `rustybuzz` unmaintained (no fixed release; advisory says "No safe
-    # upgrade is available"). Pulled ONLY transitively via iced's SVG path:
-    # iced -> iced_renderer -> iced_tiny_skia/iced_wgpu -> resvg -> usvg ->
-    # rustybuzz 0.20.1. LTBox does not depend on rustybuzz directly; shaping
-    # runs only on trusted GUI SVG/font assets, not untrusted input. Revisit
-    # when iced/resvg/usvg migrate off rustybuzz (e.g. to harfrust).
-    "RUSTSEC-2026-0206", # rustybuzz unmaintained (transitive via iced/resvg; no upgrade path)
-    # zbus 5's helper crates were folded into zbus 6 and are no longer
-    # published on their own. They arrive only through zbus 5, used by
-    # `dark-light` 3 (system theme) and iced's `mundy` (iced_winit); neither
-    # has a zbus 6 release yet, so there is no upgrade path ("No safe upgrade
-    # is available"). D-Bus is used only for desktop theme/settings queries.
-    # Revisit when dark-light and iced move to zbus 6.
-    "RUSTSEC-2026-0370", # zvariant unmaintained (transitive via zbus 5)
-    "RUSTSEC-2026-0371", # zbus_names unmaintained (transitive via zbus 5)
-    "RUSTSEC-2026-0372", # zvariant_derive unmaintained (transitive via zbus 5)
 ]
 
 [bans]
