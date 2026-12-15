@@ -39,7 +39,7 @@ for arch in amd64 arm64; do
             -e NFPM_RPM_SIGNING_KEY_FILE=/work/packaging-stage/ci-test-key.asc \
             -e NFPM_RPM_SIGNING_KEY_ID="${key_id}" \
             -e NFPM_RPM_PASSPHRASE="${REPO_GPG_PASSPHRASE}" \
-            ghcr.io/goreleaser/nfpm:v2.47.0 package \
+            ghcr.io/goreleaser/nfpm:v2.49.2 package \
             --config packaging/linux/nfpm.yaml --packager "${format}" \
             --target "/work/repository-test-packages/${name}"
         (cd repository-test-packages && sha256sum "${name}" > "${name}.sha256")

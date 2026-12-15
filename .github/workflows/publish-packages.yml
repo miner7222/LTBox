@@ -29,7 +29,7 @@ permissions:
   contents: read
 
 env:
-  NFPM_TOOL_VERSION: "2.47.0"
+  NFPM_TOOL_VERSION: "2.49.2"
 
 jobs:
   package-linux:

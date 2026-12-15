@@ -19,7 +19,7 @@ for format in deb rpm; do
     docker run --rm -v "${PWD}:/work" -w /work \
         -e NFPM_ARCH="${arch}" -e NFPM_VERSION="${version}" \
         -e NFPM_RPM_SIGNING_KEY_FILE= -e NFPM_RPM_SIGNING_KEY_ID= \
-        ghcr.io/goreleaser/nfpm:v2.47.0 package \
+        ghcr.io/goreleaser/nfpm:v2.49.2 package \
         --config packaging/linux/nfpm.yaml --packager "${format}" \
         --target "/work/test-packages/ltbox.${format}"
 done
