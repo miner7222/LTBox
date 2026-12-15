@@ -61,7 +61,14 @@ impl AdvWizard {
         matches!(self.action, Some(AdvAction::PatchDevinfo))
     }
     pub(crate) fn needs_region_target(&self) -> bool {
-        matches!(self.action, Some(AdvAction::RegionConvert))
+        matches!(
+            self.action,
+            Some(AdvAction::RegionConvert | AdvAction::RpmbRegion)
+        )
+    }
+    /// Change RPMB Region: no source file; the first step is the PRC/ROW target.
+    pub(crate) fn is_rpmb_region(&self) -> bool {
+        matches!(self.action, Some(AdvAction::RpmbRegion))
     }
     pub(crate) fn is_image_info(&self) -> bool {
         matches!(self.action, Some(AdvAction::ImageInfo))
@@ -80,6 +87,10 @@ impl Wizard for AdvWizard {
     fn steps(&self) -> &'static [AdvStep] {
         if self.is_image_info() {
             return &[AdvStep::Source, AdvStep::Info];
+        }
+        if self.is_rpmb_region() {
+            // Writes the RPMB region over ADB/Fastboot; no source file.
+            return &[AdvStep::RegionTarget, AdvStep::Confirm, AdvStep::Flash];
         }
         if self.needs_country() {
             // The country is chosen in a popup before this wizard opens.
@@ -114,14 +125,17 @@ impl Wizard for AdvWizard {
         if self.needs_country() {
             return self.country.is_some() && self.file_path.is_some();
         }
+        if self.needs_region_target() && self.step == AdvStep::RegionTarget {
+            return self.region_target.is_some();
+        }
+        if self.is_rpmb_region() && self.step == AdvStep::Confirm {
+            return self.region_target.is_some();
+        }
         if self.is_first_step() {
             if self.is_image_info() {
                 return !self.file_paths.is_empty();
             }
             return self.file_path.is_some();
-        }
-        if self.needs_region_target() && self.step == AdvStep::RegionTarget {
-            return self.region_target.is_some();
         }
         // Offline editing requires inspected sources and both confirmed targets.
         if matches!(self.action, Some(AdvAction::PatchArb)) && self.step == AdvStep::Confirm {

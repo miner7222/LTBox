@@ -158,6 +158,7 @@ pub(crate) enum AdvAction {
     FlashPhysical,
     RebuildVbmeta,
     SimpleFlash,
+    RpmbRegion,
 }
 impl AdvAction {
     /// Whether this action writes to the device rather than reading from it or
@@ -167,8 +168,22 @@ impl AdvAction {
     pub(crate) fn writes_to_device(&self) -> bool {
         matches!(
             self,
-            Self::FlashPartitions | Self::FlashPhysical | Self::SimpleFlash | Self::PatchDevinfo
+            Self::FlashPartitions
+                | Self::FlashPhysical
+                | Self::SimpleFlash
+                | Self::PatchDevinfo
+                | Self::RpmbRegion
         )
+    }
+
+    /// Whether the connected model's capability table allows this action. Only
+    /// the RPMB region switch is model-gated; everything else is available on
+    /// every profile. Never branch on a model string here.
+    pub(crate) fn model_supports(&self, caps: &ltbox_core::model::ModelCapabilities) -> bool {
+        match self {
+            Self::RpmbRegion => caps.rpmb_region_switch,
+            _ => true,
+        }
     }
 
     pub(crate) fn label_key(&self) -> &'static str {
@@ -185,6 +200,7 @@ impl AdvAction {
             Self::FlashPhysical => "adv_flash_physical",
             Self::RebuildVbmeta => "adv_rebuild_vbmeta",
             Self::SimpleFlash => "adv_simple_flash",
+            Self::RpmbRegion => "adv_rpmb_region",
         }
     }
     pub(crate) fn desc_key(&self) -> &'static str {
@@ -201,6 +217,7 @@ impl AdvAction {
             Self::FlashPhysical => "adv_flash_physical_desc",
             Self::RebuildVbmeta => "adv_rebuild_vbmeta_desc",
             Self::SimpleFlash => "adv_simple_flash_desc",
+            Self::RpmbRegion => "adv_rpmb_region_desc",
         }
     }
     /// Browse-tile sub-description: what to pick, not what the action does.
@@ -220,6 +237,8 @@ impl AdvAction {
             // SimpleFlash uses a dedicated wizard (folder picker on Next),
             // not the generic source tile — reuse the flash-folder caption.
             Self::SimpleFlash => "flash_folder_desc",
+            // No source tile: the first step is the PRC/ROW target card.
+            Self::RpmbRegion => "adv_rpmb_region_target_subtitle",
         }
     }
     /// Step-1 heading: an instruction naming what to pick, not the tool name
@@ -240,6 +259,7 @@ impl AdvAction {
             | Self::FlashPartitions
             | Self::FlashPhysical => "edl_loader_title",
             Self::DetectArb => "adv_detect_arb",
+            Self::RpmbRegion => "adv_region_target_title",
         }
     }
     /// snake_case slug naming the action's auto-output directory
@@ -258,6 +278,7 @@ impl AdvAction {
             Self::FlashPhysical => "flash_physical",
             Self::RebuildVbmeta => "rebuild_vbmeta",
             Self::SimpleFlash => "simple_flash",
+            Self::RpmbRegion => "rpmb_region",
         }
     }
     /// True iff the action writes into the output folder; gates the "Open
@@ -339,7 +360,11 @@ pub(crate) struct AdvSection {
 pub(crate) const ADV_SECTIONS: &[AdvSection] = &[
     AdvSection {
         title_key: "adv_section_region_patch",
-        items: &[AdvAction::RegionConvert, AdvAction::PatchDevinfo],
+        items: &[
+            AdvAction::RegionConvert,
+            AdvAction::PatchDevinfo,
+            AdvAction::RpmbRegion,
+        ],
     },
     AdvSection {
         title_key: "adv_section_rollback",

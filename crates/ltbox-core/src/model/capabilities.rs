@@ -68,6 +68,9 @@ pub struct ModelCapabilities {
     /// `fastboot getvar`. Where it does not, the floor has to be read by
     /// dumping AVB metadata over EDL, which needs a programmer.
     pub rollback_floor_via_fastboot: bool,
+    /// The bootloader accepts `fastboot oem unlock-region <PRC|ROW>` to rewrite
+    /// the region code stored in RPMB (needs a patched efisp and a matching abl).
+    pub rpmb_region_switch: bool,
     /// Rollback protection and editing policy.
     pub rollback: RollbackPolicy,
     /// Partitions that carry the device country code, in dump/patch order.
@@ -88,6 +91,7 @@ const GENERIC: ModelCapabilities = ModelCapabilities {
     prc_only: false,
     region_avb_conversion: true,
     rollback_floor_via_fastboot: false,
+    rpmb_region_switch: false,
     rollback: RollbackPolicy::Standard,
     country_partitions: &["devinfo", "persist"],
 };
@@ -123,6 +127,7 @@ const TB323FU: ModelCapabilities = ModelCapabilities {
     requires_sahara_manifest: true,
     dual_usb: true,
     region_avb_conversion: false,
+    rpmb_region_switch: true,
     rollback: RollbackPolicy::Gbl,
     country_partitions: &["oemowninfo", "persist"],
     ..GENERIC
@@ -461,6 +466,18 @@ mod tests {
         // An unrecognised device must fall back to the EDL read rather than
         // trust a fastboot variable it may not publish.
         assert!(!capabilities("unknown").rollback_floor_via_fastboot);
+    }
+
+    #[test]
+    fn only_tb323fu_offers_the_rpmb_region_switch() {
+        let switchable: Vec<&str> = SUPPORTED_MODELS
+            .into_iter()
+            .chain([LAVIE_TAB_9QHD1_MODEL])
+            .filter(|model| capabilities(model).rpmb_region_switch)
+            .collect();
+        assert_eq!(switchable, ["TB323FU"]);
+        assert!(!capabilities("unknown").rpmb_region_switch);
+        assert!(!capabilities("").rpmb_region_switch);
     }
 
     #[test]

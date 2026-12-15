@@ -563,6 +563,10 @@ impl App {
     pub(crate) fn update_adv(&mut self, msg: AdvMsg) -> Task<Message> {
         match msg {
             AdvMsg::AdvConfirm(a) => {
+                if !a.model_supports(self.model_capabilities()) {
+                    self.error_msg = Some(self.t("adv_rpmb_region_unavailable").to_string());
+                    return Task::none();
+                }
                 // Dedicated EDL wizards skip their loader step when the model has
                 // a remembered loader.
                 if matches!(a, AdvAction::FlashPartitions) {
@@ -592,6 +596,11 @@ impl App {
                 }
             }
             AdvMsg::AdvWizOpen(a) => {
+                if !a.model_supports(self.model_capabilities()) {
+                    self.error_msg = Some(self.t("adv_rpmb_region_unavailable").to_string());
+                    return Task::none();
+                }
+                self.region_target_popup_open = false;
                 self.adv_wizard.open(a);
                 // Pre-fill the remembered loader only for EDL-based index queries.
                 if matches!(a, AdvAction::DetectArb)
@@ -611,6 +620,7 @@ impl App {
             AdvMsg::AdvWizBack => {
                 if self.adv_wizard.is_first_step() {
                     // Back on step 0 closes the wizard.
+                    self.region_target_popup_open = false;
                     self.adv_wizard.reset();
                     self.adv_confirm_path = None;
                 } else {
@@ -715,6 +725,37 @@ impl App {
                     let Some(action) = self.adv_wizard.action else {
                         return Task::none();
                     };
+                    // Change RPMB Region needs a live ADB/Fastboot session on a model
+                    // that offers the switch; the worker re-checks both.
+                    if matches!(action, AdvAction::RpmbRegion) {
+                        if !self.adv_nav_can() {
+                            return Task::none();
+                        }
+                        let Some(region) = self.adv_wizard.region_target else {
+                            return Task::none();
+                        };
+                        self.adv_wizard.next(); // → exec screen
+                        let phases =
+                            self.begin_phased_op(View::Advanced, OperationPhaseKind::RpmbRegion);
+                        self.error_msg = None;
+                        let conn = self.device.connection;
+                        let device_model = self.device.model.clone();
+                        let device_serial = self.device.serial.clone();
+                        let label = self.t(action.label_key()).to_string();
+                        self.log_push(format!("[Advanced] {label}"));
+                        return task_operation(
+                            move || {
+                                rpmb_region_worker(
+                                    conn,
+                                    device_model,
+                                    device_serial,
+                                    region,
+                                    phases,
+                                )
+                            },
+                            Err,
+                        );
+                    }
                     // Change Country Code runs the EDL country-change worker (dump →
                     // patch → flash the model's country partitions → reset to
                     // system), not the local-file advanced_file_worker.

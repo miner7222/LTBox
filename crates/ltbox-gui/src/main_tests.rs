@@ -58,6 +58,7 @@ fn advanced_edl_phase_plans_match_each_action() {
     assert_eq!(OperationPhaseKind::FlashPhysical.keys().len(), 4);
     assert_eq!(OperationPhaseKind::DumpPhysical.keys().len(), 5);
     assert_eq!(OperationPhaseKind::KonaBess.keys().len(), 7);
+    assert_eq!(OperationPhaseKind::RpmbRegion.keys().len(), 3);
 }
 
 #[test]
@@ -1259,6 +1260,108 @@ fn image_info_wizard_runs_after_multi_image_selection() {
 }
 
 #[test]
+fn rpmb_region_wizard_needs_only_a_target() {
+    let mut w = AdvWizard::default();
+    w.open(AdvAction::RpmbRegion);
+
+    assert_eq!(
+        w.steps(),
+        &[AdvStep::RegionTarget, AdvStep::Confirm, AdvStep::Flash]
+    );
+    assert_eq!(w.step, AdvStep::RegionTarget);
+    assert!(!w.can_next());
+    w.region_target = Some(DeviceRegion::Row);
+    assert!(w.can_next());
+    w.next();
+    assert!(w.is_confirm_step());
+    assert!(w.can_next());
+    w.region_target = None;
+    assert!(!w.can_next());
+}
+
+#[test]
+fn rpmb_region_opens_only_for_a_capable_model() {
+    for model in ["TB324ZC", ""] {
+        let mut app = App::default();
+        app.device.model = model.into();
+        let _ = app.update(Message::Adv(AdvMsg::AdvConfirm(AdvAction::RpmbRegion)));
+        assert_eq!(app.adv_wizard.action, None, "model {model:?}");
+        assert_eq!(
+            app.error_msg.as_deref(),
+            Some(app.t("adv_rpmb_region_unavailable")),
+            "model {model:?}"
+        );
+        let _ = app.update(Message::Adv(AdvMsg::AdvWizOpen(AdvAction::RpmbRegion)));
+        assert_eq!(app.adv_wizard.action, None, "direct open, model {model:?}");
+    }
+
+    let mut app = App::default();
+    app.device.model = "TB323FU".into();
+    let _ = app.update(Message::Adv(AdvMsg::AdvConfirm(AdvAction::RpmbRegion)));
+    assert_eq!(app.adv_wizard.action, Some(AdvAction::RpmbRegion));
+    assert!(app.error_msg.is_none());
+}
+
+#[test]
+fn rpmb_region_start_needs_adb_or_fastboot() {
+    let mut app = App::default();
+    app.device.model = "TB323FU".into();
+    let _ = app.update(Message::Adv(AdvMsg::AdvConfirm(AdvAction::RpmbRegion)));
+    app.adv_wizard.region_target = Some(DeviceRegion::Prc);
+    app.adv_wizard.next();
+    assert_eq!(app.adv_wizard.step, AdvStep::Confirm);
+
+    app.device.connection = ConnectionStatus::Edl;
+    assert!(!app.adv_nav_can());
+    assert_eq!(
+        app.adv_nav_block_reason().as_deref(),
+        Some(app.t("adv_rpmb_region_needs_adb_or_fastboot"))
+    );
+    let _ = app.update(Message::Adv(AdvMsg::AdvWizNext));
+    assert!(!app.operation.is_running());
+    assert_eq!(app.adv_wizard.step, AdvStep::Confirm);
+
+    for conn in [ConnectionStatus::Adb, ConnectionStatus::Fastboot] {
+        app.device.connection = conn;
+        assert!(app.adv_nav_can(), "{conn:?}");
+        assert!(app.adv_nav_block_reason().is_none(), "{conn:?}");
+    }
+
+    // A model that cannot switch is blocked first, even on a good transport.
+    app.device.model = "TB324ZC".into();
+    assert!(!app.adv_nav_can());
+    assert_eq!(
+        app.adv_nav_block_reason().as_deref(),
+        Some(app.t("adv_rpmb_region_unavailable"))
+    );
+}
+
+#[test]
+fn region_convert_gating_is_unchanged() {
+    let mut w = AdvWizard::default();
+    w.open(AdvAction::RegionConvert);
+    assert_eq!(
+        w.steps(),
+        &[
+            AdvStep::Source,
+            AdvStep::RegionTarget,
+            AdvStep::Confirm,
+            AdvStep::Execute
+        ]
+    );
+    assert!(!w.can_next());
+    w.region_target = Some(DeviceRegion::Prc);
+    assert!(!w.can_next(), "a target alone does not satisfy step 0");
+    w.file_path = Some("boot.img".into());
+    assert!(w.can_next());
+    w.next();
+    assert_eq!(w.step, AdvStep::RegionTarget);
+    assert!(w.can_next());
+    w.region_target = None;
+    assert!(!w.can_next());
+}
+
+#[test]
 fn advanced_menu_taxonomy_matches_avb_image_reclass() {
     let section = |key: &str| {
         ADV_SECTIONS
@@ -1270,7 +1373,11 @@ fn advanced_menu_taxonomy_matches_avb_image_reclass() {
 
     assert_eq!(
         section("adv_section_region_patch"),
-        &[AdvAction::RegionConvert, AdvAction::PatchDevinfo]
+        &[
+            AdvAction::RegionConvert,
+            AdvAction::PatchDevinfo,
+            AdvAction::RpmbRegion,
+        ]
     );
     assert!(
         ADV_SECTIONS

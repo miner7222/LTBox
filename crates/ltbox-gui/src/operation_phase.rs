@@ -60,6 +60,7 @@ pub(crate) enum OperationPhaseKind {
     PatchArb,
     RebuildVbmeta,
     KonaBess,
+    RpmbRegion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +94,8 @@ impl OperationPhaseKind {
             | Self::OfflineConvertXml
             | Self::RegionConversion
             | Self::PatchArb
-            | Self::RebuildVbmeta => None,
+            | Self::RebuildVbmeta
+            | Self::RpmbRegion => None,
         }
     }
 
@@ -143,7 +145,7 @@ impl OperationPhaseKind {
             | (Self::DumpPhysical, 0..=3)
             | (Self::KonaBess, 1..=5) => Edl,
             (Self::Root, 7) | (Self::SysUpdateDisable | Self::SysUpdateEnable, _) => Adb,
-            (Self::DetectArb, 0..=1) => Fastboot,
+            (Self::DetectArb | Self::RpmbRegion, 0..=1) => Fastboot,
             (Self::BootRecovery | Self::KonaBess, 0) => Current,
             (Self::Flash, 8)
             | (Self::Root, 6)
@@ -188,6 +190,7 @@ impl OperationPhaseKind {
             Self::PatchArb,
             Self::RebuildVbmeta,
             Self::KonaBess,
+            Self::RpmbRegion,
         ]
     }
 
@@ -334,6 +337,11 @@ impl OperationPhaseKind {
                 "op_konabess_phase_rebuild",
                 "op_konabess_phase_flash",
                 "op_phase_reboot_system",
+            ],
+            Self::RpmbRegion => &[
+                "op_arb_phase_fastboot",
+                "op_rpmb_region_phase_apply",
+                "op_rpmb_region_phase_restore",
             ],
         }
     }

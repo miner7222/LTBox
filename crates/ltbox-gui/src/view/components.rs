@@ -892,16 +892,34 @@ pub(crate) fn adv_grid_btn<'a>(
     label: &str,
     desc: &str,
     height: f32,
+    enabled: bool,
 ) -> Element<'a, Message> {
     // Inner container: border-only via `sel_card_style`. An opaque
     // background, as `theme::surface_card_style` paints, would sit on top
     // of the button's hover fill and swallow the highlight, making the
     // grid feel dead on hover.
-    let writes = item.writes_to_device();
+    // A card the connected model cannot use keeps its geometry but drops the
+    // error accent and every interaction; text and glyph use the outline tone.
+    let writes = item.writes_to_device() && enabled;
     let foreground = move |t: &Theme| {
         let p = pal_of(t);
         iced::widget::text::Style {
-            color: Some(if writes { p.error } else { p.on_surface }),
+            color: Some(if !enabled {
+                p.outline
+            } else if writes {
+                p.error
+            } else {
+                p.on_surface
+            }),
+        }
+    };
+    let description = move |t: &Theme| {
+        if enabled {
+            muted_style(t)
+        } else {
+            iced::widget::text::Style {
+                color: Some(pal_of(t).outline),
+            }
         }
     };
     let title = text(label.to_string())
@@ -910,7 +928,7 @@ pub(crate) fn adv_grid_btn<'a>(
         .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
         .style(foreground);
     // The alert glyph marks a device write without relying on the red alone.
-    let title: Element<'a, Message> = if writes {
+    let title: Element<'a, Message> = if item.writes_to_device() {
         row![title, icon::banner_error().size(14).style(foreground)]
             .spacing(6)
             .align_y(iced::Alignment::Start)
@@ -925,7 +943,7 @@ pub(crate) fn adv_grid_btn<'a>(
             .line_height(15.0 / 11.0)
             .width(Length::Fill)
             .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
-            .style(muted_style),
+            .style(description),
     ]
     .spacing(5.0)
     .width(Length::Fill);
@@ -938,7 +956,7 @@ pub(crate) fn adv_grid_btn<'a>(
         .style(move |t: &Theme| sel_card_style_for(t, false, writes));
 
     button(content)
-        .on_press(Message::Adv(AdvMsg::AdvConfirm(item)))
+        .on_press_maybe(enabled.then_some(Message::Adv(AdvMsg::AdvConfirm(item))))
         .padding(0)
         .width(Length::Fill)
         .style(move |t: &Theme, status| sel_card_btn_style_for(t, status, false, writes))

@@ -25,6 +25,8 @@ pub enum FastbootError {
     Selection(String),
     #[error("Command failed: {0}")]
     CommandFailed(String),
+    #[error("Invalid fastboot command: {0}")]
+    InvalidCommand(String),
 }
 
 type Result<T> = std::result::Result<T, FastbootError>;
@@ -32,6 +34,9 @@ type Result<T> = std::result::Result<T, FastbootError>;
 const FASTBOOT_USB_CLASS: u8 = 0xFF;
 const FASTBOOT_USB_SUBCLASS: u8 = 0x42;
 const FASTBOOT_USB_PROTOCOL: u8 = 0x03;
+
+/// The fastboot protocol caps one command packet at 64 bytes.
+const FASTBOOT_MAX_COMMAND_LEN: usize = 64;
 
 const WAIT_SLEEP: Duration = Duration::from_secs(2);
 /// One bulk transfer. A wedged bootloader or half-detached cable must not
@@ -351,6 +356,33 @@ impl FastbootDevice {
         self.command("reboot-fastboot").map(|_| ())
     }
 
+    /// Send `oem <args>` and return the OKAY payload. A FAIL answer is
+    /// `FastbootError::CommandFailed` carrying the bootloader's text.
+    pub fn oem(&mut self, args: &str) -> Result<String> {
+        let cmd = oem_command(args)?;
+        self.bulk_write(cmd.as_bytes().to_vec())?;
+
+        // Unlike `command`, only OKAY completes an oem command: a DATA answer
+        // would open a download phase this caller never serves.
+        let deadline = std::time::Instant::now() + COMMAND_DEADLINE;
+        loop {
+            check_deadline(deadline, &cmd)?;
+            let data = self.bulk_read()?;
+            match classify_packet(&data)? {
+                Packet::Okay(payload) => return Ok(payload.to_string()),
+                Packet::Fail(payload) => {
+                    return Err(FastbootError::CommandFailed(payload.to_string()));
+                }
+                Packet::Data(payload) => {
+                    return Err(FastbootError::CommandFailed(format!(
+                        "unexpected DATA response: {payload}"
+                    )));
+                }
+                Packet::Info(_) | Packet::Text(_) => continue,
+            }
+        }
+    }
+
     /// Whether this endpoint is fastbootd rather than the bootloader's
     /// own fastboot. Both enumerate identically, so only `is-userspace`
     /// separates them; a bootloader that predates fastbootd does not know
@@ -439,6 +471,30 @@ fn check_deadline(deadline: std::time::Instant, cmd: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Build `oem <args>` after checking it can be sent as one fastboot command:
+/// non-blank, free of ASCII control characters and within the protocol's
+/// 64-byte command limit. Nothing is written to USB before this passes.
+fn oem_command(args: &str) -> Result<String> {
+    if args.trim().is_empty() {
+        return Err(FastbootError::InvalidCommand(
+            "oem arguments are empty".into(),
+        ));
+    }
+    if args.chars().any(char::is_control) {
+        return Err(FastbootError::InvalidCommand(
+            "oem arguments contain a control character".into(),
+        ));
+    }
+    let cmd = format!("oem {args}");
+    if cmd.len() > FASTBOOT_MAX_COMMAND_LEN {
+        return Err(FastbootError::InvalidCommand(format!(
+            "oem command is {} bytes, over the {FASTBOOT_MAX_COMMAND_LEN}-byte fastboot limit",
+            cmd.len()
+        )));
+    }
+    Ok(cmd)
 }
 
 fn is_fastboot_interface(class: u8, subclass: u8, protocol: u8) -> bool {
@@ -689,6 +745,22 @@ pub(crate) fn parse_hwboardid_ram_storage(val: &str) -> Option<(String, String)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oem_command_validates_before_anything_is_sent() {
+        assert_eq!(
+            oem_command("unlock-region ROW").unwrap(),
+            "oem unlock-region ROW"
+        );
+        // "oem " is 4 bytes, so 60 bytes of arguments is exactly the limit.
+        assert_eq!(oem_command(&"a".repeat(60)).unwrap().len(), 64);
+        for bad in ["", "  ", "a\nb", "a\rb", "a\0b", "a\x7fb", &"a".repeat(61)] {
+            assert!(
+                matches!(oem_command(bad), Err(FastbootError::InvalidCommand(_))),
+                "{bad:?}"
+            );
+        }
+    }
 
     #[derive(Debug, PartialEq, Eq)]
     struct TestCandidate {

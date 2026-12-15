@@ -94,6 +94,7 @@ pub(crate) use workers::flash::*;
 pub(crate) use workers::konabess::*;
 pub(crate) use workers::reboot::*;
 pub(crate) use workers::root::*;
+pub(crate) use workers::rpmb_region::*;
 pub(crate) use workers::sysupdate::*;
 pub(crate) use workers::transfer::*;
 pub(crate) use workers::unroot::*;

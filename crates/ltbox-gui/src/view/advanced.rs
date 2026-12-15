@@ -51,6 +51,7 @@ impl App {
                         self.t(item.label_key()),
                         self.t(item.desc_key()),
                         height,
+                        item.model_supports(self.model_capabilities()),
                     ));
                 }
                 for _ in chunk.len()..columns {
@@ -94,6 +95,24 @@ impl App {
         (needs_system, system_ok, loader_ok)
     }
 
+    /// Start of Change RPMB Region: the transport check only applies there.
+    fn adv_nav_rpmb_start(&self) -> bool {
+        self.adv_wizard.is_confirm_step() && self.adv_wizard.is_rpmb_region()
+    }
+
+    fn adv_nav_rpmb_model_ok(&self) -> bool {
+        self.adv_wizard
+            .action
+            .is_none_or(|action| action.model_supports(self.model_capabilities()))
+    }
+
+    fn adv_nav_rpmb_transport_ok(&self) -> bool {
+        matches!(
+            self.device.connection,
+            ConnectionStatus::Adb | ConnectionStatus::Fastboot
+        )
+    }
+
     fn adv_nav_detect_arb_step0(&self) -> bool {
         matches!(self.adv_wizard.action, Some(AdvAction::DetectArb))
             && self.adv_wizard.step == AdvStep::Source
@@ -114,6 +133,8 @@ impl App {
             && (!is_start || !needs_device || self.device_reachable())
             && (!needs_system || system_ok)
             && loader_ok
+            && (!self.adv_nav_rpmb_start()
+                || (self.adv_nav_rpmb_model_ok() && self.adv_nav_rpmb_transport_ok()))
     }
 
     /// Why the Advanced footer is disabled: Change Country's ADB / loader-fit
@@ -123,7 +144,11 @@ impl App {
         let detect_arb_step0 = self.adv_nav_detect_arb_step0();
         let is_start = self.adv_wizard.is_confirm_step() || detect_arb_step0;
         let (needs_system, system_ok, loader_ok) = self.adv_nav_system_gate(is_start);
-        if needs_system && !system_ok {
+        if self.adv_nav_rpmb_start() && !self.adv_nav_rpmb_model_ok() {
+            Some(self.t("adv_rpmb_region_unavailable").to_string())
+        } else if self.adv_nav_rpmb_start() && !self.adv_nav_rpmb_transport_ok() {
+            Some(self.t("adv_rpmb_region_needs_adb_or_fastboot").to_string())
+        } else if needs_system && !system_ok {
             Some(self.t("adv_country_needs_system").to_string())
         } else if needs_system && !loader_ok {
             Some(self.t("loader_model_mismatch_tooltip").to_string())
@@ -221,7 +246,12 @@ impl App {
         let body = if shared_exec {
             body
         } else {
-            if detect_arb_loader || (!is_confirm && self.adv_wizard.is_first_step()) {
+            // Change RPMB Region's first step is the target card, not a picker.
+            if detect_arb_loader
+                || (!is_confirm
+                    && self.adv_wizard.is_first_step()
+                    && !self.adv_wizard.is_rpmb_region())
+            {
                 self.wizard_picker_step(step_title, body)
             } else {
                 wizard_step_body(step_title, body)
@@ -324,9 +354,14 @@ impl App {
         } else if self.adv_wizard.needs_region_target()
             && self.adv_wizard.step == AdvStep::RegionTarget
         {
+            let subtitle_key = if self.adv_wizard.is_rpmb_region() {
+                "adv_rpmb_region_target_subtitle"
+            } else {
+                "adv_region_target_subtitle"
+            };
             (
                 self.t("adv_region_target_title").to_string(),
-                self.t("adv_region_target_subtitle").to_string(),
+                self.t(subtitle_key).to_string(),
             )
         } else {
             let subtitle = if matches!(action, AdvAction::DetectArb | AdvAction::PatchDevinfo) {
@@ -511,6 +546,13 @@ impl App {
             ));
             grid_rows.push(self.confirm_device_row());
         }
+        let is_rpmb = self.adv_wizard.is_rpmb_region();
+        if is_rpmb {
+            notices.push(confirm_effect_line(
+                self.t("adv_rpmb_region_confirm_effect").to_string(),
+            ));
+            grid_rows.push(self.confirm_device_row());
+        }
         if !self.adv_nav_can() {
             notices.extend(self.start_block_notices(self.adv_nav_block_reason()));
         }
@@ -528,6 +570,10 @@ impl App {
                 self.t("adv_confirm_region_target"),
                 &label,
             ));
+        }
+        if is_rpmb {
+            // Nothing is read from disk: no source/path row.
+            return self.confirm_step_frame(notices, grid_rows, vec![]);
         }
         if matches!(self.adv_wizard.action, Some(AdvAction::PatchArb))
             && let Some(targets) = self.adv_wizard.arb_targets

@@ -212,7 +212,8 @@ pub(crate) fn advanced_file_worker(
         | AdvAction::DumpPartitions
         | AdvAction::FlashPhysical
         | AdvAction::DumpPhysical
-        | AdvAction::SimpleFlash => {
+        | AdvAction::SimpleFlash
+        | AdvAction::RpmbRegion => {
             live_tr!("Advanced", "live_advanced_use_dedicated");
         }
         AdvAction::RegionConvert => {
