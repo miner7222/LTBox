@@ -48,9 +48,7 @@ pub(super) fn download_magisk_release_apk(
     Ok(tag)
 }
 
-/// Download outer nightly ZIP → extract → move inner `.apk` onto `dst_apk`.
-/// `rename` falls back to `copy` for cross-volume moves under WSL.
-#[allow(clippy::too_many_arguments)]
+/// Download a nightly artifact and stage its manager APK onto `dst_apk`.
 pub(super) fn fetch_nightly_apk_outer_zip(
     log_tag: &str,
     repo: &str,
@@ -59,19 +57,44 @@ pub(super) fn fetch_nightly_apk_outer_zip(
     work_dir: &Path,
     dst_apk: &Path,
 ) -> Result<()> {
-    let artifact_name = &artifact.name;
     let outer_zip_path = work_dir.join(format!("{staging_name}.zip"));
     download_nightly_artifact(repo, artifact, &outer_zip_path)?;
+    stage_nightly_apk(
+        repo,
+        &artifact.name,
+        &outer_zip_path,
+        &work_dir.join(staging_name),
+        dst_apk,
+    )?;
+    ltbox_core::live!(
+        "[{log_tag}] {}",
+        tr_args!("log_staged_nightly_apk", path = dst_apk.display())
+    );
+    Ok(())
+}
 
-    let staging = work_dir.join(staging_name);
+/// Move the manager APK of a downloaded artifact onto `dst_apk`: the inner
+/// `.apk` of a ZIP bundle, or the artifact itself when the workflow uploaded
+/// the APK unwrapped (`archive: false`, Magisk since December 2026).
+/// `rename` falls back to `copy` for cross-volume moves under WSL.
+fn stage_nightly_apk(
+    repo: &str,
+    artifact_name: &str,
+    outer_zip_path: &Path,
+    staging: &Path,
+    dst_apk: &Path,
+) -> Result<()> {
+    let raw_apk;
     if staging.exists() {
-        fs::remove_dir_all(&staging).ok();
+        fs::remove_dir_all(staging).ok();
     }
-    fs::create_dir_all(&staging)?;
+    fs::create_dir_all(staging)?;
     {
-        let f = fs::File::open(&outer_zip_path)?;
+        let f = fs::File::open(outer_zip_path)?;
         let mut archive = zip::ZipArchive::new(f)
             .map_err(|e| LtboxError::Patch(format!("{repo}: nightly artifact not a zip: {e}")))?;
+        // An APK is a ZIP with its manifest at the root; a bundle never has one.
+        raw_apk = archive.by_name("AndroidManifest.xml").is_ok();
         // Stage only the `.apk` entries, each streamed under a per-entry size cap;
         // `archive.extract` would write every entry unbounded (decompression
         // bomb). `enclosed_name` rejects zip-slip paths.
@@ -109,26 +132,24 @@ pub(super) fn fetch_nightly_apk_outer_zip(
     // their APK under `<artifact>/manager/`, `<arch>/`, or
     // `app-release-arm64-v8a/`, which a flat `read_dir` would miss.
     let mut apk_candidates: Vec<PathBuf> = Vec::new();
-    collect_apks_recursive(&staging, &mut apk_candidates);
+    collect_apks_recursive(staging, &mut apk_candidates);
     if repo == "topjohnwu/Magisk" {
         apk_candidates.retain(|path| magisk_bundle_apk(path));
     }
-    let apk_src = pick_preferred_apk_path(&apk_candidates)
-        .cloned()
-        .ok_or_else(|| {
-            LtboxError::Patch(format!(
+    let apk_src = match pick_preferred_apk_path(&apk_candidates) {
+        Some(inner) => inner.clone(),
+        None if raw_apk => outer_zip_path.to_path_buf(),
+        None => {
+            return Err(LtboxError::Patch(format!(
                 "{repo} nightly artifact {artifact_name}: no .apk found after extract"
-            ))
-        })?;
+            )));
+        }
+    };
 
     if dst_apk.exists() {
         fs::remove_file(dst_apk).ok();
     }
     fs::rename(&apk_src, dst_apk).or_else(|_| fs::copy(&apk_src, dst_apk).map(|_| ()))?;
-    ltbox_core::live!(
-        "[{log_tag}] {}",
-        tr_args!("log_staged_nightly_apk", path = dst_apk.display())
-    );
     Ok(())
 }
 
@@ -219,5 +240,58 @@ mod tests {
             select_magisk_artifact(&names).as_deref(),
             Some("app-release")
         );
+        // Unwrapped uploads are named after the file; debug and test never win.
+        let raw = ["test.apk", "app-debug.apk", "app-release.apk"].map(String::from);
+        assert_eq!(
+            select_magisk_artifact(&raw).as_deref(),
+            Some("app-release.apk")
+        );
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, bytes) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn nightly_artifact_is_staged_from_a_bundle_or_an_unwrapped_apk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (artifact, staging, dst) = (
+            tmp.path().join("a.zip"),
+            tmp.path().join("staging"),
+            tmp.path().join("magisk.apk"),
+        );
+        let repo = "topjohnwu/Magisk";
+
+        // Bundle: the inner release APK is staged, never the stub.
+        write_zip(
+            &artifact,
+            &[
+                ("out/app-release.apk", b"inner"),
+                ("out/stub-release.apk", b"stub"),
+            ],
+        );
+        stage_nightly_apk(repo, "sha", &artifact, &staging, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"inner");
+
+        // Unwrapped upload: the artifact is the APK, byte for byte.
+        write_zip(
+            &artifact,
+            &[("AndroidManifest.xml", b"m"), ("classes.dex", b"d")],
+        );
+        let raw = fs::read(&artifact).unwrap();
+        stage_nightly_apk(repo, "app-release.apk", &artifact, &staging, &dst).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), raw);
+
+        // Neither: still a hard error, never a silently staged archive.
+        write_zip(&artifact, &[("mapping.txt", b"x")]);
+        let error = stage_nightly_apk(repo, "mappings", &artifact, &staging, &dst).unwrap_err();
+        assert!(error.to_string().contains("no .apk found"));
     }
 }
