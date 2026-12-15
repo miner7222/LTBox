@@ -1,4 +1,4 @@
-//! APatch / FolkPatch payload download (Stable + Nightly) and
+//! APatch payload download (Stable + Nightly) and
 //! `assets/kpimg` extraction from the staged APK.
 
 use std::path::Path;
@@ -12,7 +12,7 @@ use ltbox_core::{LtboxError, Result, live_tr};
 use super::magisk::fetch_nightly_apk_outer_zip;
 use super::{RootProvider, provider_repo, resolve_nightly_run};
 
-/// Pull `assets/kpimg` out of a staged APatch/FolkPatch APK into `work_dir/kpimg`.
+/// Pull `assets/kpimg` out of a staged APatch APK into `work_dir/kpimg`.
 fn extract_kpimg_from_apk(repo: &str, apk_path: &Path, work_dir: &Path) -> Result<()> {
     let kpimg_dst = work_dir.join("kpimg");
     let f = fs::File::open(apk_path)?;
@@ -36,7 +36,7 @@ fn extract_kpimg_from_apk(repo: &str, apk_path: &Path, work_dir: &Path) -> Resul
     Ok(())
 }
 
-/// Fetch APatch/FolkPatch Stable APK → stash at `work_dir/apatch.apk`,
+/// Fetch APatch Stable APK → stash at `work_dir/apatch.apk`,
 /// extract `assets/kpimg` → `work_dir/kpimg`.
 pub fn download_apatch_payload(provider: RootProvider, work_dir: &Path) -> Result<String> {
     download_apatch_release_payload(provider, None, work_dir)
@@ -72,7 +72,7 @@ pub(super) fn download_apatch_release_payload(
     Ok(tag)
 }
 
-/// Fetch APatch/FolkPatch Nightly APK via `nightly.link` → extract kpimg.
+/// Fetch APatch Nightly APK via `nightly.link` → extract kpimg.
 /// `manual_run_id = None` → latest successful run on provider's workflow.
 pub fn download_apatch_payload_nightly(
     provider: RootProvider,
@@ -124,7 +124,6 @@ pub(super) fn select_apatch_nightly_artifact(
 ) -> Option<&str> {
     let prefix = match provider {
         RootProvider::APatch => "apatch",
-        RootProvider::FolkPatch => "folkpatch",
         _ => return None,
     };
     names
@@ -178,19 +177,15 @@ mod artifact_tests {
             select_apatch_nightly_artifact(RootProvider::APatch, &names[..1]),
             None
         );
+        let hashed = ["apatch-debug-155eb044", "apatch-release-155eb044"].map(String::from);
         assert_eq!(
-            select_apatch_nightly_artifact(RootProvider::FolkPatch, &names),
-            None
+            select_apatch_nightly_artifact(RootProvider::APatch, &hashed),
+            Some("apatch-release-155eb044")
         );
-        let hashed = ["folkpatch-debug-155eb044", "folkpatch-release-155eb044"].map(String::from);
+        let names = ["mappings", "APatch.apk.zip"].map(String::from);
         assert_eq!(
-            select_apatch_nightly_artifact(RootProvider::FolkPatch, &hashed),
-            Some("folkpatch-release-155eb044")
-        );
-        let names = ["mappings", "FolkPatch.apk.zip"].map(String::from);
-        assert_eq!(
-            select_apatch_nightly_artifact(RootProvider::FolkPatch, &names),
-            Some("FolkPatch.apk.zip")
+            select_apatch_nightly_artifact(RootProvider::APatch, &names),
+            Some("APatch.apk.zip")
         );
     }
 }

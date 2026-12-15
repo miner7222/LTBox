@@ -22,13 +22,12 @@ use super::RootProvider;
 /// against `.apk` asset names (e.g. `KernelSU_v3.2.4_32457-release.apk`).
 ///
 /// Spoofed variants go first so providers that ship both `-spoofed` and
-/// non-spoofed release APKs (KernelSU-Next, SukiSU) land on the spoofed one.
+/// non-spoofed release APKs (KernelSU-Next) land on the spoofed one.
 /// Release lists can include prereleases.
 pub(super) fn ksu_manager_stable_preferences(provider: RootProvider) -> &'static [&'static str] {
     match provider {
         RootProvider::KernelSU => &["-release.apk"],
         RootProvider::KernelSUNext => &["-spoofed", "-release.apk"],
-        RootProvider::SukiSU => &["-spoofed", "-release.apk", "_releases.apk"],
         // Device ABI, not host ABI: LTBox targets ARM64 Android devices.
         RootProvider::BakaSU => &["-arm64-v8a-release.apk", "-universal-release.apk"],
         _ => &[],
@@ -43,8 +42,6 @@ pub(super) fn ksu_manager_nightly_preferences(provider: RootProvider) -> &'stati
         RootProvider::KernelSU => &["manager"],
         // Prefer the spoofed manager for Play Integrity / Widevine preservation.
         RootProvider::KernelSUNext => &["manager-spoofed", "manager"],
-        // Spoofed first, as above; `manager` is picked when a run has no spoofed one.
-        RootProvider::SukiSU => &["manager-spoofed", "manager"],
         // BakaSU emits four variants; order is release before debug, spoofed
         // before plain.
         RootProvider::BakaSU => &[
@@ -274,19 +271,6 @@ mod tests {
         );
         assets.remove(1);
         assert!(select_manager_asset(&assets, preferences).is_none());
-    }
-
-    #[test]
-    fn sukisu_plural_release_suffix_is_selected() {
-        use super::{RootProvider, ksu_manager_stable_preferences};
-        let assets = vec![("SukiSU_v4.2.0_40900_releases.apk".into(), "url".into())];
-        assert!(
-            select_manager_asset(
-                &assets,
-                ksu_manager_stable_preferences(RootProvider::SukiSU)
-            )
-            .is_some()
-        );
     }
 
     #[test]

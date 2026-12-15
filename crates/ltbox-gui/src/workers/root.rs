@@ -224,10 +224,8 @@ pub(crate) fn root_worker(
             Provider::KernelSULocal => RootProvider::KernelSULocal,
             Provider::KernelSU => RootProvider::KernelSU,
             Provider::KernelSUNext => RootProvider::KernelSUNext,
-            Provider::SukiSU => RootProvider::SukiSU,
             Provider::BakaSU => RootProvider::BakaSU,
             Provider::APatch => RootProvider::APatch,
-            Provider::FolkPatch => RootProvider::FolkPatch,
         }
     };
     let pipe_version = match version {

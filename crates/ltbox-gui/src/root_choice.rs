@@ -35,11 +35,10 @@ impl Family {
             Self::KernelSU => &[
                 Provider::KernelSU,
                 Provider::KernelSUNext,
-                Provider::SukiSU,
                 Provider::BakaSU,
                 Provider::KernelSULocal,
             ],
-            Self::APatch => &[Provider::APatch, Provider::FolkPatch],
+            Self::APatch => &[Provider::APatch],
             Self::Skroot => &[],
         }
     }
@@ -51,10 +50,8 @@ pub(crate) enum Provider {
     KernelSULocal,
     KernelSU,
     KernelSUNext,
-    SukiSU,
     BakaSU,
     APatch,
-    FolkPatch,
 }
 impl Provider {
     pub(crate) fn label_key(&self) -> &'static str {
@@ -63,10 +60,8 @@ impl Provider {
             Self::MagiskForks | Self::KernelSULocal => "provider_magisk_forks",
             Self::KernelSU => "provider_ksu",
             Self::KernelSUNext => "provider_ksu_next",
-            Self::SukiSU => "provider_sukisu",
             Self::BakaSU => "provider_bakasu",
             Self::APatch => "provider_apatch",
-            Self::FolkPatch => "provider_folkpatch",
         }
     }
     pub(crate) fn desc_key(&self) -> Option<&'static str> {
@@ -76,10 +71,8 @@ impl Provider {
             Self::KernelSULocal => Some("provider_ksu_local_desc"),
             Self::KernelSU => Some("provider_ksu_desc"),
             Self::KernelSUNext => Some("provider_ksu_next_desc"),
-            Self::SukiSU => Some("provider_sukisu_desc"),
             Self::BakaSU => Some("provider_bakasu_desc"),
             Self::APatch => Some("provider_apatch_desc"),
-            Self::FolkPatch => Some("provider_folkpatch_desc"),
         }
     }
 }

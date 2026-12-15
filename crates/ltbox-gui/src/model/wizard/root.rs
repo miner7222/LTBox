@@ -5,7 +5,8 @@ use super::*;
 /// Root wizard screens. Each route in [`Wizard::steps`] visits a subset:
 /// `Mode` only for families with modes (SKRoot shows its flavor there), GKI
 /// picks its kernel zip on `Provider`, local providers pick their files on
-/// `Version`, nightly adds `NightlySource`, APatch adds `Kpm`.
+/// `Version`, nightly adds `NightlySource`, APatch adds `Kpm` and, having a
+/// single provider, skips `Provider`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum RootStep {
     #[default]
@@ -160,17 +161,8 @@ impl Wizard for RootWizard {
         }
         let has_modes = self.family.is_some_and(|f| f.has_modes());
         match (self.is_apatch(), has_modes, self.is_nightly()) {
-            (true, _, true) => &[
-                Family,
-                Provider,
-                Version,
-                NightlySource,
-                Kpm,
-                Folder,
-                Confirm,
-                Flash,
-            ],
-            (true, _, false) => &[Family, Provider, Version, Kpm, Folder, Confirm, Flash],
+            (true, _, true) => &[Family, Version, NightlySource, Kpm, Folder, Confirm, Flash],
+            (true, _, false) => &[Family, Version, Kpm, Folder, Confirm, Flash],
             (false, true, true) => &[
                 Family,
                 Mode,

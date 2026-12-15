@@ -77,10 +77,8 @@ pub enum RootProvider {
     KernelSULocal,
     KernelSU,
     KernelSUNext,
-    SukiSU,
     BakaSU,
     APatch,
-    FolkPatch,
     Skroot,
 }
 
@@ -190,10 +188,10 @@ pub struct RootPipelineConfig {
     /// GKI mode → patch `boot.img` via `gki::patch_boot` instead of the
     /// Magisk/KSU ramdisk path.
     pub gki_mode: bool,
-    /// APatch / FolkPatch: `.kpm` modules to embed.
+    /// APatch: `.kpm` modules to embed.
     pub kpm_paths: Vec<PathBuf>,
     /// APatch: empty for default signature/UID auth, or an optional user key
-    /// (8..=63 ASCII alphanumeric). Ignored for FolkPatch.
+    /// (8..=63 ASCII alphanumeric).
     pub superkey: String,
     /// Magisk Forks: user-picked variant APK (forks are local-APK-only).
     pub magisk_forks_apk: Option<PathBuf>,
@@ -234,13 +232,8 @@ pub fn provider_workflow(provider: RootProvider) -> Option<(&'static str, &'stat
         RootProvider::MagiskFork | RootProvider::KernelSULocal => return None,
         RootProvider::KernelSU => ("build-manager.yml", "main"),
         RootProvider::KernelSUNext => ("build-manager-ci.yml", "dev"),
-        // SukiSU-Nova replaced `build-manager.yml` with `ci.yml`. Its runs are
-        // built for a Forgejo runner and currently upload no GitHub artifacts,
-        // so the lookup reports no usable nightly until upstream restores them.
-        RootProvider::SukiSU => ("ci.yml", "main"),
         RootProvider::BakaSU => ("build-manager.yml", "main"),
         RootProvider::APatch => ("build.yml", "main"),
-        RootProvider::FolkPatch => ("build.yml", "main"),
         RootProvider::Skroot => return None,
     })
 }
@@ -252,7 +245,6 @@ pub fn provider_workflow(provider: RootProvider) -> Option<(&'static str, &'stat
 pub fn provider_release_workflows(provider: RootProvider) -> &'static [&'static str] {
     match provider {
         RootProvider::KernelSU | RootProvider::BakaSU => &["release.yml", "build-manager.yml"],
-        RootProvider::SukiSU => &["release.yml", "ci.yml"],
         RootProvider::KernelSUNext => &["release.yml", "build-manager-ci.yml"],
         _ => &[],
     }
@@ -263,7 +255,7 @@ pub fn provider_has_nightly_manager(
     provider: RootProvider,
     artifacts: &[ltbox_core::github::WorkflowArtifact],
 ) -> bool {
-    if matches!(provider, RootProvider::APatch | RootProvider::FolkPatch) {
+    if provider == RootProvider::APatch {
         let names: Vec<_> = artifacts
             .iter()
             .map(|artifact| artifact.name.clone())
@@ -461,13 +453,10 @@ pub fn provider_repo(provider: RootProvider) -> Option<&'static str> {
         // The old `rifsxd/KernelSU-Next` slug redirects, but its release assets
         // aren't mirrored there.
         RootProvider::KernelSUNext => "KernelSU-Next/KernelSU-Next",
-        // The old `SukiSU-Ultra/SukiSU-Ultra` and `ReSukiSU/ReSukiSU` slugs
-        // redirect on GitHub but not on nightly.link, so artifact downloads
-        // need the current ones.
-        RootProvider::SukiSU => "SukiSU-Nova/SukiSU-Nova",
+        // The old `ReSukiSU/ReSukiSU` slug redirects on GitHub but not on
+        // nightly.link, so artifact downloads need the current one.
         RootProvider::BakaSU => "Baka-SU/BakaSU",
         RootProvider::APatch => "bmax121/APatch",
-        RootProvider::FolkPatch => "LyraVoid/FolkPatch",
         RootProvider::Skroot => "abcz316/SKRoot-linuxKernelRoot",
     })
 }
@@ -697,19 +686,14 @@ pub fn build_patched_artifacts(
                 )
             }
             RootFamily::APatch => {
-                let folkpatch = cfg.provider == RootProvider::FolkPatch;
                 live_tr!(
                     "APatch",
                     "log_apatch_patching_boot",
                     kpm_count = cfg.kpm_paths.len(),
-                    superkey_len = if folkpatch { 0 } else { cfg.superkey.len() }
+                    superkey_len = cfg.superkey.len()
                 );
                 (
-                    if folkpatch {
-                        crate::apatch::patch_folkpatch_boot(&cfg.work_dir, &cfg.kpm_paths)?
-                    } else {
-                        crate::apatch::patch_boot(&cfg.work_dir, &cfg.kpm_paths, &cfg.superkey)?
-                    },
+                    crate::apatch::patch_boot(&cfg.work_dir, &cfg.kpm_paths, &cfg.superkey)?,
                     None,
                 )
             }
@@ -905,8 +889,8 @@ mod root_target_tests {
     #[test]
     fn nightly_url_uses_the_artifact_id() {
         assert_eq!(
-            nightly_artifact_url("LyraVoid/FolkPatch", 11302121949),
-            "https://nightly.link/LyraVoid/FolkPatch/actions/artifacts/11302121949.zip"
+            nightly_artifact_url("bmax121/APatch", 11302121949),
+            "https://nightly.link/bmax121/APatch/actions/artifacts/11302121949.zip"
         );
         let artifact = ltbox_core::github::WorkflowArtifact {
             id: 7,
@@ -1069,10 +1053,8 @@ mod root_target_tests {
             (RootProvider::Magisk, RootFamily::Magisk),
             (RootProvider::KernelSU, RootFamily::KernelSU),
             (RootProvider::KernelSUNext, RootFamily::KernelSU),
-            (RootProvider::SukiSU, RootFamily::KernelSU),
             (RootProvider::BakaSU, RootFamily::KernelSU),
             (RootProvider::APatch, RootFamily::APatch),
-            (RootProvider::FolkPatch, RootFamily::APatch),
             (RootProvider::Skroot, RootFamily::Skroot),
         ];
         let mut failures = Vec::new();

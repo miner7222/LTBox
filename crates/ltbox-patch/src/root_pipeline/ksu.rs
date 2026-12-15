@@ -1,4 +1,4 @@
-//! KernelSU-family (KernelSU / KSU-Next / SukiSU / BakaSU) manager APK,
+//! KernelSU-family (KernelSU / KSU-Next / BakaSU) manager APK,
 //! kernel `.ko`, and `ksuinit` payload acquisition.
 //!
 //! Also hosts [`stage_root_manager_apk`], the manager-APK entry point for
@@ -1227,7 +1227,7 @@ mod tests {
 
     #[test]
     fn ksu_nightly_artifact_selection_picks_new_lkm_naming() {
-        // Real artifact list emitted by KernelSU / KSU-Next / SukiSU /
+        // Real artifact list emitted by KernelSU / KSU-Next /
         // BakaSU nightlies — bare `<branch>-<kver>-lkm` wrapper, distinct
         // from the legacy `*_kernelsu.ko` filename this matcher also accepts.
         let artifacts = vec![
@@ -1747,7 +1747,6 @@ mod tests {
         for provider in [
             RootProvider::KernelSU,
             RootProvider::KernelSUNext,
-            RootProvider::SukiSU,
             RootProvider::BakaSU,
         ] {
             let workflows = crate::root_pipeline::provider_release_workflows(provider);
@@ -1759,7 +1758,6 @@ mod tests {
         for provider in [
             RootProvider::Magisk,
             RootProvider::APatch,
-            RootProvider::FolkPatch,
             RootProvider::Skroot,
         ] {
             assert!(crate::root_pipeline::provider_release_workflows(provider).is_empty());
@@ -1804,7 +1802,6 @@ mod tests {
         let providers: &[(RootProvider, &str)] = &[
             (RootProvider::KernelSU, "tiann/KernelSU"),
             (RootProvider::KernelSUNext, "KernelSU-Next/KernelSU-Next"),
-            (RootProvider::SukiSU, "SukiSU-Nova/SukiSU-Nova"),
             (RootProvider::BakaSU, "Baka-SU/BakaSU"),
         ];
 
@@ -1884,7 +1881,6 @@ mod tests {
         let providers: &[(RootProvider, &str)] = &[
             (RootProvider::KernelSU, "tiann/KernelSU"),
             (RootProvider::KernelSUNext, "KernelSU-Next/KernelSU-Next"),
-            (RootProvider::SukiSU, "SukiSU-Nova/SukiSU-Nova"),
         ];
 
         let mut report: Vec<(String, String)> = Vec::new();
@@ -1946,7 +1942,6 @@ mod tests {
         let providers: &[(RootProvider, &str)] = &[
             (RootProvider::KernelSU, "tiann/KernelSU"),
             (RootProvider::KernelSUNext, "KernelSU-Next/KernelSU-Next"),
-            (RootProvider::SukiSU, "SukiSU-Nova/SukiSU-Nova"),
             (RootProvider::BakaSU, "Baka-SU/BakaSU"),
         ];
 

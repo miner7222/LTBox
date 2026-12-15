@@ -1,4 +1,4 @@
-//! APatch / FolkPatch kernel patching via kptools-rs library.
+//! APatch kernel patching via kptools-rs library.
 //!
 //! Calls the kptools library directly (unpack, patch, repack) inside `work_dir`.
 
@@ -40,14 +40,6 @@ pub fn patch_boot(work_dir: &Path, kpm_paths: &[PathBuf], superkey: &str) -> Res
     }
     validate_superkey(superkey)?;
     patch_boot_impl(work_dir, kpm_paths, superkey, false)
-}
-
-/// Match FolkPatch's manager and `boot_patch.sh`: its default key `su` is only
-/// a placeholder for signed-manager/UID authorization, so `-S` is omitted and
-/// the kernel keeps a zero key hash. Writing `-S su` (FolkPatch before upstream
-/// 5259dd44) would let any app authenticate with the fixed key "su".
-pub fn patch_folkpatch_boot(work_dir: &Path, kpm_paths: &[PathBuf]) -> Result<PathBuf> {
-    patch_boot_impl(work_dir, kpm_paths, "", true)
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -259,13 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn folkpatch_default_auth_reaches_boot_processing() {
-        let tmp = tempfile::tempdir().unwrap();
-        let err = patch_folkpatch_boot(tmp.path(), &[]).unwrap_err();
-        assert!(err.to_string().contains("missing boot.img"));
-    }
-
-    #[test]
     fn apatch_default_auth_reaches_boot_processing() {
         let tmp = tempfile::tempdir().unwrap();
         let err = patch_boot(tmp.path(), &[], "").unwrap_err();
@@ -290,35 +275,6 @@ mod tests {
         assert!(
             actual == expected,
             "APatch boot differs from upstream without -S"
-        );
-    }
-
-    /// Compare the actual library path to upstream FolkPatch 115404+ `boot_patch.sh`
-    /// with its default key, which omits `-S`. Fixtures are external: pristine boot,
-    /// FolkPatch kpimg, and upstream boot output; an output made with `-S su`
-    /// (FolkPatch before 5259dd44) is stale and must fail.
-    #[test]
-    #[ignore = "needs LTBOX_TEST_PRISTINE_BOOT_IMG, LTBOX_TEST_FOLKPATCH_KPIMG, LTBOX_TEST_FOLKPATCH_EXPECTED_BOOT"]
-    fn folkpatch_boot_matches_upstream() {
-        let fixture = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
-        let tmp = tempfile::tempdir().unwrap();
-        fs::copy(
-            fixture("LTBOX_TEST_PRISTINE_BOOT_IMG"),
-            tmp.path().join("boot.img"),
-        )
-        .unwrap();
-        fs::copy(
-            fixture("LTBOX_TEST_FOLKPATCH_KPIMG"),
-            tmp.path().join("kpimg"),
-        )
-        .unwrap();
-        let output = patch_folkpatch_boot(tmp.path(), &[]).unwrap();
-        let expected = fs::read(fixture("LTBOX_TEST_FOLKPATCH_EXPECTED_BOOT")).unwrap();
-        let actual = fs::read(output).unwrap();
-        assert_eq!(actual.len(), expected.len(), "boot image sizes differ");
-        assert!(
-            actual == expected,
-            "FolkPatch boot differs from upstream without -S"
         );
     }
 

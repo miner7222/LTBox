@@ -16,9 +16,14 @@ impl App {
             .family
             .map(|f| self.t(f.label_key()).to_string())
             .unwrap_or_else(|| "?".to_string());
-        match self.root.provider {
-            Some(provider) => format!("{family} · {}", self.t(provider.label_key())),
-            None => family,
+        match self
+            .root
+            .provider
+            .map(|provider| self.t(provider.label_key()))
+        {
+            // A single-provider family carries the provider's own name.
+            Some(provider) if provider != family => format!("{family} · {provider}"),
+            _ => family,
         }
     }
 
@@ -32,7 +37,11 @@ impl App {
                     return Task::none();
                 }
                 self.root.family = Some(f);
-                self.root.provider = None;
+                // A family with one provider has no Provider step to pick it on.
+                self.root.provider = match f.providers() {
+                    [only] => Some(*only),
+                    _ => None,
+                };
                 self.root.mode = None;
                 self.root.skroot_flavor = None;
                 self.root.version = None;
@@ -188,10 +197,8 @@ impl App {
                         Provider::KernelSULocal => RootProvider::KernelSULocal,
                         Provider::KernelSU => RootProvider::KernelSU,
                         Provider::KernelSUNext => RootProvider::KernelSUNext,
-                        Provider::SukiSU => RootProvider::SukiSU,
                         Provider::BakaSU => RootProvider::BakaSU,
                         Provider::APatch => RootProvider::APatch,
-                        Provider::FolkPatch => RootProvider::FolkPatch,
                     };
                     let nightly = self.root.step == RootStep::NightlySource;
                     let Some(repo) = provider_repo(provider) else {
@@ -636,7 +643,7 @@ mod tests {
                 },
                 ..App::default()
             };
-            for provider in [Provider::APatch, Provider::FolkPatch, Provider::APatch] {
+            for provider in [Provider::APatch, Provider::APatch] {
                 let _ = app.update_root(RootMsg::RootProvider(provider));
                 app.root.step = RootStep::Kpm;
                 let _ = app.update_root(RootMsg::RootNext);
@@ -647,6 +654,23 @@ mod tests {
                 assert_eq!(app.root.step, RootStep::Folder);
             }
         }
+    }
+
+    #[test]
+    fn apatch_family_goes_straight_to_the_release_channel() {
+        let mut app = App::default();
+        let _ = app.update_root(RootMsg::RootFamily(Family::APatch));
+        assert_eq!(app.root.provider, Some(Provider::APatch));
+        assert!(!app.root.steps().contains(&RootStep::Provider));
+        let _ = app.update_root(RootMsg::RootNext);
+        assert_eq!(app.root.step, RootStep::Version);
+        let _ = app.update_root(RootMsg::RootBack);
+        assert_eq!(app.root.step, RootStep::Family);
+        // Families with a real choice still leave it to the Provider step.
+        let _ = app.update_root(RootMsg::RootFamily(Family::Magisk));
+        assert_eq!(app.root.provider, None);
+        let _ = app.update_root(RootMsg::RootNext);
+        assert_eq!(app.root.step, RootStep::Provider);
     }
 
     #[test]
@@ -664,7 +688,7 @@ mod tests {
                 step: RootStep::NightlySource,
                 family: Some(Family::KernelSU),
                 mode: Some(RootMode::Lkm),
-                provider: Some(Provider::SukiSU),
+                provider: Some(Provider::KernelSUNext),
                 version: Some(VerChoice::Nightly),
                 nightly_source: Some(NightlySource::AutoDetect),
                 ..RootWizard::default()
