@@ -456,9 +456,18 @@ impl App {
             Some(self.t("settings_remember_loader_help").to_string()),
             remember_loader_control,
         );
+        let skip_model_check_control = settings_switch(self.skip_model_check, |v| {
+            Message::Settings(SettingsMsg::SetSkipModelCheck(v))
+        });
+        let skip_model_check_row = settings_row_with_help(
+            self.t("settings_skip_model_check").to_string(),
+            self.t("settings_skip_model_check_desc").to_string(),
+            Some(self.t("settings_skip_model_check_help").to_string()),
+            skip_model_check_control,
+        );
         let device_card = settings_card(
             self.t("settings_device_connection_title").to_string(),
-            vec![driver_row, remember_loader_row],
+            vec![driver_row, remember_loader_row, skip_model_check_row],
         );
 
         let backup_path = ltbox_core::app_paths::backup_root().display().to_string();

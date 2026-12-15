@@ -64,6 +64,7 @@ fn check_dumped_root_image(
     fingerprint: &str,
     device_model: &str,
     is_gki_route: bool,
+    skip_model_check: bool,
 ) -> Result<DumpedRootImage, String> {
     use ltbox_core::model::{
         capabilities, fingerprint_capabilities, fingerprint_model_lacking,
@@ -71,6 +72,13 @@ fn check_dumped_root_image(
     };
     if !fingerprint_names_known_model(fingerprint) {
         let Some(model) = known_model(device_model) else {
+            if skip_model_check {
+                // Nothing names a model: the generic profile, not an abort.
+                return Ok(DumpedRootImage {
+                    uses_gbl: capabilities(device_model).root_uses_gbl,
+                    unidentified_as: None,
+                });
+            }
             return Err(tr_args!(
                 "live_rescue_model_mismatch_abort",
                 device = device_model,
@@ -92,7 +100,7 @@ fn check_dumped_root_image(
     if is_gki_route && fingerprint_capabilities(fingerprint).any(|c| !c.gki_root) {
         return Err(tr_args!("model_unsupported", model = device_model));
     }
-    if !fingerprint_matches_detected_model(fingerprint, device_model) {
+    if !skip_model_check && !fingerprint_matches_detected_model(fingerprint, device_model) {
         return Err(tr_args!(
             "live_rescue_model_mismatch_abort",
             device = device_model,
@@ -474,15 +482,29 @@ pub(crate) fn root_worker(
                             error = error.to_string()
                         )
                     })?;
-                let root_image_fingerprint = ltbox_patch::avb::build_fingerprint(&root_image_info)
-                    .ok_or_else(|| {
-                        tr_args!(
-                            "err_root_image_fingerprint_missing",
-                            image = root_image_name
-                        )
-                    })?;
-                let dumped =
-                    check_dumped_root_image(&root_image_fingerprint, &device_model, is_gki_route)?;
+                // "Skip model check": an image that names no model, or carries
+                // no fingerprint at all, still runs (empty = unidentified).
+                let skip_model_check = ltbox_core::model::skip_model_check();
+                let root_image_fingerprint =
+                    match ltbox_patch::avb::build_fingerprint(&root_image_info) {
+                        Some(fingerprint) => fingerprint,
+                        None if skip_model_check => String::new(),
+                        None => {
+                            return Err(tr_args!(
+                                "err_root_image_fingerprint_missing",
+                                image = root_image_name
+                            ));
+                        }
+                    };
+                if skip_model_check {
+                    live_tr!("Root", "live_model_check_skipped_setting");
+                }
+                let dumped = check_dumped_root_image(
+                    &root_image_fingerprint,
+                    &device_model,
+                    is_gki_route,
+                    skip_model_check,
+                )?;
                 if let Some(model) = dumped.unidentified_as {
                     live_tr!(
                         "Root",
@@ -585,7 +607,7 @@ pub(crate) fn root_worker(
                     &actual_backup_dir,
                     "root",
                     &device_model,
-                    Some(root_image_fingerprint.as_str()),
+                    Some(root_image_fingerprint.as_str()).filter(|fp| !fp.is_empty()),
                     Some(slot_suffix.as_str()),
                 ) {
                     live_tr!("Backup", "log_backup_manifest_failed", error = error);
@@ -884,7 +906,7 @@ mod tests {
 
         // A codename identifies the image; the GBL route follows its profile.
         assert_eq!(
-            check_dumped_root_image(baldur, "TB323FU", false),
+            check_dumped_root_image(baldur, "TB323FU", false, false),
             Ok(DumpedRootImage {
                 uses_gbl: true,
                 unidentified_as: None
@@ -892,14 +914,14 @@ mod tests {
         );
         // No known model in the fingerprint: continue as the detected model.
         assert_eq!(
-            check_dumped_root_image(foo, "TB323FU", false),
+            check_dumped_root_image(foo, "TB323FU", false, false),
             Ok(DumpedRootImage {
                 uses_gbl: true,
                 unidentified_as: Some("TB323FU")
             })
         );
         assert_eq!(
-            check_dumped_root_image(foo, "TB321FU", true),
+            check_dumped_root_image(foo, "TB321FU", true, false),
             Ok(DumpedRootImage {
                 uses_gbl: false,
                 unidentified_as: Some("TB321FU")
@@ -907,19 +929,50 @@ mod tests {
         );
         // The detected model's profile still gates the route.
         assert_eq!(
-            check_dumped_root_image(foo, "TB390FU", false),
+            check_dumped_root_image(foo, "TB390FU", false, false),
             Err(tr_args!("model_unsupported", model = "TB390FU"))
         );
         // No known detected model: rejected.
         for device in ["", "Legion Y700"] {
             assert!(
-                check_dumped_root_image(foo, device, false).is_err(),
+                check_dumped_root_image(foo, device, false, false).is_err(),
                 "{device:?}"
             );
         }
         // A fingerprint naming a different known model never falls back.
-        assert!(check_dumped_root_image(tb320fc, "TB323FU", false).is_err());
-        assert!(check_dumped_root_image(baldur, "TB320FC", false).is_err());
+        assert!(check_dumped_root_image(tb320fc, "TB323FU", false, false).is_err());
+        assert!(check_dumped_root_image(baldur, "TB320FC", false, false).is_err());
+    }
+
+    #[test]
+    fn skip_model_check_lifts_only_the_model_comparison() {
+        let baldur = "Lenovo/lineage_baldur/baldur:17/CP2A/eng:userdebug/test-keys";
+        let foo = "Lenovo/lineage_foo/foo:17/CP2A/eng:userdebug/test-keys";
+        let tb390fu = "Lenovo/TB390FU/TB390FU:15/build:user/release-keys";
+
+        // Another known model: accepted, routed by the image's own profile.
+        for device in ["TB320FC", "Legion Y700", ""] {
+            assert_eq!(
+                check_dumped_root_image(baldur, device, false, true),
+                Ok(DumpedRootImage {
+                    uses_gbl: true,
+                    unidentified_as: None
+                }),
+                "{device:?}"
+            );
+        }
+        // Capability gates stay.
+        assert!(check_dumped_root_image(tb390fu, "TB323FU", false, true).is_err());
+        // Nothing names a model, or no fingerprint at all: the generic profile.
+        for fingerprint in [foo, ""] {
+            assert_eq!(
+                check_dumped_root_image(fingerprint, "Legion Y700", false, true),
+                Ok(DumpedRootImage {
+                    uses_gbl: false,
+                    unidentified_as: None
+                })
+            );
+        }
     }
 
     #[test]

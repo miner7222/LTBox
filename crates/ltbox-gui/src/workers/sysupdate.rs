@@ -294,6 +294,9 @@ pub(crate) fn sysupdate_worker(
                         }
                         use ltbox_patch::region::{ModelValidation, validate_device_model};
                         match validate_device_model(&info, &device_model) {
+                            _ if ltbox_core::model::skip_model_check() => {
+                                live_tr!("Rescue", "live_model_check_skipped_setting");
+                            }
                             ModelValidation::Match { .. } => {
                                 live_tr!("Rescue", "live_rescue_model_check_ok");
                             }

@@ -248,6 +248,9 @@ pub(crate) fn flash_worker(
     // before EDL. Folder-step inspection is the single firmware identity source.
     if !edl_start {
         match firmware_fingerprint.as_deref() {
+            _ if ltbox_core::model::skip_model_check() => {
+                live_tr!("Flash", "live_model_check_skipped_setting");
+            }
             None => {
                 live_tr!("Flash", "live_rescue_no_fingerprint_skip");
             }

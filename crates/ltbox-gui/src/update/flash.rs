@@ -982,6 +982,18 @@ mod tests {
     }
 
     #[test]
+    fn flash_model_precheck_is_not_checked_when_the_setting_skips_it() {
+        let mut app = precheck_app(ConnectionStatus::Adb, "TB323FU", Some(TB520FU_FINGERPRINT));
+        app.skip_model_check = true;
+        assert!(app.flash_model_precheck().is_not_checked());
+        assert!(app.flash_model_precheck_error().is_none());
+        app.flash.set_step(FlashStep::Confirm);
+        let _task = app.update_flash(FlashMsg::FlashExecStart);
+        assert!(app.operation.is_running());
+        assert!(app.error_msg.is_none());
+    }
+
+    #[test]
     fn flash_model_precheck_mismatch_does_not_start_the_flash() {
         let mut app = precheck_app(ConnectionStatus::Adb, "TB323FU", Some(TB520FU_FINGERPRINT));
         app.flash.set_step(FlashStep::Confirm);

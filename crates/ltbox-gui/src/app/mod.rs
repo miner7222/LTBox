@@ -205,6 +205,9 @@ pub(crate) struct App {
     /// Consent to the `gh-proxy.com` relay; mirrored into
     /// `ltbox_core::github_relay`, which the download paths read.
     pub(crate) github_relay_allowed: bool,
+    /// "Skip model check"; mirrored into `ltbox_core::model`, which the
+    /// workers read.
+    pub(crate) skip_model_check: bool,
     /// Model name (upper-case) → loader path, populated only by uploads that
     /// actually completed. Mirrors `settings_store::remembered_edl_loaders`.
     pub(crate) remembered_edl_loaders: std::collections::BTreeMap<String, String>,
@@ -324,6 +327,7 @@ impl Default for App {
     fn default() -> Self {
         let persisted = settings_store::load();
         ltbox_core::github_relay::set_allowed(persisted.github_relay_allowed);
+        ltbox_core::model::set_skip_model_check(persisted.skip_model_check);
         let lang = Language::from_code(&persisted.language).unwrap_or(Language::En);
         // Upgrade path: prefer `theme`, fall back to legacy `dark_mode`.
         let theme_choice = ThemeChoice::from_code(&persisted.theme).unwrap_or({
@@ -416,6 +420,7 @@ impl Default for App {
             recent_paths: persisted.recent_paths.clone(),
             remember_edl_loader: persisted.remember_edl_loader,
             github_relay_allowed: persisted.github_relay_allowed,
+            skip_model_check: persisted.skip_model_check,
             remembered_edl_loaders: persisted.remembered_edl_loaders.clone(),
             loader_memory_model: None,
             qcom_driver_mode,
@@ -676,6 +681,7 @@ impl App {
             recent_paths: self.recent_paths.clone(),
             remember_edl_loader: self.remember_edl_loader,
             github_relay_allowed: self.github_relay_allowed,
+            skip_model_check: self.skip_model_check,
             remembered_edl_loaders: self.remembered_edl_loaders.clone(),
             qcom_driver_mode: self.qcom_driver_mode.code().to_string(),
             window_size: Some(self.window_restore_size),

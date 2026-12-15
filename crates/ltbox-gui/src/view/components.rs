@@ -1604,7 +1604,8 @@ impl App {
         }
         // The connected tablet's canonical model, when it is known. Without it
         // no row can be called a match or a mismatch, so none is.
-        let device_model = (self.device.connection != ConnectionStatus::None)
+        let device_model = (!self.skip_model_check
+            && self.device.connection != ConnectionStatus::None)
             .then(|| ltbox_core::model::known_model(&self.device.model))
             .flatten();
         let mut entries: Vec<RecentEntry<'_>> = self

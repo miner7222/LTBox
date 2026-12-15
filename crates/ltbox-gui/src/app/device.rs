@@ -38,10 +38,13 @@ impl App {
         // The worker skips this check when it starts in EDL. With no device
         // connected, `device.model` may be left over from an earlier tablet,
         // so never report a verdict from it (Start is blocked anyway).
-        if matches!(
-            self.device.connection,
-            ConnectionStatus::Edl | ConnectionStatus::None
-        ) {
+        // "Skip model check" turns the worker's check off, so no verdict then.
+        if self.skip_model_check
+            || matches!(
+                self.device.connection,
+                ConnectionStatus::Edl | ConnectionStatus::None
+            )
+        {
             return FlashModelPrecheck::NotChecked;
         }
         let Some(fingerprint) = self

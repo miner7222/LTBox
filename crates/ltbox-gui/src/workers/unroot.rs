@@ -76,6 +76,7 @@ pub(crate) fn unroot_worker(
             root_image_name,
             base_part,
             &device_model,
+            ltbox_core::model::skip_model_check(),
         )?;
     } else {
         ltbox_patch::avb::verify_root_backup(&root_image_path, vbmeta_path.as_deref(), base_part)
@@ -263,6 +264,7 @@ fn check_gbl_backup(
     image_name: &str,
     partition: &str,
     device_model: &str,
+    skip_model_check: bool,
 ) -> Result<(), String> {
     let failed = |error: String| {
         tr_args!(
@@ -277,7 +279,8 @@ fn check_gbl_backup(
                 .map_err(|error| failed(error.to_string()))?;
             // As Root does: a fingerprint naming no known model (a custom
             // ROM) cannot contradict the device; one naming another does.
-            if let Some(fingerprint) = avb::build_fingerprint(&info)
+            if !skip_model_check
+                && let Some(fingerprint) = avb::build_fingerprint(&info)
                 && ltbox_core::model::fingerprint_names_known_model(&fingerprint)
                 && !crate::fingerprint_token_match(&fingerprint, device_model)
             {
@@ -875,7 +878,7 @@ mod tests {
             None,
         ] {
             let image = gbl_backup(temp.path(), fp);
-            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU")
+            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU", false)
                 .unwrap_or_else(|error| panic!("{fp:?}: {error}"));
         }
     }
@@ -884,12 +887,23 @@ mod tests {
     fn gbl_backup_check_rejects_another_model_and_a_corrupted_image() {
         let temp = tempfile::tempdir().unwrap();
         let image = gbl_backup(temp.path(), Some(BALDUR_FP));
-        assert!(check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB324ZC").is_err());
+        assert!(
+            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB324ZC", false).is_err()
+        );
+
+        // "Skip model check" lifts the model comparison, not the hash check.
+        check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB324ZC", true).unwrap();
 
         let mut bytes = std::fs::read(&image).unwrap();
         bytes[100] ^= 0xff;
+        std::fs::write(&image, &bytes).unwrap();
+        assert!(
+            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU", true).is_err()
+        );
         std::fs::write(&image, bytes).unwrap();
-        assert!(check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU").is_err());
+        assert!(
+            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU", false).is_err()
+        );
     }
 
     #[test]
@@ -899,9 +913,11 @@ mod tests {
         let mut legacy = b"ANDROID!".to_vec();
         legacy.resize(4096, 0);
         std::fs::write(&image, &legacy).unwrap();
-        check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU").unwrap();
+        check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU", false).unwrap();
         std::fs::write(&image, vec![0u8; 4096]).unwrap();
-        assert!(check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU").is_err());
+        assert!(
+            check_gbl_backup(&image, None, "init_boot.img", "init_boot", "TB323FU", false).is_err()
+        );
     }
 
     #[test]

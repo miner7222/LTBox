@@ -45,6 +45,22 @@ pub fn is_xiaoxin_pro13_model(model: &str) -> bool {
         .any(|m| model.eq_ignore_ascii_case(m))
 }
 
+static SKIP_MODEL_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record the user's "Skip model check" setting. Off at process start.
+///
+/// It lifts only the comparisons between the device model and a firmware,
+/// image or backup fingerprint, and the aborts for a device or image that names
+/// no model (it then runs under the generic profile). Capability gates
+/// (`ModelCapabilities`) stay in force.
+pub fn set_skip_model_check(skip: bool) {
+    SKIP_MODEL_CHECK.store(skip, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn skip_model_check() -> bool {
+    SKIP_MODEL_CHECK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Match a model token inside a fingerprint or probe string.
 ///
 /// Matches keep alphanumeric word boundaries so a future suffixed model cannot

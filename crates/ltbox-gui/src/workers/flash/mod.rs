@@ -132,6 +132,51 @@ fn supported_model_identity_match(fingerprint: &str, model: &str) -> bool {
     }
 }
 
+/// The model an EDL-start flash runs as, from the device's vbmeta_system
+/// fingerprints (both slots) and the target firmware's.
+///
+/// The device's model wins, preferring a slot the firmware also names. `Err`
+/// carries the device model that was found, if any, and means abort: no model
+/// was identified, or the firmware does not name it.
+///
+/// `skip_model_check` drops the comparison: a device model is accepted whatever
+/// the firmware names, and a device naming no model (a custom ROM) runs as the
+/// firmware's. With no model on either side it returns `""`, which resolves to
+/// the generic profile (rollback-protected, so the floors are still read).
+/// Slots naming different models are not compared either: the first one read
+/// wins. User decision: the setting never aborts on model identity.
+fn edl_start_model(
+    device_fps: &[String],
+    firmware_fp: Option<&str>,
+    skip_model_check: bool,
+) -> Result<&'static str, Option<&'static str>> {
+    let names_firmware =
+        |model: &str| firmware_fp.is_some_and(|fw| fingerprint_token_match(fw, model));
+    let mut device_model = None;
+    'find: for fp in device_fps {
+        for model in SUPPORTED_MODELS {
+            if supported_model_identity_match(fp, model) {
+                if names_firmware(model) {
+                    device_model = Some(model);
+                    break 'find;
+                }
+                device_model.get_or_insert(model);
+            }
+        }
+    }
+    match device_model {
+        Some(model) if skip_model_check || names_firmware(model) => Ok(model),
+        None if skip_model_check => Ok(firmware_fp
+            .and_then(|fw| {
+                SUPPORTED_MODELS
+                    .into_iter()
+                    .find(|model| supported_model_identity_match(fw, model))
+            })
+            .unwrap_or("")),
+        other => Err(other),
+    }
+}
+
 /// EDL-start device identity + rollback floor, read over the open EDL session.
 struct EdlStartProbe {
     /// Device model token recovered from the vbmeta_system fingerprint, or empty
@@ -216,7 +261,11 @@ fn read_edl_start_device(
             vbs_idx[i] = Some(info.rollback_index);
         }
     }
-    if device_fps.is_empty() {
+    // "Skip model check": a device that names no model still runs, as the
+    // firmware's model or the generic profile (`edl_start_model`). A
+    // rollback-protected profile still needs readable floors below.
+    let skip_model_check = ltbox_core::model::skip_model_check();
+    if device_fps.is_empty() && !skip_model_check {
         return Err(edl_probe_floor_error(
             firmware_fp.and_then(xiaoxin_pro13_token).is_some(),
         ));
@@ -227,40 +276,25 @@ fn read_edl_start_device(
     // unrecognized device, a firmware without a fingerprint, or a mismatch aborts (the caller resets
     // to EDL) rather than flash blind: ARB/region gates key off the model and would silently stay
     // off for an unidentified device.
-    let mut model_token = String::new();
-    'find: for fp in &device_fps {
-        for m in SUPPORTED_MODELS {
-            if supported_model_identity_match(fp, m) {
-                let matches_fw = firmware_fp
-                    .map(|fw| fingerprint_token_match(fw, m))
-                    .unwrap_or(false);
-                if matches_fw {
-                    model_token = m.to_string();
-                    break 'find;
-                }
-                if model_token.is_empty() {
-                    model_token = m.to_string();
-                }
-            }
+    let model_token = match edl_start_model(&device_fps, firmware_fp, skip_model_check) {
+        Ok(model) => model.to_string(),
+        Err(device_model) => {
+            live_tr!(
+                "Flash",
+                "live_rescue_model_mismatch_abort",
+                device = device_model
+                    .map(str::to_string)
+                    .unwrap_or_else(|| device_fps.join(", ")),
+                fingerprint = firmware_fp.unwrap_or("").to_string()
+            );
+            return Err(ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl").into());
         }
+    };
+    if skip_model_check {
+        live_tr!("Flash", "live_model_check_skipped_setting");
+    } else {
+        live_tr!("Flash", "live_rescue_model_check_ok");
     }
-    let firmware_matches = firmware_fp
-        .map(|fw| fingerprint_token_match(fw, &model_token))
-        .unwrap_or(false);
-    if model_token.is_empty() || !firmware_matches {
-        live_tr!(
-            "Flash",
-            "live_rescue_model_mismatch_abort",
-            device = if model_token.is_empty() {
-                device_fps.join(", ")
-            } else {
-                model_token.clone()
-            },
-            fingerprint = firmware_fp.unwrap_or("").to_string()
-        );
-        return Err(ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl").into());
-    }
-    live_tr!("Flash", "live_rescue_model_check_ok");
 
     // Models without rollback protection (TB322FC, TB324ZC) have no index to read.
     if !capabilities(&model_token).rollback.is_protected() {
@@ -1037,6 +1071,42 @@ mod tests {
         );
         let other: super::EdlProbeError = String::from("dump failed").into();
         assert_eq!(other.exit, super::EdlProbeExit::ResetToEdl);
+    }
+
+    #[test]
+    fn edl_start_model_compares_unless_the_check_is_skipped() {
+        let fp = |model: &str| format!("Lenovo/{model}/{model}:15/build:user/release-keys");
+        let custom = "Lenovo/lineage_foo/foo:17/CP2A/eng:userdebug/test-keys".to_string();
+        let model = super::edl_start_model;
+
+        // Same model; a stale slot does not win over the one the firmware names.
+        let slots = [fp("TB320FC"), fp("TB323FU")];
+        assert_eq!(model(&slots, Some(&fp("TB323FU")), false), Ok("TB323FU"));
+        // Another model, no firmware fingerprint, or an unidentified device.
+        let device = [fp("TB320FC")];
+        assert_eq!(
+            model(&device, Some(&fp("TB323FU")), false),
+            Err(Some("TB320FC"))
+        );
+        assert_eq!(model(&device, None, false), Err(Some("TB320FC")));
+        let unknown = [custom.clone()];
+        assert_eq!(model(&unknown, Some(&fp("TB323FU")), false), Err(None));
+
+        // Skipped: the device's model stands; an unidentified device runs as
+        // the firmware's model.
+        assert_eq!(model(&device, Some(&fp("TB323FU")), true), Ok("TB320FC"));
+        assert_eq!(model(&device, None, true), Ok("TB320FC"));
+        assert_eq!(model(&slots, Some(&fp("TB323FU")), true), Ok("TB323FU"));
+        assert_eq!(model(&unknown, Some(&fp("TB323FU")), true), Ok("TB323FU"));
+        assert_eq!(model(&[], Some(&fp("TB323FU")), true), Ok("TB323FU"));
+        // Slots naming different models are not compared: the first wins.
+        assert_eq!(model(&slots, Some(&fp("TB520FU")), true), Ok("TB320FC"));
+        assert_eq!(model(&slots, None, true), Ok("TB320FC"));
+        // No model on either side: the generic profile, never an abort.
+        assert_eq!(model(&unknown, Some(&custom), true), Ok(""));
+        assert_eq!(model(&unknown, None, true), Ok(""));
+        assert_eq!(model(&[], None, true), Ok(""));
+        assert!(super::capabilities("").rollback.is_protected());
     }
 
     #[test]

@@ -452,7 +452,8 @@ impl App {
         let Some(fingerprint) = info.fingerprint.as_deref().filter(|f| !f.is_empty()) else {
             return false;
         };
-        !self.device.model.is_empty()
+        !self.skip_model_check
+            && !self.device.model.is_empty()
             && ltbox_core::model::fingerprint_names_known_model(fingerprint)
             && !fingerprint_token_match(fingerprint, &self.device.model)
     }
