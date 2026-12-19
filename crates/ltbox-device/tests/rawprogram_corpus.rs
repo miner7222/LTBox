@@ -42,6 +42,19 @@ fn decrypt_and_collect_xmls(dir: &Path, xmls: &mut Vec<PathBuf>) {
     }
 }
 
+/// Decimal digits or `NUM_DISK_SECTORS-<digits>[.]`, the forms the flash
+/// planner accepts for `start_sector`.
+fn is_planned_start_sector(raw: &str) -> bool {
+    let raw = raw.trim();
+    let digits = match raw.strip_prefix("NUM_DISK_SECTORS-") {
+        Some(rest) => rest.strip_suffix('.').unwrap_or(rest),
+        None => raw,
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u64>().is_ok()
+}
+
 #[test]
 #[ignore = "requires LTBOX_RAWPROGRAM_CORPUS=<dir of per-model rawprogram folders>"]
 fn stock_rawprogram_luns_and_keep_data_selection() {
@@ -74,6 +87,23 @@ fn stock_rawprogram_luns_and_keep_data_selection() {
         for path in &xmls {
             let content = ltbox_core::xml::read(path).unwrap();
             let doc = ltbox_core::xml::parse(&content).unwrap();
+            for node in doc.descendants().filter(|n| {
+                let tag = n.tag_name().name();
+                tag.eq_ignore_ascii_case("program")
+                    || tag.eq_ignore_ascii_case("erase")
+                    || (tag.eq_ignore_ascii_case("patch")
+                        && n.attribute("filename") == Some("DISK"))
+            }) {
+                // Planning rejects every other form, so stock must not use one.
+                if let Some(start) = node.attribute("start_sector")
+                    && !is_planned_start_sector(start)
+                {
+                    mismatches.push(format!(
+                        "{name}/{}: unsupported start_sector {start:?}",
+                        path.strip_prefix(temp.path()).unwrap().display()
+                    ));
+                }
+            }
             for node in doc
                 .descendants()
                 .filter(|n| n.tag_name().name().eq_ignore_ascii_case("program"))

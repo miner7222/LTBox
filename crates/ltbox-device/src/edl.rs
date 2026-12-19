@@ -54,6 +54,9 @@ fn send_firehose_erase(
     lun: u8,
     start_sector: &str,
 ) -> std::result::Result<(), String> {
+    // Nothing but decimal digits or `NUM_DISK_SECTORS-N[.]` may reach the XML.
+    let start_sector = start_sector.trim();
+    rawprogram::parse_start_sector(start_sector, "erase").map_err(|e| e.to_string())?;
     let sector_size = dev.fh_cfg.storage_sector_size;
     // Same shape xmltree emits in qdl's `firehose_xml_setup`. Firehose is
     // lenient about whitespace but strict about attribute names.
@@ -1351,6 +1354,7 @@ impl EdlSession {
         start_sector: &str,
         partition_sectors: u64,
     ) -> Result<()> {
+        rawprogram::parse_start_sector(start_sector, part_name)?;
         let mut file = std::fs::File::open(image)?;
         let metadata = file.metadata()?;
         let file_len = metadata.len();
@@ -1402,15 +1406,17 @@ impl EdlSession {
         Ok(())
     }
 
-    /// Total sector count of a physical LUN: the primary GPT header's
-    /// `backup_lba + 1`, since the backup header is the disk's last sector.
-    pub fn physical_lun_sector_count(&mut self, lun: u8) -> Result<u64> {
+    /// Read sector 0 of `lun`. A failure here is a transport or Firehose
+    /// error (NAK, timeout, disconnect), never a statement about the disk.
+    fn probe_lun_header_sector(&mut self, lun: u8) -> Result<Cursor<Vec<u8>>> {
         let mut buf = Cursor::new(Vec::<u8>::new());
         qdl::firehose_read_storage(&mut self.dev, &mut buf, 1, 0, lun, 1)
             .map_err(|e| EdlError::Session(format!("GPT probe failed: {e}")))?;
         buf.rewind()?;
-        let header = gptman::GPTHeader::read_from(&mut buf)
-            .map_err(|e| EdlError::Session(format!("GPT header parse failed: {e}")))?;
+        Ok(buf)
+    }
+
+    fn lun_total_from_header(lun: u8, header: &gptman::GPTHeader) -> Result<u64> {
         let total = header.backup_lba.checked_add(1).ok_or_else(|| {
             EdlError::Session(format!(
                 "GPT backup_lba {} overflows when computing LUN sector count",
@@ -1419,6 +1425,28 @@ impl EdlSession {
         })?;
         live_tr!("EDL", "log_edl_lun_total_sectors", lun = lun, total = total);
         Ok(total)
+    }
+
+    /// Total sector count of a physical LUN: the primary GPT header's
+    /// `backup_lba + 1`, since the backup header is the disk's last sector.
+    pub fn physical_lun_sector_count(&mut self, lun: u8) -> Result<u64> {
+        let mut buf = self.probe_lun_header_sector(lun)?;
+        let header = gptman::GPTHeader::read_from(&mut buf)
+            .map_err(|e| EdlError::Session(format!("GPT header parse failed: {e}")))?;
+        Self::lun_total_from_header(lun, &header)
+    }
+
+    /// Like [`Self::physical_lun_sector_count`] for the rawprogram bounds
+    /// guard: a failed Firehose read is an error (the guard must not be
+    /// skipped because the device did not answer), while sector 0 arriving
+    /// without a parseable GPT header (blank or corrupted disk, the case EDL
+    /// recovery exists for) is `Ok(None)`.
+    fn physical_lun_sector_count_for_guard(&mut self, lun: u8) -> Result<Option<u64>> {
+        let mut buf = self.probe_lun_header_sector(lun)?;
+        match gptman::GPTHeader::read_from(&mut buf) {
+            Ok(header) => Self::lun_total_from_header(lun, &header).map(Some),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Raw whole-LUN dump to `output`, sized by
@@ -1496,7 +1524,8 @@ impl EdlSession {
     }
 
     /// Erase a sector range (`efisp` is zero-filled instead). `start_sector`
-    /// is passed to Firehose as a string so negative offsets (e.g. "-1") stay valid.
+    /// is passed to Firehose as a string; only decimal digits or
+    /// `NUM_DISK_SECTORS-N[.]` are accepted.
     pub fn erase_partition_at(
         &mut self,
         part_name: &str,
@@ -1515,6 +1544,7 @@ impl EdlSession {
         num_sectors: usize,
         mut start: impl FnMut(),
     ) -> Result<()> {
+        rawprogram::parse_start_sector(start_sector, part_name)?;
         live_tr!(
             "EDL",
             "log_edl_erase_part_cmd",

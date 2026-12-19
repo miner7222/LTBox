@@ -4,6 +4,60 @@
 use super::*;
 use ltbox_core::{live_debug_tr, live_tr};
 
+/// A validated `start_sector`: an absolute sector, or `NUM_DISK_SECTORS-N[.]`
+/// (the programmer resolves the latter against the disk size).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StartSector {
+    Abs(u64),
+    FromEnd(u64),
+}
+
+impl StartSector {
+    /// Absolute sector on a LUN of `lun_sectors` sectors; `None` when a
+    /// disk-relative start lies before sector 0.
+    fn resolve(self, lun_sectors: u64) -> Option<u64> {
+        match self {
+            Self::Abs(sector) => Some(sector),
+            Self::FromEnd(back) => lun_sectors.checked_sub(back),
+        }
+    }
+
+    /// The same position moved `sectors` further on.
+    fn offset(self, sectors: u64, ctx: &str) -> Result<Self> {
+        let overflow = || EdlError::Session(format!("{ctx}: start_sector offset overflows"));
+        match self {
+            Self::Abs(sector) => sector.checked_add(sectors).map(Self::Abs).ok_or_else(overflow),
+            Self::FromEnd(back) => back.checked_sub(sectors).map(Self::FromEnd).ok_or_else(|| {
+                EdlError::Session(format!(
+                    "{ctx}: start_sector NUM_DISK_SECTORS-{back} plus {sectors} sectors lies past the end of the disk"
+                ))
+            }),
+        }
+    }
+}
+
+/// Accept only ASCII decimal digits or exactly `NUM_DISK_SECTORS-<digits>` with
+/// an optional trailing `.`, which are the only forms stock rawprograms use.
+/// Anything else is refused rather than skipping the bounds and keep-data checks.
+pub(super) fn parse_start_sector(raw: &str, ctx: &str) -> Result<StartSector> {
+    let bad = |why: &str| EdlError::Session(format!("{ctx}: invalid start_sector {raw:?}: {why}"));
+    let number = |digits: &str| -> Result<u64> {
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad(
+                "expected decimal digits or NUM_DISK_SECTORS-<digits>[.]",
+            ));
+        }
+        digits
+            .parse::<u64>()
+            .map_err(|_| bad("value overflows u64"))
+    };
+    let trimmed = raw.trim();
+    match trimmed.strip_prefix("NUM_DISK_SECTORS-") {
+        Some(rest) => number(rest.strip_suffix('.').unwrap_or(rest)).map(StartSector::FromEnd),
+        None => number(trimmed).map(StartSector::Abs),
+    }
+}
+
 /// Parsed before any destructive command; device-side expressions stay verbatim.
 struct PatchNodePlan {
     byte_off: u64,
@@ -11,6 +65,7 @@ struct PatchNodePlan {
     lun: u8,
     size: u64,
     start_sector: String,
+    start: StartSector,
     value: String,
 }
 
@@ -26,12 +81,15 @@ fn plan_patch_xml(xml_path: &Path) -> Result<Vec<PatchNodePlan>> {
     }) {
         let ctx = "<patch>";
         require_destructive_coords(&node, ctx)?;
+        let start_sector = node.attribute("start_sector").unwrap().to_owned();
+        let start = parse_start_sector(&start_sector, ctx)?;
         plans.push(PatchNodePlan {
             byte_off: parse_xml_attr(&node, "byte_offset", 0, ctx)?,
             lun: parse_xml_attr(&node, "physical_partition_number", 0, ctx)?,
             slot: parse_xml_attr(&node, "slot", 0, ctx)?,
             size: parse_xml_attr(&node, "size_in_bytes", 0, ctx)?,
-            start_sector: node.attribute("start_sector").unwrap().to_owned(),
+            start_sector,
+            start,
             value: node.attribute("value").unwrap_or("").to_owned(),
         });
     }
@@ -116,6 +174,7 @@ fn plan_program_node<'a>(
     let lun: u8 = parse_xml_attr(node, "physical_partition_number", 0u8, &ctx)?;
     let slot: u8 = parse_xml_attr(node, "slot", 0u8, &ctx)?;
     let start_sector = node.attribute("start_sector").unwrap_or("0").to_string();
+    parse_start_sector(&start_sector, &ctx)?;
     let file_sector_offset: u64 = parse_xml_attr(node, "file_sector_offset", 0u64, &ctx)?;
 
     let image_path = ltbox_core::safe_path::safe_join(xml_dir, filename)
@@ -209,9 +268,11 @@ fn plan_erase_node(node: &roxmltree::Node<'_, '_>) -> Result<Option<EraseNodePla
     }
     require_destructive_coords(node, ctx)?;
     let lun: u8 = parse_xml_attr(node, "physical_partition_number", 0u8, ctx)?;
+    let start_sector = node.attribute("start_sector").unwrap_or("0").to_string();
+    parse_start_sector(&start_sector, ctx)?;
     Ok(Some(EraseNodePlan {
         lun,
-        start_sector: node.attribute("start_sector").unwrap_or("0").to_string(),
+        start_sector,
         num_sectors,
         efisp: node
             .attribute("label")
@@ -222,7 +283,7 @@ fn plan_erase_node(node: &roxmltree::Node<'_, '_>) -> Result<Option<EraseNodePla
 #[derive(Debug)]
 struct ProtectedRange {
     lun: u8,
-    start: u64,
+    start: StartSector,
     num_sectors: u64,
     label: String,
 }
@@ -252,6 +313,7 @@ pub enum RawprogramMode {
     Verbatim,
 }
 
+#[derive(Debug)]
 enum Step<'a> {
     Program(ProgramNodePlan<'a>),
     Erase(EraseNodePlan),
@@ -270,19 +332,17 @@ fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<Protected
             if !EdlSession::keep_data_skip_labels(label) {
                 continue;
             }
-            let Ok(start) = node
-                .attribute("start_sector")
-                .unwrap_or("")
-                .trim()
-                .parse::<u64>()
-            else {
-                continue;
-            };
             let ctx = format!("<{kind} label={label}>");
+            let num_sectors = parse_xml_attr(&node, "num_partition_sectors", 0u64, &ctx)?;
+            if num_sectors == 0 {
+                continue;
+            }
             require_destructive_coords(&node, &ctx)?;
             let lun = parse_xml_attr(&node, "physical_partition_number", 0u8, &ctx)?;
-            let num_sectors = parse_xml_attr(&node, "num_partition_sectors", 0u64, &ctx)?;
-            ranges_overlap(start, num_sectors, start, num_sectors)?;
+            let start = parse_start_sector(node.attribute("start_sector").unwrap_or(""), &ctx)?;
+            if let StartSector::Abs(sector) = start {
+                ranges_overlap(sector, num_sectors, sector, num_sectors)?;
+            }
             ranges.push(ProtectedRange {
                 lun,
                 start,
@@ -294,27 +354,59 @@ fn collect_protected_ranges(program_xmls: &[Source<'_>]) -> Result<Vec<Protected
     Ok(ranges)
 }
 
-/// Compare half-open sector ranges on one LUN. As with the LUN bounds check,
-/// callers leave programmer-side expressions verbatim.
-fn protected_overlap(
-    ranges: &[ProtectedRange],
+/// Compare half-open sector ranges on one LUN. Disk-relative starts resolve
+/// against `lun_sectors`; when it is unknown and a protected range exists on
+/// the LUN, any disk-relative start makes the comparison impossible, so the
+/// plan fails closed instead of assuming no overlap.
+fn protected_overlap<'r>(
+    ranges: &'r [ProtectedRange],
+    ctx: &str,
     lun: u8,
-    start: u64,
+    start: StartSector,
     num_sectors: u64,
-) -> Result<Option<&str>> {
+    lun_sectors: Option<u64>,
+) -> Result<Option<&'r str>> {
     for range in ranges.iter().filter(|range| range.lun == lun) {
-        if ranges_overlap(start, num_sectors, range.start, range.num_sectors)? {
+        let (first, other) = match (start, range.start, lun_sectors) {
+            (StartSector::Abs(a), StartSector::Abs(b), _) => (a, b),
+            (_, _, Some(total)) => (
+                resolve_start(ctx, lun, start, total)?,
+                resolve_start(ctx, lun, range.start, total)?,
+            ),
+            (_, _, None) => {
+                return Err(EdlError::Session(format!(
+                    "{ctx}: keep-data cannot be verified on LUN {lun}: its size is unknown \
+                     (no readable GPT header) and a start_sector is relative to the disk end; \
+                     use wipe mode"
+                )));
+            }
+        };
+        if ranges_overlap(first, num_sectors, other, range.num_sectors)? {
             return Ok(Some(&range.label));
         }
     }
     Ok(None)
 }
 
+fn resolve_start(ctx: &str, lun: u8, start: StartSector, lun_sectors: u64) -> Result<u64> {
+    start.resolve(lun_sectors).ok_or_else(|| {
+        EdlError::Session(format!(
+            "{ctx}: start_sector {start:?} lies before the start of LUN {lun} ({lun_sectors} sectors)"
+        ))
+    })
+}
+
 impl PatchNodePlan {
-    fn check_keep_data(&self, ranges: &[ProtectedRange], sector_size: u64) -> Result<()> {
-        let Ok(base) = self.start_sector.trim().parse::<u64>() else {
-            return Ok(());
-        };
+    /// Bound a DISK patch against the LUN and, in keep-data mode, against the
+    /// protected ranges. An unknown LUN size skips the bound only.
+    fn check(
+        &self,
+        ranges: &[ProtectedRange],
+        sector_size: u64,
+        keep: bool,
+        lun_sectors: Option<u64>,
+    ) -> Result<()> {
+        // A patch with no size cannot be bounded; refuse it in every mode.
         if sector_size == 0 || self.size == 0 {
             return Err(EdlError::Session(
                 "Invalid DISK patch size or sector size".into(),
@@ -328,10 +420,23 @@ impl PatchNodePlan {
             .checked_add(self.size)
             .ok_or_else(overflow)?
             .div_ceil(sector_size);
-        let start = base.checked_add(first).ok_or_else(overflow)?;
-        if let Some(label) = protected_overlap(ranges, self.lun, start, end - first)? {
+        let ctx = format!("<patch> LUN {}", self.lun);
+        // The device resolves the start as written, before the byte offset:
+        // it must lie on the disk by itself.
+        if let Some(total) = lun_sectors {
+            resolve_start(&ctx, self.lun, self.start, total)?;
+        }
+        let start = self.start.offset(first, &ctx)?;
+        let span = end - first;
+        if let Some(total) = lun_sectors {
+            ensure_range_within_lun(&ctx, self.lun, start, span, total)?;
+        }
+        if keep
+            && let Some(label) =
+                protected_overlap(ranges, &ctx, self.lun, start, span, lun_sectors)?
+        {
             return Err(EdlError::Session(format!(
-                "DISK patch on LUN {} at sector {start} overlaps protected {label}",
+                "DISK patch on LUN {} at {start:?} overlaps protected {label}",
                 self.lun
             )));
         }
@@ -343,6 +448,7 @@ fn plan_erase_step(
     node: &roxmltree::Node<'_, '_>,
     keep: bool,
     ranges: &[ProtectedRange],
+    mut lun_sectors: impl FnMut(u8) -> Result<Option<u64>>,
 ) -> Result<Option<Step<'static>>> {
     let label = node.attribute("label").unwrap_or("").trim();
     if keep && EdlSession::keep_data_skip_labels(label) {
@@ -351,12 +457,15 @@ fn plan_erase_step(
     let Some(plan) = plan_erase_node(node)? else {
         return Ok(None);
     };
-    if keep
-        && let Ok(start) = plan.start_sector.trim().parse::<u64>()
-        && let Some(protected) =
-            protected_overlap(ranges, plan.lun, start, plan.num_sectors as u64)?
-    {
-        return Ok(Some(Step::Protected(protected.to_owned())));
+    if keep {
+        let ctx = "<erase>";
+        let start = parse_start_sector(&plan.start_sector, ctx)?;
+        let size = lun_sectors(plan.lun)?;
+        if let Some(protected) =
+            protected_overlap(ranges, ctx, plan.lun, start, plan.num_sectors as u64, size)?
+        {
+            return Ok(Some(Step::Protected(protected.to_owned())));
+        }
     }
     Ok(Some(Step::Erase(plan)))
 }
@@ -385,8 +494,8 @@ where
 
 /// Refuse a destructive node (`<program>`, `<erase>`, DISK `<patch>`) without
 /// `physical_partition_number` or `start_sector`: defaulting to 0 would write
-/// the primary GPT. Presence-only, as `start_sector` may be a formula
-/// (`NUM_DISK_SECTORS-33.`).
+/// the primary GPT. Presence-only; the value is validated by
+/// [`parse_start_sector`].
 fn require_destructive_coords(node: &roxmltree::Node<'_, '_>, context: &str) -> Result<()> {
     for attr in ["physical_partition_number", "start_sector"] {
         if node.attribute(attr).is_none() {
@@ -402,9 +511,9 @@ fn require_destructive_coords(node: &roxmltree::Node<'_, '_>, context: &str) -> 
 ///
 /// `num_partition_sectors` is untrusted, and qdl zero-pads a short image up to
 /// it, so an inflated count zeroes whatever follows. The XML may be rewriting
-/// the GPT, so the disk size is the only bound that stays valid. A decimal
-/// `start_sector` is checked end to end; a device-side expression
-/// (`NUM_DISK_SECTORS-33.`) only has its count checked.
+/// the GPT, so the disk size is the only bound that stays valid. Both an
+/// absolute and a `NUM_DISK_SECTORS-N[.]` start are resolved against the size
+/// and checked end to end.
 fn ensure_node_within_lun(
     ctx: &str,
     lun: u8,
@@ -412,6 +521,7 @@ fn ensure_node_within_lun(
     num_sectors: usize,
     lun_sectors: u64,
 ) -> Result<()> {
+    let start = parse_start_sector(start_sector, ctx)?;
     let num = u64::try_from(num_sectors)
         .map_err(|_| EdlError::Session(format!("{ctx}: num_partition_sectors exceeds u64")))?;
     if num > lun_sectors {
@@ -419,32 +529,43 @@ fn ensure_node_within_lun(
             "{ctx}: {num} sectors requested but LUN {lun} holds only {lun_sectors}"
         )));
     }
-    if let Ok(start) = start_sector.trim().parse::<u64>() {
-        let end = start.checked_add(num).ok_or_else(|| {
-            EdlError::Session(format!(
-                "{ctx}: start_sector {start} + {num} sectors overflows u64"
-            ))
-        })?;
-        if end > lun_sectors {
-            return Err(EdlError::Session(format!(
-                "{ctx}: sectors {start}..{end} run past the end of LUN {lun} ({lun_sectors} sectors)"
-            )));
-        }
+    ensure_range_within_lun(ctx, lun, start, num, lun_sectors)
+}
+
+fn ensure_range_within_lun(
+    ctx: &str,
+    lun: u8,
+    start: StartSector,
+    num: u64,
+    lun_sectors: u64,
+) -> Result<()> {
+    let first = resolve_start(ctx, lun, start, lun_sectors)?;
+    let end = first.checked_add(num).ok_or_else(|| {
+        EdlError::Session(format!(
+            "{ctx}: start_sector {first} + {num} sectors overflows u64"
+        ))
+    })?;
+    if end > lun_sectors {
+        return Err(EdlError::Session(format!(
+            "{ctx}: sectors {first}..{end} run past the end of LUN {lun} ({lun_sectors} sectors)"
+        )));
     }
     Ok(())
 }
 
 impl EdlSession {
-    /// Memoised [`Self::physical_lun_sector_count`] for the rawprogram bounds
-    /// check; probed once per LUN. `None` (no readable GPT header) skips the
-    /// bound: a blank or corrupted device is when EDL flashing is the only way back.
-    fn lun_sector_count_for_guard(&mut self, lun: u8) -> Option<u64> {
+    /// Memoised [`Self::physical_lun_sector_count_for_guard`] for the rawprogram
+    /// bounds check; probed once per LUN. A failed read is an error and is not
+    /// cached. `Ok(None)` (no readable GPT header) skips the LUN-size bound
+    /// (expressions then cannot be resolved either): a blank or corrupted
+    /// device is when EDL flashing is the only way back.
+    fn lun_sector_count_for_guard(&mut self, lun: u8) -> Result<Option<u64>> {
         if let Some(cached) = self.lun_sectors.get(&lun) {
-            return *cached;
+            return Ok(*cached);
         }
-        let probed = self.physical_lun_sector_count(lun).ok();
+        let probed = self.physical_lun_sector_count_for_guard(lun)?;
         self.lun_sectors.insert(lun, probed);
-        probed
+        Ok(probed)
     }
 
     /// Apply [`ensure_node_within_lun`] when the LUN capacity is knowable.
@@ -455,7 +576,8 @@ impl EdlSession {
         start_sector: &str,
         num_sectors: usize,
     ) -> Result<()> {
-        match self.lun_sector_count_for_guard(lun) {
+        parse_start_sector(start_sector, ctx)?;
+        match self.lun_sector_count_for_guard(lun)? {
             Some(total) => ensure_node_within_lun(ctx, lun, start_sector, num_sectors, total),
             None => Ok(()),
         }
@@ -587,16 +709,17 @@ impl EdlSession {
             .collect::<Result<Vec<_>>>()?;
         let docs = documents(program_xmls)?;
         Self::check_super_images(&docs)?;
-        let ranges = if mode == RawprogramMode::KeepData {
-            let ranges = collect_protected_ranges(&docs)?;
-            let sector_size = self.dev.fh_config().storage_sector_size as u64;
-            for patch in patch_plans.iter().flatten() {
-                patch.check_keep_data(&ranges, sector_size)?;
-            }
-            ranges
+        let keep = mode == RawprogramMode::KeepData;
+        let ranges = if keep {
+            collect_protected_ranges(&docs)?
         } else {
             Vec::new()
         };
+        let sector_size = self.dev.fh_config().storage_sector_size as u64;
+        for patch in patch_plans.iter().flatten() {
+            let size = self.lun_sector_count_for_guard(patch.lun)?;
+            patch.check(&ranges, sector_size, keep, size)?;
+        }
         let wipe_plan = if mode == RawprogramMode::Wipe {
             Self::wipe_plan(&docs)?
         } else {
@@ -686,6 +809,7 @@ impl EdlSession {
                 require_destructive_coords(&node, &ctx)?;
                 let lun: u8 = parse_xml_attr(&node, "physical_partition_number", 0u8, &ctx)?;
                 let start_sector = node.attribute("start_sector").unwrap_or("0");
+                parse_start_sector(start_sector, &ctx)?;
                 plan.push(WipeErasePlanEntry {
                     label: label.to_string(),
                     lun,
@@ -721,15 +845,22 @@ impl EdlSession {
                 let plan = plan_program_node(&node, dir, sector_size as u64, verified_abl)?;
                 if let ProgramNodePlan::Write(write) = &plan {
                     let ctx = format!("{} <program label={label}>", path.display());
-                    if keep
-                        && let Ok(start) = write.start_sector.trim().parse::<u64>()
-                        && let Some(protected) =
-                            protected_overlap(ranges, write.lun, start, write.num_sectors as u64)?
-                    {
-                        return Err(EdlError::Session(format!(
-                            "{ctx}: LUN {} write at sector {} overlaps protected {protected}",
-                            write.lun, write.start_sector
-                        )));
+                    if keep {
+                        let start = parse_start_sector(&write.start_sector, &ctx)?;
+                        let size = self.lun_sector_count_for_guard(write.lun)?;
+                        if let Some(protected) = protected_overlap(
+                            ranges,
+                            &ctx,
+                            write.lun,
+                            start,
+                            write.num_sectors as u64,
+                            size,
+                        )? {
+                            return Err(EdlError::Session(format!(
+                                "{ctx}: LUN {} write at sector {} overlaps protected {protected}",
+                                write.lun, write.start_sector
+                            )));
+                        }
                     }
                     self.guard_node_within_lun(
                         &ctx,
@@ -742,7 +873,9 @@ impl EdlSession {
                 }
                 steps.push(Step::Program(plan));
             } else if kind.eq_ignore_ascii_case("erase")
-                && let Some(step) = plan_erase_step(&node, keep, ranges)?
+                && let Some(step) = plan_erase_step(&node, keep, ranges, |lun| {
+                    self.lun_sector_count_for_guard(lun)
+                })?
             {
                 if let Step::Erase(plan) = &step {
                     let ctx = format!("{} <erase>", path.display());
@@ -890,6 +1023,7 @@ impl EdlSession {
             size,
             start_sector,
             value,
+            ..
         } in plans
         {
             live_debug_tr!(
@@ -943,11 +1077,13 @@ mod tests {
             .descendants()
             .filter(|n| n.has_tag_name("erase"))
             .collect();
-        assert!(matches!(plan_erase_step(&nodes[0], true, &ranges).unwrap(),
-            Some(Step::Protected(label)) if label=="userdata"));
+        assert!(
+            matches!(plan_erase_step(&nodes[0], true, &ranges, |_| Ok(Some(1024))).unwrap(),
+            Some(Step::Protected(label)) if label=="userdata")
+        );
         for (i, keep) in [(0, false), (1, true), (2, true)] {
             assert!(matches!(
-                plan_erase_step(&nodes[i], keep, &ranges).unwrap(),
+                plan_erase_step(&nodes[i], keep, &ranges, |_| Ok(Some(1024))).unwrap(),
                 Some(Step::Erase(_))
             ));
         }
@@ -1243,5 +1379,398 @@ mod tests {
             &documents(&RawprogramXml::read_all(&[rawprogram]).unwrap()).unwrap(),
         )
         .expect("present split-super and optional missing images should pass preflight");
+    }
+
+    fn start_err(raw: &str) -> String {
+        parse_start_sector(raw, "<test>").unwrap_err().to_string()
+    }
+
+    #[test]
+    fn parse_start_sector_accepts_only_digits_and_disk_end_expressions() {
+        use StartSector::{Abs, FromEnd};
+        let ok = |raw| parse_start_sector(raw, "<test>").unwrap();
+        assert_eq!(ok("0"), Abs(0));
+        assert_eq!(ok(" 34 "), Abs(34));
+        assert_eq!(ok("18446744073709551615"), Abs(u64::MAX));
+        assert_eq!(ok("NUM_DISK_SECTORS-33."), FromEnd(33));
+        assert_eq!(ok("NUM_DISK_SECTORS-33"), FromEnd(33));
+        for bad in [
+            r#"0" num_partition_sectors="9"#,
+            "NUM_DISK_SECTORS-x.",
+            "NUM_DISK_SECTORS-",
+            "NUM_DISK_SECTORS-.",
+            "NUM_DISK_SECTORS-33..",
+            "NUM_DISK_SECTORS+33.",
+            "NUM_DISK_SECTORS - 33.",
+            "num_disk_sectors-33.",
+            "-5",
+            "1e3",
+            "+5",
+            "0x10",
+            "1 2",
+            "5&amp;",
+            "<5",
+            "",
+            "   ",
+            "18446744073709551616",
+            "NUM_DISK_SECTORS-18446744073709551616.",
+        ] {
+            assert!(
+                start_err(bad).contains("<test>: invalid start_sector"),
+                "{bad:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn expression_start_is_bounded_against_a_known_lun_size() {
+        // 1024 - 124 = 900; 900 + 200 runs past the end.
+        let err =
+            ensure_node_within_lun("<erase>", 0, "NUM_DISK_SECTORS-124.", 200, 1024).unwrap_err();
+        assert!(err.to_string().contains("run past the end"), "{err}");
+        assert!(ensure_node_within_lun("<erase>", 0, "NUM_DISK_SECTORS-5.", 5, 1024).is_ok());
+        assert!(ensure_node_within_lun("<erase>", 0, "NUM_DISK_SECTORS-5.", 6, 1024).is_err());
+        let err =
+            ensure_node_within_lun("<erase>", 0, "NUM_DISK_SECTORS-2000.", 1, 1024).unwrap_err();
+        assert!(
+            err.to_string().contains("before the start of LUN 0"),
+            "{err}"
+        );
+        assert!(ensure_node_within_lun("<erase>", 0, r#"1" x="2"#, 1, 1024).is_err());
+    }
+
+    fn userdata_ranges(start: &str) -> Vec<ProtectedRange> {
+        let fw = TempFirmwareDir::new();
+        fw.write(
+            "rawprogram0.xml",
+            &format!(
+                r#"<data><program label="userdata" physical_partition_number="0" start_sector="{start}" num_partition_sectors="100"/></data>"#
+            ),
+        );
+        let xmls = RawprogramXml::read_all(&[fw.path().join("rawprogram0.xml")]).unwrap();
+        collect_protected_ranges(&documents(&xmls).unwrap()).unwrap()
+    }
+
+    fn erase_node_xml(start: &str, num: usize) -> String {
+        format!(
+            r#"<data><erase physical_partition_number="0" start_sector="{start}" num_partition_sectors="{num}"/></data>"#
+        )
+    }
+
+    fn erase_step(
+        ranges: &[ProtectedRange],
+        start: &str,
+        num: usize,
+        size: Option<u64>,
+    ) -> Result<Option<Step<'static>>> {
+        let xml = erase_node_xml(start, num);
+        let doc = ltbox_core::xml::parse(&xml).unwrap();
+        plan_erase_step(&first_node(&doc, "erase"), true, ranges, |_| Ok(size))
+    }
+
+    #[test]
+    fn keep_data_resolves_disk_end_erase_against_protected_userdata() {
+        // userdata = 900..1000 on a 1024-sector LUN.
+        let ranges = userdata_ranges("900");
+        // NUM_DISK_SECTORS-124. = 900: the audit's G1-02 case.
+        assert!(matches!(
+            erase_step(&ranges, "NUM_DISK_SECTORS-124.", 50, Some(1024)).unwrap(),
+            Some(Step::Protected(label)) if label == "userdata"
+        ));
+        assert_eq!(
+            protected_overlap(
+                &ranges,
+                "<program>",
+                0,
+                StartSector::FromEnd(124),
+                200,
+                Some(1024)
+            )
+            .unwrap(),
+            Some("userdata")
+        );
+        // The backup-GPT tail does not touch userdata.
+        assert!(matches!(
+            erase_step(&ranges, "NUM_DISK_SECTORS-5.", 5, Some(1024)).unwrap(),
+            Some(Step::Erase(_))
+        ));
+    }
+
+    #[test]
+    fn keep_data_resolves_a_protected_range_written_as_an_expression() {
+        // NUM_DISK_SECTORS-124. = 900 on 1024 sectors: 900..1000.
+        let ranges = userdata_ranges("NUM_DISK_SECTORS-124.");
+        assert_eq!(ranges[0].start, StartSector::FromEnd(124));
+        assert!(matches!(
+            erase_step(&ranges, "950", 10, Some(1024)).unwrap(),
+            Some(Step::Protected(_))
+        ));
+        assert!(matches!(
+            erase_step(&ranges, "100", 10, Some(1024)).unwrap(),
+            Some(Step::Erase(_))
+        ));
+        // Unknown size: neither side can be resolved, so fail closed.
+        let err = erase_step(&ranges, "100", 10, None).unwrap_err();
+        assert!(
+            err.to_string().contains("keep-data cannot be verified"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn keep_data_fails_closed_for_an_expression_on_an_unknown_size_lun() {
+        let ranges = userdata_ranges("900");
+        let err = erase_step(&ranges, "NUM_DISK_SECTORS-1.", 1, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("keep-data cannot be verified"), "{msg}");
+        assert!(msg.contains("wipe mode"), "{msg}");
+        // Absolute starts need no size; another LUN has no protected range.
+        assert!(matches!(
+            erase_step(&ranges, "100", 10, None).unwrap(),
+            Some(Step::Erase(_))
+        ));
+        assert_eq!(
+            protected_overlap(&ranges, "<erase>", 1, StartSector::FromEnd(1), 1, None).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn protected_ranges_reject_an_unrecognised_start_sector() {
+        let fw = TempFirmwareDir::new();
+        fw.write(
+            "rawprogram0.xml",
+            r#"<data><program label="userdata" physical_partition_number="0" start_sector="NUM_DISK_SECTORS-x." num_partition_sectors="100"/></data>"#,
+        );
+        let xmls = RawprogramXml::read_all(&[fw.path().join("rawprogram0.xml")]).unwrap();
+        assert!(collect_protected_ranges(&documents(&xmls).unwrap()).is_err());
+    }
+
+    #[test]
+    fn planning_rejects_an_unrecognised_start_sector_on_every_destructive_node() {
+        let xml = erase_node_xml("1e3", 8);
+        let doc = ltbox_core::xml::parse(&xml).unwrap();
+        assert!(plan_erase_node(&first_node(&doc, "erase")).is_err());
+        let fw = TempFirmwareDir::new();
+        fw.write_bytes("boot.img", &[0u8; 512]);
+        let doc = ltbox_core::xml::parse(
+            r#"<data><program label="boot_a" filename="boot.img" num_partition_sectors="1" physical_partition_number="0" start_sector="-5"/></data>"#,
+        )
+        .unwrap();
+        assert!(plan_program_node(&first_node(&doc, "program"), fw.path(), 512, None).is_err());
+        fw.write(
+            "patch0.xml",
+            r#"<patches><patch filename="DISK" physical_partition_number="0" start_sector="NUM_DISK_SECTORS-x." byte_offset="0" size_in_bytes="8" value="1"/></patches>"#,
+        );
+        assert!(plan_patch_xml(&fw.path().join("patch0.xml")).is_err());
+        let wipe = TempXml::new(
+            r#"<data><program label="metadata" physical_partition_number="0" start_sector="1e3" num_partition_sectors="8"/></data>"#,
+        );
+        assert!(EdlSession::collect_wipe_erase_plan(&[wipe.path()]).is_err());
+    }
+
+    fn patch_plan(start: &str, byte_off: u64, size: u64) -> PatchNodePlan {
+        PatchNodePlan {
+            byte_off,
+            slot: 0,
+            lun: 0,
+            size,
+            start_sector: start.into(),
+            start: parse_start_sector(start, "<patch>").unwrap(),
+            value: "0".into(),
+        }
+    }
+
+    #[test]
+    fn disk_patch_is_bounded_and_checked_against_keep_data() {
+        let ranges = userdata_ranges("900");
+        // Backup-header patch in the last sector: inside the LUN.
+        let tail = patch_plan("NUM_DISK_SECTORS-1.", 32, 8);
+        assert!(tail.check(&ranges, 512, true, Some(1024)).is_ok());
+        assert!(tail.check(&ranges, 512, false, None).is_ok());
+        // Runs past the end of the LUN.
+        let past = patch_plan("NUM_DISK_SECTORS-1.", 512, 8);
+        assert!(past.check(&[], 512, false, Some(1024)).is_err());
+        // Lands in userdata (900..1000).
+        let inside = patch_plan("NUM_DISK_SECTORS-124.", 0, 8);
+        let err = inside.check(&ranges, 512, true, Some(1024)).unwrap_err();
+        assert!(
+            err.to_string().contains("overlaps protected userdata"),
+            "{err}"
+        );
+        assert!(inside.check(&[], 512, false, Some(1024)).is_ok());
+        // Keep-data cannot be verified without the LUN size.
+        assert!(inside.check(&ranges, 512, true, None).is_err());
+        // The start as written must lie on the disk before the byte offset
+        // moves it back on.
+        let under = patch_plan("NUM_DISK_SECTORS-1025.", 512, 8);
+        assert!(under.check(&[], 512, false, Some(1024)).is_err());
+        // A size-less patch cannot be bounded, in any mode.
+        let empty = patch_plan("999999", 0, 0);
+        assert!(empty.check(&[], 512, false, Some(1024)).is_err());
+        assert!(empty.check(&[], 512, false, None).is_err());
+    }
+
+    /// Firehose peer that answers `<read>` with a fixed sector (or a broken
+    /// pipe) and records every command name.
+    struct FakeLun {
+        sector0: Option<Vec<u8>>,
+        responses: Cursor<Vec<u8>>,
+        commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    const ACK: &[u8] = b"<data><response value=\"ACK\" /></data>";
+
+    impl std::io::Read for FakeLun {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.responses.read(buf)
+        }
+    }
+
+    impl std::io::BufRead for FakeLun {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            let bytes = self.responses.fill_buf()?;
+            if bytes.is_empty() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            Ok(bytes)
+        }
+
+        fn consume(&mut self, amount: usize) {
+            self.responses.consume(amount);
+        }
+    }
+
+    impl std::io::Write for FakeLun {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let xml = std::str::from_utf8(bytes).unwrap();
+            let document = roxmltree::Document::parse(xml).unwrap();
+            let command = document.root_element().first_element_child().unwrap();
+            let name = command.tag_name().name().to_owned();
+            self.commands.lock().unwrap().push(name.clone());
+            let mut response = ACK.to_vec();
+            if name == "read" {
+                let Some(sector) = &self.sector0 else {
+                    return Err(std::io::ErrorKind::BrokenPipe.into());
+                };
+                response.extend_from_slice(sector);
+                response.extend_from_slice(ACK);
+            }
+            self.responses = Cursor::new(response);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl QdlReadWrite for FakeLun {}
+
+    type Commands = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn fake_session(sector0: Option<Vec<u8>>) -> (EdlSession, Commands) {
+        let commands = Commands::default();
+        let session = EdlSession {
+            dev: QdlDevice {
+                rw: Box::new(FakeLun {
+                    sector0,
+                    responses: Cursor::new(Vec::new()),
+                    commands: commands.clone(),
+                }),
+                fh_cfg: qdl::types::FirehoseConfiguration {
+                    storage_sector_size: 512,
+                    send_buffer_size: 1024,
+                    backend: qdl::types::QdlBackend::Serial,
+                    ..qdl::types::FirehoseConfiguration::default()
+                },
+                reset_on_drop: false,
+            },
+            lun_sectors: std::collections::BTreeMap::new(),
+            exited: true,
+        };
+        (session, commands)
+    }
+
+    /// Sector 1 of a valid 1024-sector disk (the primary GPT header).
+    fn gpt_header_sector() -> Vec<u8> {
+        let mut disk = Cursor::new(vec![0u8; 512 * 1024]);
+        gptman::GPT::new_from(&mut disk, 512, [0x11; 16])
+            .unwrap()
+            .write_into(&mut disk)
+            .unwrap();
+        disk.into_inner()[512..1024].to_vec()
+    }
+
+    fn plan_one_erase(session: &mut EdlSession, start: &str, num: usize) -> Result<usize> {
+        let xml = erase_node_xml(start, num);
+        let doc = ltbox_core::xml::parse(&xml).unwrap();
+        let mut total = 0;
+        session
+            .plan_steps(
+                Path::new("rawprogram0.xml"),
+                &doc,
+                RawprogramMode::Verbatim,
+                &[],
+                None,
+                &mut total,
+            )
+            .map(|steps| steps.len())
+    }
+
+    #[test]
+    fn failed_lun_size_read_aborts_planning_before_any_write() {
+        let (mut session, commands) = fake_session(None);
+        let err = plan_one_erase(&mut session, "100", 8).unwrap_err();
+        assert!(err.to_string().contains("GPT probe failed"), "{err}");
+        // The error is not cached as a blank-device answer.
+        assert!(session.lun_sectors.is_empty());
+
+        let fw = TempFirmwareDir::new();
+        fw.write("rawprogram0.xml", &erase_node_xml("100", 8));
+        let xmls = RawprogramXml::read_all(&[fw.path().join("rawprogram0.xml")]).unwrap();
+        let err = session
+            .flash_rawprogram_sources(&xmls, &[], RawprogramMode::Verbatim, None, || {})
+            .unwrap_err();
+        assert!(err.to_string().contains("GPT probe failed"), "{err}");
+        assert!(
+            commands.lock().unwrap().iter().all(|name| name == "read"),
+            "no destructive command may precede a LUN size failure"
+        );
+    }
+
+    #[test]
+    fn unreadable_gpt_header_keeps_the_blank_device_allowance() {
+        let (mut session, _) = fake_session(Some(vec![0x5a; 512]));
+        assert_eq!(plan_one_erase(&mut session, "100", 8).unwrap(), 1);
+        assert_eq!(session.lun_sectors.get(&0), Some(&None));
+        // An expression cannot be resolved without a size, but nothing is protected.
+        assert_eq!(
+            plan_one_erase(&mut session, "NUM_DISK_SECTORS-5.", 5).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn readable_gpt_header_bounds_expression_starts_in_planning() {
+        let (mut session, _) = fake_session(Some(gpt_header_sector()));
+        assert_eq!(
+            plan_one_erase(&mut session, "NUM_DISK_SECTORS-5.", 5).unwrap(),
+            1
+        );
+        assert_eq!(session.lun_sectors.get(&0), Some(&Some(1024)));
+        let err = plan_one_erase(&mut session, "NUM_DISK_SECTORS-124.", 200).unwrap_err();
+        assert!(err.to_string().contains("run past the end"), "{err}");
+    }
+
+    #[test]
+    fn send_firehose_erase_refuses_an_unvalidated_start_sector() {
+        let (mut session, commands) = fake_session(None);
+        for bad in [r#"0" num_partition_sectors="9"#, "-1", "1e3", ""] {
+            assert!(send_firehose_erase(&mut session.dev, 1, 0, bad).is_err());
+        }
+        assert!(commands.lock().unwrap().is_empty());
+        assert!(send_firehose_erase(&mut session.dev, 1, 0, "NUM_DISK_SECTORS-5.").is_ok());
+        assert_eq!(*commands.lock().unwrap(), ["erase"]);
     }
 }
