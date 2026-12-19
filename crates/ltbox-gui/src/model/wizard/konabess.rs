@@ -721,6 +721,7 @@ mod konabess_tests {
             index,
             model: Some(format!("model-{index}")),
             chip: chip.map(str::to_owned),
+            msm_id: Vec::new(),
             gpu_shape: None,
             table: frequency.map(table),
         }

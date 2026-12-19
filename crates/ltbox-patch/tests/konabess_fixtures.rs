@@ -37,6 +37,7 @@ fn real_chip_alias_imports_preserve_dtbs_and_canoe_votes_are_named() {
         "tb322fc.img",
         "tb323fu.img",
         "tb324zc.img",
+        "tb710fu.img",
     ] {
         let image = std::fs::read(fixture_dir.join(name)).unwrap();
         let blobs = extract_vendor_boot_dtbs(&image).unwrap();
@@ -46,7 +47,7 @@ fn real_chip_alias_imports_preserve_dtbs_and_canoe_votes_are_named() {
             let chip = candidate.chip.as_deref().unwrap();
             let aliases: &[&str] = match chip {
                 "diwali" => &["diwali-lte", "diwalip"],
-                "pineapple" => &["pineapplep", "volcano", "volcanop"],
+                "pineapple" => &["pineapplep", "pineappleq", "volcano", "volcanop"],
                 "sun" => &["sunp", "tuna", "tunap"],
                 "canoe" => &["canoep"],
                 other => panic!("unexpected fixture chip: {other}"),
@@ -62,7 +63,7 @@ fn real_chip_alias_imports_preserve_dtbs_and_canoe_votes_are_named() {
                     candidate.index
                 );
             }
-            if chip == "canoe" {
+            if chip == "canoe" || name == "tb710fu.img" {
                 for property in table
                     .groups
                     .iter()
@@ -216,6 +217,8 @@ fn every_real_gpu_dtb_round_trips_and_in_memory_edits_preserve_other_dtbs() {
             &[2usize, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12][..],
         ),
         ("tb323fu.img", &[6usize, 7, 8, 9, 12, 13][..]),
+        // PineappleQ v2 (msm-id 0x2b8, `qcom,pineappleq`) is the DTB TB710FU boots (#133).
+        ("tb710fu.img", &[1usize, 3, 4, 5][..]),
     ];
 
     let mut heterogeneous_stock_groups = 0;
@@ -230,6 +233,21 @@ fn every_real_gpu_dtb_round_trips_and_in_memory_edits_preserve_other_dtbs() {
                 .collect::<Vec<_>>(),
             expected_indices
         );
+        if file_name == "tb710fu.img" {
+            let msm_ids = candidates
+                .iter()
+                .map(|candidate| candidate.msm_id.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                msm_ids,
+                [
+                    vec![0x22d, 0x20000],
+                    vec![0x2aa, 0x20000],
+                    vec![0x241, 0x20000],
+                    vec![0x2b8, 0x20000],
+                ]
+            );
+        }
 
         for candidate in &candidates {
             let chip = candidate
@@ -249,56 +267,63 @@ fn every_real_gpu_dtb_round_trips_and_in_memory_edits_preserve_other_dtbs() {
             heterogeneous_stock_groups += heterogeneous_group_count(table);
         }
 
-        let target = &candidates[0];
-        let chip = target.chip.as_deref().unwrap();
-        let mut edited = target.table.clone().unwrap();
-        let level = &mut edited.groups[0].levels[0];
-        let frequency = level
-            .properties
-            .iter_mut()
-            .find(|property| property.name == "qcom,gpu-freq")
-            .unwrap();
-        frequency.cells[0] = frequency.cells[0].checked_add(1).unwrap();
-        let expected_frequency = frequency.cells[0];
-        let level_vote = level
-            .properties
-            .iter_mut()
-            .find(|property| property.name == "qcom,level")
-            .unwrap();
-        level_vote.cells[0] = level_vote.cells[0].checked_add(1).unwrap();
-        let expected_level_vote = level_vote.cells[0];
-
-        let rebuilt_image =
-            replace_vendor_boot_gpu_table(&image, target.index, chip, &edited).unwrap();
-        let rebuilt_blobs = extract_vendor_boot_dtbs(&rebuilt_image).unwrap();
-        for (index, (before, after)) in original_blobs.iter().zip(&rebuilt_blobs).enumerate() {
-            if index != target.index {
-                assert_eq!(before, after, "{file_name} non-target DTB {index} changed");
-            }
+        // Edit the first and the last candidate (TB710FU: #1 Pineapple v2 and
+        // #5 PineappleQ v2) so a rewrite of the wrong blob cannot pass.
+        let mut targets = vec![&candidates[0]];
+        if candidates.len() > 1 {
+            targets.push(candidates.last().unwrap());
         }
-        let applied = parse_fdt_gpu_info(&rebuilt_blobs[target.index])
-            .unwrap()
-            .table
-            .unwrap();
-        let applied_level = &applied.groups[0].levels[0];
-        assert_eq!(
-            applied_level
+        for target in targets {
+            let chip = target.chip.as_deref().unwrap();
+            let mut edited = target.table.clone().unwrap();
+            let level = &mut edited.groups[0].levels[0];
+            let frequency = level
                 .properties
-                .iter()
+                .iter_mut()
                 .find(|property| property.name == "qcom,gpu-freq")
-                .unwrap()
-                .cells,
-            [expected_frequency]
-        );
-        assert_eq!(
-            applied_level
+                .unwrap();
+            frequency.cells[0] = frequency.cells[0].checked_add(1).unwrap();
+            let expected_frequency = frequency.cells[0];
+            let level_vote = level
                 .properties
-                .iter()
+                .iter_mut()
                 .find(|property| property.name == "qcom,level")
+                .unwrap();
+            level_vote.cells[0] = level_vote.cells[0].checked_add(1).unwrap();
+            let expected_level_vote = level_vote.cells[0];
+
+            let rebuilt_image =
+                replace_vendor_boot_gpu_table(&image, target.index, chip, &edited).unwrap();
+            let rebuilt_blobs = extract_vendor_boot_dtbs(&rebuilt_image).unwrap();
+            for (index, (before, after)) in original_blobs.iter().zip(&rebuilt_blobs).enumerate() {
+                if index != target.index {
+                    assert_eq!(before, after, "{file_name} non-target DTB {index} changed");
+                }
+            }
+            let applied = parse_fdt_gpu_info(&rebuilt_blobs[target.index])
                 .unwrap()
-                .cells,
-            [expected_level_vote]
-        );
+                .table
+                .unwrap();
+            let applied_level = &applied.groups[0].levels[0];
+            assert_eq!(
+                applied_level
+                    .properties
+                    .iter()
+                    .find(|property| property.name == "qcom,gpu-freq")
+                    .unwrap()
+                    .cells,
+                [expected_frequency]
+            );
+            assert_eq!(
+                applied_level
+                    .properties
+                    .iter()
+                    .find(|property| property.name == "qcom,level")
+                    .unwrap()
+                    .cells,
+                [expected_level_vote]
+            );
+        }
 
         let chips = candidates
             .iter()

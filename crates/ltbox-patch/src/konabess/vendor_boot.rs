@@ -45,6 +45,8 @@ pub struct VendorBootDtbInfo {
     pub index: usize,
     pub model: Option<String>,
     pub chip: Option<String>,
+    /// Root `qcom,msm-id` cells; see [`crate::konabess::FdtGpuInfo::msm_id`].
+    pub msm_id: Vec<u32>,
     pub gpu_shape: Option<GpuTableShape>,
     /// Complete parsed table for rendering and in-memory editing.
     pub table: Option<GpuTable>,
@@ -110,6 +112,7 @@ fn inspect_vendor_boot_dtbs_raw(image: &[u8]) -> Result<Vec<VendorBootDtbInfo>> 
                 index,
                 model: parsed.model,
                 chip: parsed.chip,
+                msm_id: parsed.msm_id,
                 gpu_shape,
                 table: parsed.table,
             })

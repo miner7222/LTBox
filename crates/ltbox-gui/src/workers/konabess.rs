@@ -847,6 +847,7 @@ mod tests {
             index: 2,
             model: Some("test".into()),
             chip: Some("waipio".into()),
+            msm_id: Vec::new(),
             gpu_shape: None,
             table: Some(table()),
         }

@@ -24,6 +24,9 @@ pub struct FdtGpuInfo {
     pub model: Option<String>,
     /// Supported Qualcomm chip codename inferred from root `compatible`.
     pub chip: Option<String>,
+    /// Root `qcom,msm-id` cells (SoC id and revision pairs), empty when absent or
+    /// malformed. The bootloader picks the DTB whose id matches the SoC.
+    pub msm_id: Vec<u32>,
     /// Complete GPU table, or `None` when the blob has no such sibling set.
     pub table: Option<GpuTable>,
 }
@@ -268,6 +271,7 @@ fn parse_fdt(fdt: &[u8]) -> Result<ParsedFdt> {
     let mut path = Vec::<String>::new();
     let mut model = None;
     let mut compatible = Vec::<String>::new();
+    let mut msm_id = Vec::<u32>::new();
     let mut groups = Vec::<GpuGroup>::new();
     let mut ranges = Vec::<Range<usize>>::new();
     let mut parent_path: Option<Vec<String>> = None;
@@ -391,6 +395,8 @@ fn parse_fdt(fdt: &[u8]) -> Result<ParsedFdt> {
                         model = first_string(value);
                     } else if name == "compatible" {
                         compatible = string_list(value);
+                    } else if name == "qcom,msm-id" {
+                        msm_id = be_cells(value);
                     }
                 }
                 if let Some(group) = open_group.as_mut() {
@@ -455,6 +461,7 @@ fn parse_fdt(fdt: &[u8]) -> Result<ParsedFdt> {
         info: FdtGpuInfo {
             model,
             chip,
+            msm_id,
             table: (!groups.is_empty()).then_some(GpuTable { groups }),
         },
         table_range,
@@ -661,7 +668,13 @@ fn parse_cell_property(name: &str, value: &[u8]) -> Result<GpuProperty> {
 const CHIP_ALIAS_SETS: [(&str, &[&str]); 4] = [
     (
         "pineapple",
-        &["pineapple", "pineapplep", "volcano", "volcanop"],
+        &[
+            "pineapple",
+            "pineapplep",
+            "pineappleq",
+            "volcano",
+            "volcanop",
+        ],
     ),
     ("sun", &["sun", "sunp", "tuna", "tunap"]),
     ("diwali", &["diwali", "diwali-lte", "diwalip"]),
@@ -734,6 +747,19 @@ fn read_string<'a>(strings: &'a [u8], offset: usize, kind: &str) -> Result<&'a s
         .position(|&byte| byte == 0)
         .ok_or_else(|| error(format!("unterminated FDT {kind}")))?;
     std::str::from_utf8(&tail[..end]).map_err(|e| error(format!("FDT {kind} is not UTF-8: {e}")))
+}
+
+/// Big-endian 32-bit cells, or nothing when `value` is not a whole number of cells.
+fn be_cells(value: &[u8]) -> Vec<u32> {
+    if !value.len().is_multiple_of(4) {
+        return Vec::new();
+    }
+    value
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|cell| u32::from_be_bytes(*cell))
+        .collect()
 }
 
 fn first_string(value: &[u8]) -> Option<String> {
@@ -858,6 +884,12 @@ pub(super) mod test_support {
             &format!("{model}\0").into_bytes(),
             &mut strings,
         );
+        encode_bytes_property(
+            &mut structure,
+            "qcom,msm-id",
+            &[0, 0, 2, 0xb8, 0, 2, 0, 0],
+            &mut strings,
+        );
         encode_begin_node(&mut structure, "untouched-before");
         encode_bytes_property(
             &mut structure,
@@ -865,6 +897,8 @@ pub(super) mod test_support {
             &[0xaa, 0xbb, 0xcc, 0xdd],
             &mut strings,
         );
+        // A child property of the same name must not replace the root one.
+        encode_bytes_property(&mut structure, "qcom,msm-id", &[0, 0, 0, 1], &mut strings);
         structure.extend_from_slice(&FDT_END_NODE.to_be_bytes());
         structure.extend_from_slice(&encode_table(table, &mut strings).unwrap());
         encode_begin_node(&mut structure, "untouched-after");
@@ -925,11 +959,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn msm_id_comes_from_the_root_node() {
+        let fdt = synthetic_fdt("pineappleq", "Synthetic Q", &table(&[(0, 1)], 100));
+        let info = parse_fdt_gpu_info(&fdt).unwrap();
+        assert_eq!(info.chip.as_deref(), Some("pineapple"));
+        assert_eq!(info.msm_id, [0x2b8, 0x20000]);
+    }
+
+    #[test]
+    fn msm_id_cells_are_big_endian_and_whole() {
+        assert_eq!(be_cells(&[0, 0, 2, 0xb8, 0, 2, 0, 0]), vec![0x2b8, 0x20000]);
+        assert!(be_cells(&[0, 0, 2]).is_empty());
+        assert!(be_cells(&[]).is_empty());
+    }
+
+    #[test]
     fn chip_name_matching_reuses_the_fdt_alias_families() {
         for alias in ["sun", "sunp", "tuna", "tunap", "qcom,tuna"] {
             assert!(chip_names_match("sun", alias));
         }
         assert!(chip_names_match("pineapple", "volcano"));
+        assert!(chip_names_match("pineapple", "pineappleq"));
         assert!(chip_names_match("diwali", "diwali-lte"));
         assert!(chip_names_match("canoe", "canoep"));
         assert!(!chip_names_match("sun", "pineapple"));

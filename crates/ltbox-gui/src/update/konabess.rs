@@ -350,6 +350,7 @@ mod tests {
             index,
             model: Some("test".into()),
             chip: Some(chip.into()),
+            msm_id: Vec::new(),
             gpu_shape: None,
             table: Some(table(frequency)),
         }

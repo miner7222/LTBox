@@ -504,6 +504,7 @@ fn apply_konabess_table_scene(app: &mut App) {
         index: 3,
         model: Some("Qualcomm Technologies, Inc. Sun GPU".to_string()),
         chip: Some("sun".to_string()),
+        msm_id: Vec::new(),
         gpu_shape: None,
         table: Some(stock.clone()),
     };

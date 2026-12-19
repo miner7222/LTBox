@@ -302,8 +302,12 @@ impl App {
             let shape = compact_gpu_shape(candidate.gpu_shape.as_ref(), self);
             let is_likely = self.konabess.is_probable_target(index);
             let likely_note = is_likely.then(|| self.t("konabess_target_likely").to_string());
+            let identity = match msm_id_label(&candidate.msm_id) {
+                Some(msm_id) => format!("#{index} · {model} · {chip} · msm-id {msm_id}"),
+                None => format!("#{index} · {model} · {chip}"),
+            };
             let details = row![
-                text(format!("#{index} · {model} · {chip}"))
+                text(identity)
                     .size(theme::text_size::BODY_MEDIUM)
                     .width(Length::Fill),
             ]
@@ -401,6 +405,31 @@ impl App {
             true,
         ))
     }
+}
+
+/// `qcom,msm-id` as `id/revision` pairs in lowercase hex, so a user can match the
+/// DTB their SoC boots against `/sys/firmware/devicetree/base/qcom,msm-id`
+/// (`xxd` prints the same cells as raw bytes: `0000 02b8 0002 0000`). A cell
+/// count that could also be legacy 3-cell records (3, 6, 9, ...) or is odd is
+/// shown cell by cell rather than grouped wrongly.
+fn msm_id_label(cells: &[u32]) -> Option<String> {
+    if cells.is_empty() {
+        return None;
+    }
+    let (pairs, rest) = cells.as_chunks::<2>();
+    Some(if rest.is_empty() && !cells.len().is_multiple_of(3) {
+        pairs
+            .iter()
+            .map(|[id, revision]| format!("{id:#x}/{revision:#x}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        cells
+            .iter()
+            .map(|cell| format!("{cell:#x}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 fn target_label(target: &ltbox_patch::konabess::VendorBootDtbInfo) -> String {
@@ -2033,11 +2062,33 @@ mod tests {
     }
 
     #[test]
+    fn msm_id_label_shows_id_revision_pairs() {
+        assert_eq!(super::msm_id_label(&[]), None);
+        assert_eq!(
+            super::msm_id_label(&[0x2b8, 0x20000]).as_deref(),
+            Some("0x2b8/0x20000")
+        );
+        assert_eq!(
+            super::msm_id_label(&[0x286, 0x20000, 0x2be, 0x20000]).as_deref(),
+            Some("0x286/0x20000, 0x2be/0x20000")
+        );
+        assert_eq!(
+            super::msm_id_label(&[0x2b8, 0x20000, 0x8]).as_deref(),
+            Some("0x2b8 0x20000 0x8")
+        );
+        assert_eq!(
+            super::msm_id_label(&[1, 2, 3, 4, 5, 6]).as_deref(),
+            Some("0x1 0x2 0x3 0x4 0x5 0x6")
+        );
+    }
+
+    #[test]
     fn target_label_contains_only_the_dtb_index() {
         let target = VendorBootDtbInfo {
             index: 6,
             model: Some("Qualcomm Technologies, Inc. SunP v2 Alt. Thermal Profile SoC".into()),
             chip: Some("sun".into()),
+            msm_id: Vec::new(),
             gpu_shape: None,
             table: None,
         };
