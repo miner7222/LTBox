@@ -4,9 +4,9 @@
 
 use crate::{
     ConnectionStatus, CountryPatchProgress, FirmwareIdentity, LiveLabels, PhaseReporter,
-    WorkflowConfig, build_testkey_arb_overlays, efisp_suffix_for_vendor_boot, fetch_efisp_asset,
-    find_firmware_loader, fingerprint_token_match, is_rollback_protected_model, open_edl_session,
-    transition_to_edl,
+    WorkflowConfig, build_testkey_arb_overlays_for_floors, efisp_suffix_for_vendor_boot,
+    fetch_efisp_asset, find_firmware_loader, fingerprint_token_match, is_rollback_protected_model,
+    open_edl_session, transition_to_edl,
 };
 use ltbox_core::{live, live_debug_tr, live_tr, tr_args};
 
@@ -86,15 +86,19 @@ fn effective_flash_rollback_mode(
     }
 }
 
-/// Never lose a known stored floor when also reading fallback image indices.
-fn manual_device_floors(
+/// The one device rollback floor rule, shared by every flash path.
+///
+/// A classified Fastboot stored floor, when present, is the floor for both locations; image
+/// indices read from the device are not combined with it. Otherwise the floor is the device-image
+/// floor (`edl`: the per-location maximum over both slots). With neither, `None`: the caller reads
+/// the device images itself, or has no floor on an unprotected model.
+fn device_rollback_floors(
     edl: Option<(u64, u64)>,
     fastboot: Option<ltbox_patch::rollback::FastbootRollbackFloors>,
 ) -> Option<ltbox_patch::rollback::RollbackIndices> {
-    let stored = fastboot.map(|f| (f.boot_index, f.vbmeta_system_index));
-    let (boot, vbmeta_system) = match (edl, stored) {
-        (Some((b, v)), Some((sb, sv))) => (b.max(sb), v.max(sv)),
-        (Some(floors), None) | (None, Some(floors)) => floors,
+    let (boot, vbmeta_system) = match (fastboot, edl) {
+        (Some(f), _) => (f.boot_index, f.vbmeta_system_index),
+        (None, Some(floors)) => floors,
         (None, None) => return None,
     };
     Some(ltbox_patch::rollback::RollbackIndices {
@@ -1553,7 +1557,7 @@ mod tests {
     }
 
     #[test]
-    fn manual_floors_preserve_each_known_stored_minimum() {
+    fn device_floors_use_fastboot_when_present_else_image_floor() {
         use ltbox_patch::rollback::{FastbootRollbackFloors, RollbackIndices};
         let fastboot = Some(FastbootRollbackFloors {
             boot_location: 3,
@@ -1561,23 +1565,39 @@ mod tests {
             vbmeta_system_location: 2,
             vbmeta_system_index: 20,
         });
+        let fastboot_floors = Some(RollbackIndices {
+            boot: 100,
+            vbmeta_system: 20,
+        });
         assert_eq!(
-            super::manual_device_floors(None, fastboot),
-            Some(RollbackIndices {
-                boot: 100,
-                vbmeta_system: 20
-            })
+            super::device_rollback_floors(None, fastboot),
+            fastboot_floors
+        );
+        // Fastboot wins when the device images are lower.
+        assert_eq!(
+            super::device_rollback_floors(Some((90, 10)), fastboot),
+            fastboot_floors
+        );
+        // Fastboot wins when the device images are higher: no per-location max.
+        assert_eq!(
+            super::device_rollback_floors(Some((130, 40)), fastboot),
+            fastboot_floors
+        );
+        // Mixed: still no max.
+        assert_eq!(
+            super::device_rollback_floors(Some((90, 30)), fastboot),
+            fastboot_floors
         );
         assert_eq!(
-            super::manual_device_floors(Some((90, 30)), fastboot),
+            super::device_rollback_floors(Some((90, 30)), None),
             Some(RollbackIndices {
-                boot: 100,
+                boot: 90,
                 vbmeta_system: 30
             })
         );
-        assert_eq!(super::manual_device_floors(None, None), None);
+        assert_eq!(super::device_rollback_floors(None, None), None);
         assert_eq!(
-            super::manual_device_floors(Some((0, 0)), None),
+            super::device_rollback_floors(Some((0, 0)), None),
             Some(RollbackIndices {
                 boot: 0,
                 vbmeta_system: 0

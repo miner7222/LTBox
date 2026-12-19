@@ -149,13 +149,20 @@ pub(crate) fn flash_worker(
             return Ok(unreachable());
         };
         Ok(match fastboot_probe_step(dev.get_all_vars())? {
-            Some(v) => FastbootProbe {
+            // A failed `getvar:all` leaves empty vars; that is not an answer, so keep polling and
+            // keep the `RollbackMode::On` gate closed.
+            Some(v) if v.getvar_all_ok => FastbootProbe {
                 rollback_floors: ltbox_patch::rollback::classify_fastboot_rollback_floors(
                     &v.rollback_indices,
                 ),
                 reachable: true,
                 active_slot: v.current_slot,
                 raw_getvar_all: v.raw_getvar_all,
+            },
+            // `current-slot` is read by its own getvar and stays valid without `getvar:all`.
+            Some(v) => FastbootProbe {
+                active_slot: v.current_slot,
+                ..unreachable()
             },
             None => unreachable(),
         })
@@ -353,8 +360,12 @@ pub(crate) fn flash_worker(
         && !edl_start
     {
         live_tr!("ARB", "live_arb_on_fastboot_unreachable");
-        // Best-effort reboot; failures stay in the log and the wizard still gets the Err.
-        if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
+        // Best-effort reboot; failures stay in the log and the wizard still gets the Err. A device
+        // that reached Fastboot but failed `getvar:all` is rebooted from there (ADB-bridged runs
+        // only, as every other pre-EDL abort does); otherwise try ADB.
+        if ltbox_device::fastboot::FastbootDevice::check_device() {
+            reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
+        } else if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
             if let Err(e) = adb.shell("reboot") {
                 live_tr!("ADB", "live_adb_reboot_failed", error = e.to_string());
             } else {
@@ -702,6 +713,28 @@ pub(crate) fn flash_worker(
         }
     }
 
+    // Every rollback check below reads `boot.img` / `vbmeta_system.img` by name, while rawprogram
+    // writes whatever file the XML names. Require the two to agree before any write.
+    let rollback_programmed = if is_rollback_protected_model(&device_model) {
+        match rollback_image_mapping(&raw_xmls) {
+            Ok(programmed) => programmed,
+            Err((image, error)) => {
+                let err = tr_args!("err_patch_arb_inspect_failed", image = image, error = error);
+                ltbox_core::live!("[ARB] {err}");
+                if xiaoxin_pro13_flash {
+                    // TB376FC/TB390FU: every unsafe case reboots to system, as the block above.
+                    session.reset_tolerant();
+                } else {
+                    abort_before_writes(&mut session, edl_start);
+                }
+                return Err(err);
+            }
+        }
+    } else {
+        // No rollback checks on unprotected models: keep the missing-image skip below.
+        [false, false]
+    };
+
     // Manual is a checked request, not an automatic clamp. Resolve its floor
     // before entering any signing branch or issuing a partition write. Keeping
     // this outside the Lenovo-key gate also protects unchanged stock images.
@@ -718,7 +751,8 @@ pub(crate) fn flash_worker(
                     boot: 0,
                     vbmeta_system: 0,
                 }
-            } else if let Some(floors) = manual_device_floors(edl_floors, fastboot_rollback_floors)
+            } else if let Some(floors) =
+                device_rollback_floors(edl_floors, fastboot_rollback_floors)
             {
                 floors
             } else {
@@ -814,6 +848,24 @@ pub(crate) fn flash_worker(
                 return Err(e);
             }
         };
+        // The device images decide the key class only. The floor follows the single rollback floor
+        // rule: a Fastboot stored floor wins, else the device image floor read above.
+        // A model without rollback protection has no floor to check.
+        let floors = if !is_rollback_protected_model(&device_model) {
+            RollbackIndices {
+                boot: 0,
+                vbmeta_system: 0,
+            }
+        } else {
+            device_rollback_floors(
+                Some((dev.boot_floor, dev.vbs_floor)),
+                fastboot_rollback_floors,
+            )
+            .unwrap_or(RollbackIndices {
+                boot: dev.boot_floor,
+                vbmeta_system: dev.vbs_floor,
+            })
+        };
         let policy = lenovo_firmware_device_policy(dev.class, user_abl.is_some());
         match policy {
             LenovoFirmwareDevicePolicy::AbortUnknown => {
@@ -831,7 +883,7 @@ pub(crate) fn flash_worker(
                     ltbox_patch::avb::extract_image_avb_info(&fw_dir.join("vbmeta_system.img"))
                         .map(|i| i.rollback_index)
                         .unwrap_or(0);
-                let downgrade = fw_boot_idx < dev.boot_floor || fw_vbs_idx < dev.vbs_floor;
+                let downgrade = fw_boot_idx < floors.boot || fw_vbs_idx < floors.vbmeta_system;
                 if (!xiaoxin_pro13_flash && cfg.modify_region) || downgrade {
                     abort_before_writes(&mut session, edl_start);
                     // Same cause as an unresolvable signing key: this device
@@ -903,11 +955,10 @@ pub(crate) fn flash_worker(
                     }
                 }
 
-                let built = build_testkey_arb_overlays(
-                    &mut session,
+                let built = build_testkey_arb_overlays_for_floors(
                     fw_dir,
                     &arb_work_dir,
-                    crate::arb_overlay::DeviceFloors::Known(dev.boot_floor, dev.vbs_floor),
+                    (floors.boot, floors.vbmeta_system),
                     manual_plan.map(|plan| plan.targets),
                     true,
                     resign_base.as_deref(),
@@ -955,11 +1006,10 @@ pub(crate) fn flash_worker(
                     boot: 0,
                     vbmeta_system: 0,
                 }
-            } else if let Some((boot, vbmeta_system)) = edl_floors {
-                RollbackIndices {
-                    boot,
-                    vbmeta_system,
-                }
+            } else if let Some(floors) =
+                device_rollback_floors(edl_floors, fastboot_rollback_floors)
+            {
+                floors
             } else {
                 let stage = tempfile::tempdir()
                     .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
@@ -991,11 +1041,10 @@ pub(crate) fn flash_worker(
                 let _ = std::fs::remove_dir_all(&arb_work_dir);
                 std::fs::create_dir_all(&arb_work_dir)
                     .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-                build_testkey_arb_overlays(
-                    &mut session,
+                build_testkey_arb_overlays_for_floors(
                     fw_dir,
                     &arb_work_dir,
-                    crate::arb_overlay::DeviceFloors::Known(floors.boot, floors.vbmeta_system),
+                    (floors.boot, floors.vbmeta_system),
                     Some(plan.targets),
                     false,
                     None,
@@ -1025,25 +1074,26 @@ pub(crate) fn flash_worker(
     } else if rb_mode != ltbox_patch::rollback::RollbackMode::Off && target_is_canoe {
         // Protected GBL models (TB323FU) stage the testkey chain whenever the install is a downgrade,
         // independent of region/wipe: the matching `_arb` GBL is flashed to efisp in the same `need`
-        // cases, keeping the chain and its root of trust paired. Fastboot does not expose the index, so
-        // dump it over EDL, testkey re-sign the four AVB partitions and stage overlays (or flash stock
-        // when not a downgrade).
+        // cases, keeping the chain and its root of trust paired. Fastboot normally does not expose the
+        // index, so the floor follows the single rollback floor rule: a Fastboot stored floor, else the
+        // EDL-start floor, else the both-slot device image dump. Testkey re-sign the four AVB
+        // partitions and stage overlays (or flash stock when not a downgrade).
         let arb_work_dir = ltbox_core::app_paths::work_dir_for("flash_arb");
         let _ = std::fs::remove_dir_all(&arb_work_dir);
         std::fs::create_dir_all(&arb_work_dir)
             .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
-        let device_floors = match (edl_floors, active_slot.as_deref()) {
-            (Some((boot, vbs)), _) => crate::arb_overlay::DeviceFloors::Known(boot, vbs),
-            (None, Some(slot)) => crate::arb_overlay::DeviceFloors::ReadActiveSlot(slot),
-            (None, None) => {
+        let device_floors = match device_rollback_floors(edl_floors, fastboot_rollback_floors) {
+            Some(floors) => (floors.boot, floors.vbmeta_system),
+            None => {
+                // Both slots: the active slot alone can miss a higher index committed on the other.
+                // The key class is not needed here, so no active slot is passed.
                 let device = read_device_vbmeta(&mut session, None, &arb_work_dir)
                     .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
-                crate::arb_overlay::DeviceFloors::Known(device.boot_floor, device.vbs_floor)
+                (device.boot_floor, device.vbs_floor)
             }
         };
-        let (overlays, need) = build_testkey_arb_overlays(
-            &mut session,
+        let (overlays, need) = build_testkey_arb_overlays_for_floors(
             fw_dir,
             &arb_work_dir,
             device_floors,
@@ -1061,37 +1111,45 @@ pub(crate) fn flash_worker(
             .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
 
-        // Per-location device rollback floors. Prefer the component-wise EDL
-        // floors, then a two-entry Fastboot classification: after excluding
-        // recovery location 1, the lower location is vbmeta_system and the
-        // higher is boot. Unclassified layouts require both-slot EDL reads on
-        // protected models; unprotected models have no rollback floor.
-        let (boot_floor, vbs_floor) = match (edl_floors, fastboot_rollback_floors) {
-            (Some((b, v)), _) => (Some(b), Some(v)),
-            (None, Some(floors)) => (Some(floors.boot_index), Some(floors.vbmeta_system_index)),
-            (None, None) if is_rollback_protected_model(&device_model) => {
-                live_tr!("ARB", "live_arb_edl_dump");
-                // Both slots are read: a device running `_b` can hold a higher
-                // index than the `_a` this flash is about to boot.
-                let device =
-                    read_device_vbmeta(&mut session, active_slot.as_deref(), &arb_work_dir)
-                        .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
-                (Some(device.boot_floor), Some(device.vbs_floor))
-            }
-            (None, None) => (None, None),
-        };
+        // Per-location device rollback floors by the single floor rule: a classified Fastboot stored
+        // floor (after excluding recovery location 1 the lower location is vbmeta_system and the
+        // higher is boot) is the floor for both locations; otherwise the component-wise EDL floors.
+        // Unclassified layouts require both-slot EDL reads on protected models; unprotected models
+        // have no rollback floor.
+        let (boot_floor, vbs_floor) =
+            match device_rollback_floors(edl_floors, fastboot_rollback_floors) {
+                // A model without rollback protection has no floor to check.
+                _ if !is_rollback_protected_model(&device_model) => (None, None),
+                Some(floors) => (Some(floors.boot), Some(floors.vbmeta_system)),
+                None => {
+                    live_tr!("ARB", "live_arb_edl_dump");
+                    // Both slots are read: a device running `_b` can hold a higher
+                    // index than the `_a` this flash is about to boot.
+                    let device =
+                        read_device_vbmeta(&mut session, active_slot.as_deref(), &arb_work_dir)
+                            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                    (Some(device.boot_floor), Some(device.vbs_floor))
+                }
+            };
 
-        // (base, on-disk filename, slot label, device floor for this location)
-        let label_pairs: [(&str, &str, &str, Option<u64>); 2] = [
-            ("boot", "boot.img", "boot_a", boot_floor),
+        // (base, on-disk filename, slot label, device floor for this location, XML programs it)
+        let label_pairs: [(&str, &str, &str, Option<u64>, bool); 2] = [
+            (
+                "boot",
+                "boot.img",
+                "boot_a",
+                boot_floor,
+                rollback_programmed[0],
+            ),
             (
                 "vbmeta_system",
                 "vbmeta_system.img",
                 "vbmeta_system_a",
                 vbs_floor,
+                rollback_programmed[1],
             ),
         ];
-        for (log_name, filename, slot_label, loc_floor) in label_pairs {
+        for (log_name, filename, slot_label, loc_floor, xml_programs) in label_pairs {
             let Some(lun) = ltbox_core::partition_lun::lun_for_partition(log_name) else {
                 live_tr!("ARB", "live_arb_skip_no_lun", name = log_name);
                 if xiaoxin_pro13_flash {
@@ -1103,6 +1161,18 @@ pub(crate) fn flash_worker(
             };
             let source = fw_dir.join(filename);
             if !source.exists() {
+                if xml_programs {
+                    // A missing input for an image rawprogram will write, not a skip.
+                    let err = tr_args!(
+                        "err_patch_arb_inspect_failed",
+                        image = log_name,
+                        error =
+                            format!("{} is missing but the rawprogram XML programs it", filename)
+                    );
+                    ltbox_core::live!("[ARB] {err}");
+                    abort_before_writes(&mut session, edl_start);
+                    return Err(err);
+                }
                 live_tr!(
                     "ARB",
                     "live_arb_skip_image_missing",
@@ -1694,6 +1764,57 @@ fn validate_canoe_rawprogram(
     Ok(())
 }
 
+/// Rollback checks read `boot.img` / `vbmeta_system.img` by name, but rawprogram writes the file a
+/// `program` node names. Require every non-empty `boot` / `vbmeta_system` program entry (label with
+/// or without an `_a`/`_b` suffix) to name exactly those files, no directory part.
+///
+/// Returns whether `[boot, vbmeta_system]` are programmed at all. `Err` is `(label, detail)`.
+fn rollback_image_mapping(xmls: &[RawprogramXml]) -> Result<[bool; 2], (String, String)> {
+    const CHECKED: [(&str, &str); 2] =
+        [("boot", "boot.img"), ("vbmeta_system", "vbmeta_system.img")];
+    let mut programmed = [false; 2];
+    for xml in xmls {
+        let doc = xml
+            .document()
+            .map_err(|e| ("rawprogram".to_string(), e.to_string()))?;
+        for node in doc
+            .descendants()
+            .filter(|node| node.tag_name().name().eq_ignore_ascii_case("program"))
+        {
+            let label = node.attribute("label").unwrap_or("").trim();
+            let lower = label.to_ascii_lowercase();
+            let base = lower
+                .strip_suffix("_a")
+                .or_else(|| lower.strip_suffix("_b"))
+                .unwrap_or(&lower);
+            let Some(index) = CHECKED.iter().position(|(name, _)| *name == base) else {
+                continue;
+            };
+            let filename = node.attribute("filename").unwrap_or("").trim();
+            // rawprogram skips an empty filename and a missing or zero `num_partition_sectors`
+            // (`plan_program_node`); an unparsable count is left for rawprogram to reject.
+            let zero_sectors = node
+                .attribute("num_partition_sectors")
+                .is_none_or(|n| n.trim().parse::<u64>() == Ok(0));
+            if filename.is_empty() || zero_sectors {
+                continue;
+            }
+            let expected = CHECKED[index].1;
+            if filename != expected {
+                return Err((
+                    label.to_string(),
+                    format!(
+                        "{} programs `{filename}`, rollback checks read `{expected}`",
+                        xml.path().display()
+                    ),
+                ));
+            }
+            programmed[index] = true;
+        }
+    }
+    Ok(programmed)
+}
+
 /// True when a rawprogram XML programs a non-empty, existing image into
 /// `efisp`, so rawprogram itself provisions the partition. Any read/parse
 /// failure or unsafe path for an entry counts as not shipped, and so does any
@@ -1894,6 +2015,56 @@ mod tests {
         for wipe in [false, true] {
             check(Yes, None, false, false, true, wipe).unwrap();
             check(No, Some(Yes), false, false, true, wipe).unwrap();
+        }
+    }
+
+    #[test]
+    fn rollback_image_mapping_requires_the_names_the_checks_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut n = 0;
+        let mut xml = |body: &str| {
+            n += 1;
+            let path = dir.path().join(format!("rawprogram{n}.xml"));
+            std::fs::write(&path, format!("<data>{body}</data>")).unwrap();
+            super::RawprogramXml::read(&path).unwrap()
+        };
+        let map = |p: &super::RawprogramXml| super::rollback_image_mapping(std::slice::from_ref(p));
+
+        let good = xml(
+            r#"<program num_partition_sectors="8" label="boot_a" filename="boot.img"/>
+            <program num_partition_sectors="8" label="boot_b" filename="boot.img"/>
+            <program num_partition_sectors="8" label="vbmeta_system" filename="vbmeta_system.img"/>
+            <program num_partition_sectors="8" label="init_boot_a" filename="init_boot.img"/>
+            <program num_partition_sectors="8" label="vbmeta_a" filename="vbmeta.img"/>"#,
+        );
+        assert_eq!(map(&good), Ok([true, true]));
+        assert_eq!(
+            map(&xml(
+                r#"<program num_partition_sectors="8" label="boot_a" filename=""/><erase label="vbmeta_system_a"/>"#
+            )),
+            Ok([false, false])
+        );
+        assert_eq!(
+            map(&xml(
+                r#"<program num_partition_sectors="8" label="boot_a" filename="boot.img"/>"#
+            )),
+            Ok([true, false])
+        );
+        // rawprogram skips zero-sector and count-less nodes, so the check does too.
+        assert_eq!(
+            map(&xml(
+                r#"<program num_partition_sectors="0" label="boot_b" filename="boot_other.img"/>
+                <program label="vbmeta_system_a" filename="other.img"/>"#
+            )),
+            Ok([false, false])
+        );
+        for bad in [
+            r#"<program num_partition_sectors="8" label="boot_a" filename="boot_signed.img"/>"#,
+            r#"<program num_partition_sectors="8" label="boot_b" filename="img/boot.img"/>"#,
+            r#"<program num_partition_sectors="8" label="vbmeta_system_a" filename="vbmeta_system_x.img"/>"#,
+            r#"<program num_partition_sectors="8" label="Boot_A" filename="BOOT.IMG"/>"#,
+        ] {
+            assert!(map(&xml(bad)).is_err(), "{bad}");
         }
     }
 

@@ -58,6 +58,10 @@ pub struct FastbootVars {
     /// Raw `getvar:all` dump (the INFO lines joined), with a `serialno:` line
     /// guaranteed. Saved as `getvar.txt` in the Flash critical backup.
     pub raw_getvar_all: String,
+    /// `true` only when the `getvar:all` command itself succeeded. `get_all_vars`
+    /// stays best-effort, so a failed dump yields empty fields with this `false`;
+    /// callers that need the rollback indices must not read that as "no floor".
+    pub getvar_all_ok: bool,
 }
 
 pub struct FastbootDevice {
@@ -322,6 +326,7 @@ impl FastbootDevice {
             vars.serialno = Some(sn);
         }
         if let Ok(lines) = self.command_all("getvar:all") {
+            vars.getvar_all_ok = true;
             for line in &lines {
                 apply_getvar_all_line(&mut vars, line);
             }

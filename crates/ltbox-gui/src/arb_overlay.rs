@@ -445,15 +445,10 @@ fn build_testkey_arb_overlays_from_images(
     Ok(overlays)
 }
 
-/// Supply measured floors or an explicitly known active slot.
-pub(crate) enum DeviceFloors<'a> {
-    Known(u64, u64),
-    ReadActiveSlot(&'a str),
-}
-
 /// Testkey re-sign overlays for an AVB flash (anti-rollback downgrade, Lenovo-key
-/// firmware on a testkey device, cross-region install). The device-committed boot +
-/// vbmeta_system indices come from `device_floors`.
+/// firmware on a testkey device, cross-region install). `device_floors` is the
+/// device-committed `(boot, vbmeta_system)` rollback floor chosen by the caller's single
+/// floor rule; this function reads nothing from the device.
 ///
 /// Layout-aware: it re-signs exactly the partitions the (base) vbmeta chains, each
 /// needing a matching `<part>.img`, so packages without recovery or with a different
@@ -468,61 +463,6 @@ pub(crate) enum DeviceFloors<'a> {
 /// `force_resign` re-signs even without a downgrade (Lenovo-key firmware on a testkey
 /// device). Returns `(overlays, need)`; `need` is true when an automatic downgrade or a
 /// manual index change requires the `_arb` (testkey-root) GBL.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_testkey_arb_overlays(
-    session: &mut ltbox_device::edl::EdlSession,
-    fw_dir: &std::path::Path,
-    work_dir: &std::path::Path,
-    device_floors: DeviceFloors<'_>,
-    manual_targets: Option<ltbox_patch::rollback::RollbackIndices>,
-    force_resign: bool,
-    vbmeta_base: Option<&std::path::Path>,
-) -> std::result::Result<(Vec<ArbOverlay>, bool), String> {
-    let lun_of = |label: &str| -> std::result::Result<u8, String> {
-        ltbox_core::partition_lun::lun_for_partition(label)
-            .ok_or_else(|| format!("no hardcoded LUN for {label}"))
-    };
-    let idx_of = |path: &std::path::Path| -> std::result::Result<u64, String> {
-        Ok(ltbox_patch::avb::extract_image_avb_info(path)
-            .map_err(|e| format!("AVB inspect {}: {e}", path.display()))?
-            .rollback_index)
-    };
-
-    // Device-committed per-location indices (boot + vbmeta_system), used as fixed floors
-    // by `build_testkey_arb_overlays_for_floors`. `DeviceFloors::Known` carries values the
-    // caller already read; otherwise read the ACTIVE slot (a first-time user may be on `_b`).
-    let (dev_boot_idx, dev_vbs_idx) = match device_floors {
-        DeviceFloors::Known(boot, vbs) => (boot, vbs),
-        DeviceFloors::ReadActiveSlot(slot) => {
-            let dev_boot = format!("boot{}", active_slot_suffix(Some(slot)));
-            let dev_vbs = format!("vbmeta_system{}", active_slot_suffix(Some(slot)));
-            let dev_boot_img = work_dir.join(format!("dev_{dev_boot}.img"));
-            let dev_vbs_img = work_dir.join(format!("dev_{dev_vbs}.img"));
-            session
-                .dump_partition(&dev_boot, &dev_boot_img, 0, lun_of(&dev_boot)?)
-                .map_err(|e| format!("dump device {dev_boot}: {e}"))?;
-            session
-                .dump_partition(&dev_vbs, &dev_vbs_img, 0, lun_of(&dev_vbs)?)
-                .map_err(|e| format!("dump device {dev_vbs}: {e}"))?;
-            let b = idx_of(&dev_boot_img)?;
-            let v = idx_of(&dev_vbs_img)?;
-            let _ = std::fs::remove_file(&dev_boot_img);
-            let _ = std::fs::remove_file(&dev_vbs_img);
-            (b, v)
-        }
-    };
-
-    build_testkey_arb_overlays_for_floors(
-        fw_dir,
-        work_dir,
-        (dev_boot_idx, dev_vbs_idx),
-        manual_targets,
-        force_resign,
-        vbmeta_base,
-    )
-}
-
-/// Pure image-staging entry point shared by the transport wrapper and fixtures.
 pub(crate) fn build_testkey_arb_overlays_for_floors(
     fw_dir: &std::path::Path,
     work_dir: &std::path::Path,
