@@ -287,6 +287,9 @@ pub(crate) struct App {
     /// Bumped whenever a non-modal picker reply could no longer belong to the
     /// screen or device that opened it; see `PickerOrigin`.
     pub(crate) picker_epoch: u64,
+    /// Last nonempty serial a poll identified. Unlike the snapshot's serial it
+    /// survives a disconnect, so a swapped device is told from a reconnect.
+    pub(crate) last_identified_serial: Option<String>,
     /// Latest live firmware flash progress snapshot for the shared exec card.
     pub(crate) flash_progress: Option<ltbox_device::edl::FlashProgress>,
     pub(crate) log_popup_open: bool,
@@ -460,6 +463,7 @@ impl Default for App {
             simple_flash: SimpleFlashWizard::default(),
             advanced_wizard_open: AdvancedWizardOpen::default(),
             picker_epoch: 0,
+            last_identified_serial: None,
             flash_progress: None,
             log_popup_open: false,
             #[cfg(feature = "demo")]

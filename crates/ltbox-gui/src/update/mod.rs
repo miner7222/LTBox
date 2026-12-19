@@ -210,6 +210,22 @@ impl App {
     fn forget_previous_target(&mut self) {
         self.device = device_snapshot::DeviceSnapshot::default();
         self.invalidate_device_views();
+        // The next identification starts from a clean state, so it is the first
+        // one rather than a swap that would clean up a second time.
+        self.last_identified_serial = None;
+        self.forget_previous_device_state();
+    }
+
+    /// A different device was identified (swap, also across a disconnect). The
+    /// snapshot already holds the new device, so only what the previous one
+    /// produced goes.
+    fn forget_swapped_device(&mut self) {
+        tracing::debug!("a different device was identified; dropping state of the previous one");
+        self.forget_previous_device_state();
+    }
+
+    /// Per-device state shared by a target move and a device swap.
+    fn forget_previous_device_state(&mut self) {
         // Dialogs that act on "the device" were opened for the previous one.
         self.reboot_confirm_target = None;
         self.flash_serial_prompt = None;
@@ -232,16 +248,66 @@ impl App {
             self.konabess.cleanup_prepared();
             self.konabess.step = KonaBessStep::Loader;
         }
-        if !self.root.kernel_version_manual {
-            self.root.kernel_version = None;
+        // Root and Boot Recovery inputs (kernel version, typed or probed;
+        // rescue region; payloads) were chosen for the previous device.
+        if !self.root.is_in_exec() {
+            self.root.reset();
         }
+        if !self.sysupdate.is_in_exec() {
+            self.sysupdate.reset();
+        }
+        // Rollback indices typed for the previous device's firmware.
+        self.manual_rollback_editor = None;
+        self.manual_rollback_buffers = None;
         // A backup picked for the previous device names only its model, so on a
         // same-model GBL tablet it would restore the previous device's images.
         if !self.unroot.is_in_exec() {
             self.unroot.reset();
         }
-        // Queued device work (`defers_message`) was meant for the previous
-        // device and goes; choice input and host-only actions survive.
+        // An open file/folder picker was aimed at the previous device's wizard.
+        self.picker_target = PickerTarget::None;
+        // Advanced wizards hold folders, loaders, LUNs, regions and countries
+        // picked for the previous device: close the open one and clear the
+        // rest, as leaving the page does, unless it is executing.
+        if !self.dump_phys.is_in_exec() {
+            self.dump_phys.reset();
+        }
+        if !self.flash_phys.is_in_exec() {
+            self.flash_phys.reset();
+        }
+        if !self.simple_flash.is_in_exec() {
+            self.simple_flash.reset();
+        }
+        let open_wizard_executing = match self.advanced_wizard_open {
+            AdvancedWizardOpen::None => true,
+            AdvancedWizardOpen::FlashParts => self.flash_parts.is_in_exec(),
+            AdvancedWizardOpen::DumpParts => self.dump_parts.is_in_exec(),
+            AdvancedWizardOpen::DumpPhys => self.dump_phys.is_in_exec(),
+            AdvancedWizardOpen::FlashPhys => self.flash_phys.is_in_exec(),
+            AdvancedWizardOpen::SimpleFlash => self.simple_flash.is_in_exec(),
+        };
+        if !open_wizard_executing {
+            self.set_advanced_wizard_open(AdvancedWizardOpen::None);
+        }
+        if self.adv_wizard.action.is_some() && !self.adv_wizard.is_in_exec() {
+            self.adv_wizard.reset();
+            self.adv_confirm_path = None;
+            self.region_target_popup_open = false;
+        }
+        // A country draft was chosen for the previous device's firmware.
+        if self.country_popup_open {
+            self.country_popup_open = false;
+            self.country_popup_search.clear();
+            self.country_popup_draft = CountryAction::Unset;
+        }
+        self.adv_needs_country = false;
+        self.drop_queued_device_work();
+    }
+
+    /// Queued device work (`defers_message`) was meant for a device that can
+    /// no longer be shown to be the current one and goes; choice input and
+    /// host-only actions survive.
+    pub(crate) fn drop_queued_device_work(&mut self) {
         let queued = self.queries.poll_deferred.len();
         self.queries.poll_deferred.retain(|message| {
             matches!(
@@ -278,7 +344,24 @@ impl App {
     /// choice state. For results that did not enumerate USB (a GPT scan
     /// proving EDL): their empty inventory says nothing about attached devices.
     pub(crate) fn apply_observed_connection(&mut self, poll: DevicePollResult) {
+        // Identity key: the nonempty serial. ADB reports `ro.serialno` and
+        // Fastboot `getvar serialno` (the same value for one unit), while EDL
+        // reports none, so the empty serial of an EDL poll is skipped and an
+        // ADB/Fastboot/EDL transition of one device never reads as a swap. It is
+        // kept across disconnects (the snapshot resets to an empty serial then),
+        // so a different device plugged in after the first is still detected.
+        let swapped = !poll.serial.is_empty()
+            && self
+                .last_identified_serial
+                .as_deref()
+                .is_some_and(|previous| previous != poll.serial);
+        if !poll.serial.is_empty() {
+            self.last_identified_serial = Some(poll.serial.clone());
+        }
         let change = self.device.apply(poll);
+        if swapped {
+            self.forget_swapped_device();
+        }
         if change.context_changed {
             self.bump_picker_epoch();
         }
@@ -394,6 +477,15 @@ impl App {
         if self.operation.direct_update.is_active() && self_update_gate::blocks_message(&msg) {
             return Task::none();
         }
+        // A driver install owns the USB stack: starts and picker replies are
+        // dropped, not queued, like while an operation runs.
+        if self.installing_drivers
+            && !matches!(msg, Message::Navigate(_))
+            && (self_update_gate::blocks_message(&msg)
+                || matches!(msg, Message::FileSelected(_) | Message::FolderSelected(_)))
+        {
+            return Task::none();
+        }
         #[cfg(feature = "demo")]
         if demo::blocks_device_action(self, &msg) {
             return Task::none();
@@ -403,6 +495,10 @@ impl App {
             || self.software_fix.closing)
             && device_poll_gate::defers_message(self, &msg)
         {
+            if self.queries.poll_deferred.is_empty() {
+                self.queries.poll_deferred_identity =
+                    Some((self.device.connection, self.device.serial.clone()));
+            }
             self.queries.poll_deferred.push_back(msg);
             return Task::none();
         }
@@ -674,7 +770,7 @@ impl App {
                     self.error_msg = Some(tr_args!("err_adb_server_kill_failed", error = error));
                 }
                 return self
-                    .resume_after_device_poll()
+                    .resume_after_host_job()
                     .chain(Task::done(Message::PollDevice));
             }
             Message::StartOver => return self.start_over(),

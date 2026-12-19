@@ -320,3 +320,101 @@ fn device_change_still_invalidates_partition_scans_before_execution() {
     assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
     assert_eq!(app.dump_parts.step, DumpPartsStep::Loader);
 }
+
+fn app_with_unroot_selection(serial: &str) -> App {
+    let mut app = App::default();
+    let _ = app.update(Message::DevicePolled(full_poll(
+        serial,
+        ConnectionStatus::Adb,
+    )));
+    app.unroot.folder_path = Some("backup-of-A".into());
+    app
+}
+
+#[test]
+fn unroot_selection_is_reset_when_another_device_follows_a_disconnect() {
+    let mut app = app_with_unroot_selection("A");
+    let _ = app.update(Message::DevicePolled(serial_only_poll(
+        "",
+        ConnectionStatus::None,
+    )));
+    // Nothing is lost by the disconnect itself.
+    assert!(app.unroot.folder_path.is_some());
+
+    let _ = app.update(Message::DevicePolled(full_poll("B", ConnectionStatus::Adb)));
+
+    assert_eq!(app.device.serial, "B");
+    assert!(app.unroot.folder_path.is_none());
+}
+
+#[test]
+fn unroot_selection_is_reset_by_a_direct_swap_to_another_serial() {
+    let mut app = app_with_unroot_selection("A");
+    app.picker_target = crate::PickerTarget::RootFile;
+    app.root.kernel_version = Some("6.1".to_string());
+    app.root.kernel_version_manual = true;
+    app.advanced_wizard_open = crate::AdvancedWizardOpen::SimpleFlash;
+    app.country_popup_open = true;
+    let _ = app.update(Message::DevicePolled(full_poll("B", ConnectionStatus::Adb)));
+    assert_eq!(app.advanced_wizard_open, crate::AdvancedWizardOpen::None);
+    assert!(!app.country_popup_open);
+    assert!(app.unroot.folder_path.is_none());
+    // A picker opened and a kernel version typed for A do not carry over.
+    assert_eq!(app.picker_target, crate::PickerTarget::None);
+    assert!(app.root.kernel_version.is_none());
+    assert!(!app.root.kernel_version_manual);
+}
+
+#[test]
+fn unroot_selection_survives_a_reconnect_of_the_same_device() {
+    let mut app = app_with_unroot_selection("A");
+    let _ = app.update(Message::DevicePolled(serial_only_poll(
+        "",
+        ConnectionStatus::None,
+    )));
+    let _ = app.update(Message::DevicePolled(full_poll("A", ConnectionStatus::Adb)));
+    assert_eq!(app.device.serial, "A");
+    assert!(app.unroot.folder_path.is_some());
+}
+
+#[test]
+fn unroot_selection_survives_mode_changes_of_one_device() {
+    let mut app = app_with_unroot_selection("A");
+    // EDL reports no serial; Fastboot reports the same one as ADB.
+    for poll in [
+        serial_only_poll("", ConnectionStatus::Edl),
+        full_poll("A", ConnectionStatus::Fastboot),
+        serial_only_poll("", ConnectionStatus::Edl),
+        full_poll("A", ConnectionStatus::Adb),
+    ] {
+        let _ = app.update(Message::DevicePolled(poll));
+        assert!(app.unroot.folder_path.is_some());
+    }
+    assert_eq!(app.last_identified_serial.as_deref(), Some("A"));
+}
+
+#[test]
+fn queued_input_on_one_edl_device_replays_without_a_serial() {
+    let mut app = App::default();
+    let _ = app.update(Message::DevicePolled(full_poll("A", ConnectionStatus::Adb)));
+    // A rebooted to EDL: the snapshot keeps A's serial, EDL polls carry none.
+    let _ = app.update(Message::DevicePolled(serial_only_poll(
+        "",
+        ConnectionStatus::Edl,
+    )));
+    assert_eq!(app.device.connection, ConnectionStatus::Edl);
+    assert_eq!(app.device.serial, "A");
+    app.advanced_wizard_open = crate::AdvancedWizardOpen::FlashParts;
+    app.flash_parts.step = crate::FlashPartsStep::Select;
+    let _ = app.update(Message::PollDevice);
+    let poll = app.queries.poll_in_flight.expect("poll started");
+    let _ = app.update(Message::FlashParts(crate::FlashPartsMsg::FlashPartsClose));
+    assert_eq!(app.queries.poll_deferred.len(), 1);
+    let _ = app.update(Message::DevicePollFinished(
+        poll,
+        Some(serial_only_poll("", ConnectionStatus::Edl)),
+    ));
+    assert!(app.queries.poll_deferred.is_empty());
+    // Replayed, not dropped.
+    assert_eq!(app.advanced_wizard_open, crate::AdvancedWizardOpen::None);
+}

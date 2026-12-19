@@ -108,6 +108,9 @@ pub(crate) struct DeviceQueries {
     pending: HashMap<LookupKind, LookupToken>,
     pub(crate) poll_in_flight: Option<u64>,
     pub(crate) poll_deferred: VecDeque<Message>,
+    /// Connection and serial shown when the first message of
+    /// `poll_deferred` was queued; replay requires the device to still read so.
+    pub(crate) poll_deferred_identity: Option<(crate::ConnectionStatus, String)>,
     pub(crate) region_pending: Option<u64>,
     pub(crate) info_cache: HashMap<String, ltbox_core::lenovo_info::MachineInfo>,
     pub(crate) ota_cache: HashMap<(String, String), Option<ltbox_core::lenovo_ota::OtaUpdate>>,

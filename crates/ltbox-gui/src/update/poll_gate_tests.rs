@@ -199,7 +199,8 @@ fn queued_kill_server_does_not_delay_navigation() {
     assert!(app.adb_server_kill_in_flight);
     assert_eq!(app.queries.poll_deferred.len(), 0);
     assert_eq!(app.current_view, View::Settings);
-    assert_eq!(app.device.serial, "");
+    // A queued host-only action no longer discards the finished poll.
+    assert_eq!(app.device.serial, "stale");
 
     let task = app.update(Message::AdbServerKillFinished(Ok(())));
     assert!(task.units() > 0);
@@ -244,6 +245,80 @@ fn poll_cannot_run_across_an_operation_boundary() {
     assert_eq!(app.queries.poll_in_flight, Some(2));
     let _ = app.update(Message::DevicePollFinished(2, Some(poll("after", "after"))));
     assert_eq!(app.device.serial, "after");
+}
+
+#[test]
+fn queued_start_is_dropped_when_the_poll_identifies_another_device() {
+    let mut app = App::default();
+    let _ = app.update(Message::DevicePolled(poll("A", "TB376FC")));
+    let _ = app.update(Message::PollDevice);
+    let _ = app.update(Message::Unroot(crate::UnrootMsg::UnrootExecStart));
+    assert_eq!(app.queries.poll_deferred.len(), 1);
+
+    let _ = app.update(Message::DevicePollFinished(1, Some(poll("B", "TB376FC"))));
+
+    // The poll is applied, but the queued start never reaches B: replaying it
+    // would have set the "model unsupported" error (TB376FC has no unroot).
+    assert_eq!(app.device.serial, "B");
+    assert!(app.queries.poll_deferred.is_empty());
+    assert!(app.error_msg.is_none());
+    assert!(!app.operation.is_running());
+}
+
+#[test]
+fn queued_start_replays_when_the_poll_names_the_same_device() {
+    let mut app = App::default();
+    let _ = app.update(Message::DevicePolled(poll("A", "TB376FC")));
+    let _ = app.update(Message::PollDevice);
+    let _ = app.update(Message::Unroot(crate::UnrootMsg::UnrootExecStart));
+
+    let _ = app.update(Message::DevicePollFinished(1, Some(poll("A", "TB376FC"))));
+
+    assert_eq!(app.device.serial, "A");
+    assert!(app.queries.poll_deferred.is_empty());
+    assert!(app.error_msg.is_some());
+}
+
+#[test]
+fn installing_drivers_drops_starts_and_picker_replies_but_not_navigation() {
+    let mut app = App {
+        installing_drivers: true,
+        ..App::default()
+    };
+
+    for start in [
+        Message::Flash(crate::FlashMsg::FlashExecStart),
+        Message::Unroot(crate::UnrootMsg::UnrootExecStart),
+        Message::FileSelected(None),
+    ] {
+        assert_eq!(app.update(start).units(), 0);
+    }
+    assert!(!app.operation.is_running());
+    assert!(app.queries.poll_deferred.is_empty());
+    assert!(app.error_msg.is_none());
+
+    let _ = app.update(Message::Navigate(View::Settings));
+    assert_eq!(app.current_view, View::Settings);
+
+    // Once the install is over the same start is handled again.
+    app.installing_drivers = false;
+    let _ = app.update(Message::Unroot(crate::UnrootMsg::UnrootExecStart));
+    assert!(app.error_msg.is_some());
+}
+
+#[test]
+fn rpmb_region_confirm_next_waits_for_the_poll() {
+    let mut app = App::default();
+    app.adv_wizard.open(crate::AdvAction::RpmbRegion);
+    app.adv_wizard.step = crate::AdvStep::Confirm;
+    assert!(app.adv_wizard.is_confirm_step());
+    let _ = app.update(Message::PollDevice);
+
+    let task = app.update(Message::Adv(crate::AdvMsg::AdvWizNext));
+
+    assert_eq!(task.units(), 0);
+    assert_eq!(app.queries.poll_deferred.len(), 1);
+    assert_eq!(app.adv_wizard.step, crate::AdvStep::Confirm);
 }
 
 mod device_choice_activation {
@@ -683,9 +758,71 @@ mod device_choice_activation {
             3 * usize::from(pick_first.is_some()) + 1
         );
         assert!(!app.operation.is_running());
-        let _ = app.update(Message::DevicePollFinished(poll, None));
+        // The poll reads A again; the queued picks then run in order.
+        let both = [adb("A", 1), adb("B", 2)];
+        let Message::DevicePolled(result) = polled_as(&both, "A", "TB-A") else {
+            unreachable!()
+        };
+        let _ = app.update(Message::DevicePollFinished(poll, Some(result)));
         assert!(app.queries.poll_deferred.is_empty());
         app
+    }
+
+    fn queued_reboot_then(result: Option<DevicePollResult>) -> App {
+        let mut app = chosen_a_and_read();
+        let _ = app.update(Message::PollDevice);
+        let poll = app.queries.poll_in_flight.expect("poll started");
+        let _ = app.update(Message::Reboot(crate::RebootMsg::RebootTo(
+            crate::RebootTarget::System,
+        )));
+        assert_eq!(app.queries.poll_deferred.len(), 1);
+        let _ = app.update(Message::DevicePollFinished(poll, result));
+        assert!(app.queries.poll_deferred.is_empty());
+        app
+    }
+
+    #[test]
+    fn queued_start_needs_a_poll_that_still_shows_the_same_device() {
+        let both = [adb("A", 1), adb("B", 2)];
+        let Message::DevicePolled(same) = polled_as(&both, "A", "TB-A") else {
+            unreachable!()
+        };
+        assert!(queued_reboot_then(Some(same)).operation.is_running());
+        test_target::reset();
+        // Enumeration failed: nothing shows A is still the device.
+        assert!(!queued_reboot_then(None).operation.is_running());
+        test_target::reset();
+        // A disappeared while the start waited.
+        let gone = DevicePollResult {
+            status: ConnectionStatus::None,
+            inventory: Vec::new(),
+            ..DevicePollResult::default()
+        };
+        let app = queued_reboot_then(Some(gone));
+        // Dropped, not replayed and refused.
+        assert!(!app.operation.is_running());
+        assert!(app.error_msg.is_none());
+        test_target::reset();
+        // A partial result without a serial: the snapshot still shows A's,
+        // but nothing in this poll does.
+        let Message::DevicePolled(mut partial) = polled_as(&both, "A", "TB-A") else {
+            unreachable!()
+        };
+        partial.serial.clear();
+        assert!(!queued_reboot_then(Some(partial)).operation.is_running());
+    }
+
+    #[test]
+    fn device_work_queued_behind_a_host_job_is_dropped_when_it_ends() {
+        let mut app = chosen_a_and_read();
+        app.adb_server_kill_in_flight = true;
+        let _ = app.update(Message::Reboot(crate::RebootMsg::RebootTo(
+            crate::RebootTarget::System,
+        )));
+        assert_eq!(app.queries.poll_deferred.len(), 1);
+        let _ = app.update(Message::AdbServerKillFinished(Ok(())));
+        assert!(app.queries.poll_deferred.is_empty());
+        assert!(!app.operation.is_running());
     }
 
     #[test]

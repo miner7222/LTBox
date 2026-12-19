@@ -97,7 +97,7 @@ impl App {
             }
         }
         // Never dismiss optimistically: the process monitor owns visibility.
-        self.resume_after_device_poll()
+        self.resume_after_host_job()
             .chain(Task::done(Message::PollSoftwareFix))
     }
 }

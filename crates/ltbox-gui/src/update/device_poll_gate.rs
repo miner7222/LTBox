@@ -123,8 +123,10 @@ pub(super) fn defers_message(app: &App, message: &Message) -> bool {
         }
         Message::Adv(AdvMsg::AdvWizNext) => {
             matches!(app.adv_wizard.action, Some(AdvAction::DetectArb))
-                || (matches!(app.adv_wizard.action, Some(AdvAction::PatchDevinfo))
-                    && app.adv_wizard.is_confirm_step())
+                || (matches!(
+                    app.adv_wizard.action,
+                    Some(AdvAction::PatchDevinfo | AdvAction::RpmbRegion)
+                ) && app.adv_wizard.is_confirm_step())
         }
         _ => matches!(
             message,
@@ -160,8 +162,13 @@ pub(super) fn defers_message(app: &App, message: &Message) -> bool {
 
 impl App {
     pub(super) fn can_poll_device(&self) -> bool {
+        self.queries.poll_deferred.is_empty() && self.device_free_for_poll()
+    }
+
+    /// No poll, operation or host job owns the device. Queued input does not
+    /// count: a poll result is still applied before that input is replayed.
+    fn device_free_for_poll(&self) -> bool {
         self.queries.poll_in_flight.is_none()
-            && self.queries.poll_deferred.is_empty()
             && !self.operation.is_running()
             && !self.installing_drivers
             && !self.adb_server_kill_in_flight
@@ -179,15 +186,40 @@ impl App {
         if !self.queries.finish_poll(id) {
             return Task::none();
         }
-        let apply = self.can_poll_device();
+        // Apply before the queue is replayed: a different device identified by
+        // this poll drops the device work queued for the previous one.
+        let apply = self.device_free_for_poll();
+        // The snapshot merges partial polls and keeps the last serial, so the
+        // result itself must name the device queued input was meant for.
+        if let (Some((connection, serial)), Some(result)) =
+            (&self.queries.poll_deferred_identity, &result)
+            && (result.status != *connection
+                // EDL reports no serial; the snapshot keeps the last one.
+                || (result.status != ConnectionStatus::Edl
+                    && !serial.is_empty()
+                    && result.serial != *serial))
+        {
+            self.drop_queued_device_work();
+        }
         let task = if apply && let Some(result) = result {
             self.update(Message::DevicePolled(result))
         } else {
+            // Without an applied result nothing shows the device queued work
+            // was meant for is still the one attached.
+            self.drop_queued_device_work();
             Task::none()
         };
         // The blocking worker has returned and dropped its USB handles before
-        // workflow input is replayed. Discard the snapshot if input was queued.
+        // workflow input is replayed.
         task.chain(self.resume_after_device_poll())
+    }
+
+    /// A host job (ADB server kill, Software Fix close) ended. No poll has
+    /// shown the device since, so queued device work goes; host-only input
+    /// and device choices replay.
+    pub(crate) fn resume_after_host_job(&mut self) -> Task<Message> {
+        self.drop_queued_device_work();
+        self.resume_after_device_poll()
     }
 
     pub(crate) fn resume_after_device_poll(&mut self) -> Task<Message> {
@@ -196,6 +228,14 @@ impl App {
             || self.software_fix.closing
         {
             return Task::none();
+        }
+        // Replay only on the device the input was queued for: same connection
+        // mode and serial. EDL reports no serial, so two EDL devices of one
+        // model remain indistinguishable here.
+        if let Some(identity) = self.queries.poll_deferred_identity.take()
+            && identity != (self.device.connection, self.device.serial.clone())
+        {
+            self.drop_queued_device_work();
         }
         let mut tasks = Vec::new();
         while self.queries.poll_in_flight.is_none()
@@ -208,6 +248,12 @@ impl App {
             // Dispatch synchronously in input order so busy reservations and
             // wizard edits are applied before the next deferred action.
             tasks.push(self.update(message));
+        }
+        // Input still waiting (a replayed message started another poll) was
+        // checked against the device shown now.
+        if !self.queries.poll_deferred.is_empty() {
+            self.queries.poll_deferred_identity =
+                Some((self.device.connection, self.device.serial.clone()));
         }
         Task::batch(tasks)
     }
