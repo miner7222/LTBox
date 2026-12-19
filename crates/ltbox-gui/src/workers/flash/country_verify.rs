@@ -39,6 +39,8 @@ impl CountrySession for ltbox_device::edl::EdlSession {
     }
 }
 
+/// Flash `patched_path`, read it back and compare. True only when the device holds the patched
+/// bytes; false means the label is already marked failed and later writes must not follow.
 pub(super) fn flash_and_verify_country(
     session: &mut impl CountrySession,
     label: &str,
@@ -46,7 +48,7 @@ pub(super) fn flash_and_verify_country(
     patched_path: &Path,
     verify_path: &Path,
     country_progress: &mut CountryPatchProgress,
-) {
+) -> bool {
     if let Err(e) = session.flash_partition(label, patched_path, 0, lun) {
         live_tr!(
             "Country",
@@ -55,6 +57,7 @@ pub(super) fn flash_and_verify_country(
             error = e.to_string()
         );
         country_progress.mark_failed(label, tr_args!("country_reason_flash_failed", error = e));
+        false
     } else {
         live_tr!("Country", "live_country_patched_flashed", label = label);
         // Read the partition back: a write the programmer acknowledged
@@ -70,6 +73,7 @@ pub(super) fn flash_and_verify_country(
             Ok(true) => {
                 live_tr!("Country", "live_country_verified", label = label);
                 country_progress.mark_flashed(label);
+                true
             }
             Ok(false) => {
                 let reason = ltbox_core::i18n::tr("country_reason_verify_mismatch");
@@ -80,6 +84,7 @@ pub(super) fn flash_and_verify_country(
                     reason = reason
                 );
                 country_progress.mark_failed(label, reason);
+                false
             }
             Err(reason) => {
                 live_tr!(
@@ -89,6 +94,7 @@ pub(super) fn flash_and_verify_country(
                     reason = reason
                 );
                 country_progress.mark_failed(label, reason);
+                false
             }
         }
     }
@@ -188,7 +194,7 @@ mod tests {
                 calls: Vec::new(),
             };
             let mut progress = CountryPatchProgress::new(&["proinfo"]);
-            let ((), log) = ltbox_core::live_sink::capture(|| {
+            let (_, log) = ltbox_core::live_sink::capture(|| {
                 flash_and_verify_country(
                     &mut session,
                     "proinfo",

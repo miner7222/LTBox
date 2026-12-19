@@ -11,6 +11,49 @@ const IMAGE_INFO_SEPARATOR: &str = "
 
 ";
 
+/// A country partition image from the Advanced folder, with the code found in it.
+struct DetectedCountryImage {
+    base: &'static str,
+    name: String,
+    src: std::path::PathBuf,
+    layout: ltbox_patch::country::CountryLayout,
+    detection: ltbox_patch::country::Detection,
+}
+
+/// The image whose code the target is derived from: the first non-persist image, else persist.
+/// Non-persist images that disagree are an error `(names, message)`; the firmware never ships
+/// them and picking one would silently rewrite the other to a code it did not hold.
+/// `undetected` names the non-persist images present without a code: persist alone does not
+/// set the target while one of them could hold a code the detector missed.
+fn country_source<'a>(
+    found: &'a [DetectedCountryImage],
+    undetected: &[String],
+) -> Result<Option<&'a DetectedCountryImage>, (String, String)> {
+    let mut primary = found.iter().filter(|image| image.base != "persist");
+    let Some(first) = primary.next() else {
+        if let (Some(missing), Some(persist)) = (undetected.first(), found.first()) {
+            return Err((
+                missing.clone(),
+                format!(
+                    "{missing} has no detectable country code; {} alone does not set the target",
+                    persist.name
+                ),
+            ));
+        }
+        return Ok(found.first());
+    };
+    if let Some(other) = primary.find(|image| image.detection.code != first.detection.code) {
+        return Err((
+            format!("{}, {}", first.name, other.name),
+            format!(
+                "{} {} vs {} {}",
+                first.name, first.detection.code, other.name, other.detection.code
+            ),
+        ));
+    }
+    Ok(Some(first))
+}
+
 /// Inspect local image files, read-only: the per-image `avbtool info_image`
 /// report, headed with how many images were inspected and how many carried AVB
 /// metadata. A 0-byte file is reported as an invalid image, not as "no
@@ -296,11 +339,11 @@ pub(crate) fn advanced_file_worker(
             }
         }
         AdvAction::PatchDevinfo => {
-            // The firmware flash's country step, offline: patch every country
-            // partition image present in the folder (at least one must exist),
-            // with the same field-only rule per partition.
-            use crate::workers::flash::{COUNTRY_PARTITION_BASES, is_field_only_country_partition};
-            use ltbox_patch::region::{EU_COUNTRY_CODES as EU, KNOWN_COUNTRY_CODES as KNOWN};
+            // The firmware flash's country step, offline: every country partition image present
+            // in the folder (at least one must exist) is detected first, one target is derived
+            // from the first non-persist code, and each image is patched to that same target.
+            use crate::workers::flash::COUNTRY_PARTITION_BASES;
+            use ltbox_patch::country::{CountryLayout, detect_file, patch_file, retarget};
             let Some(new_code) = adv_country.as_deref() else {
                 return Err(ltbox_core::i18n::tr("err_country_target_missing"));
             };
@@ -310,10 +353,10 @@ pub(crate) fn advanced_file_worker(
                     path = input.display().to_string()
                 ));
             }
-            let mut any_written = false;
             let mut any_found = false;
+            let mut found = Vec::new();
+            let mut undetected = Vec::new();
             for base in COUNTRY_PARTITION_BASES.iter().copied() {
-                let field_only = is_field_only_country_partition(base);
                 let name = format!("{base}.img");
                 let name = name.as_str();
                 let src = input.join(name);
@@ -327,60 +370,103 @@ pub(crate) fn advanced_file_worker(
                     "live_country_processing",
                     path = src.display().to_string()
                 );
-                let detected = ltbox_patch::region::detect_country_code(&src, KNOWN, field_only)
-                    .map_err(|e| {
-                        tr_args!(
-                            "err_country_detect_failed",
-                            name = name,
-                            error = e.to_string()
-                        )
-                    })?;
-                let Some(old_code) = detected else {
+                let Some(layout) = CountryLayout::for_partition(base) else {
                     live_tr!("Country", "live_country_no_code_detected", name = name);
+                    continue;
+                };
+                let detected = detect_file(&src, layout).map_err(|e| {
+                    tr_args!(
+                        "err_country_detect_failed",
+                        name = name,
+                        error = e.to_string()
+                    )
+                })?;
+                let Some(detection) = detected else {
+                    live_tr!("Country", "live_country_no_code_detected", name = name);
+                    if base != "persist" {
+                        undetected.push(name.to_string());
+                    }
                     continue;
                 };
                 live_tr!(
                     "Country",
                     "live_country_detected",
                     name = name,
-                    old_code = old_code
+                    old_code = detection.code.to_string()
                 );
-                let stem = std::path::Path::new(name)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| name.to_string());
-                let output = output_dir.join(format!("{stem}_modified.img"));
-                match ltbox_patch::region::patch_country_code(
-                    &src, &output, &old_code, new_code, EU, field_only,
-                ) {
-                    Ok(true) => {
-                        live_tr!(
-                            "Country",
-                            "live_country_written",
-                            name = name,
-                            old_code = old_code,
-                            new_code = new_code,
-                            path = output.display().to_string()
-                        );
-                        any_written = true;
-                    }
-                    Ok(false) => {
-                        live_tr!("Country", "live_country_no_replacements", name = name)
-                    }
-                    Err(e) => {
-                        return Err(tr_args!(
-                            "err_country_patch_failed",
-                            name = name,
-                            error = e.to_string()
-                        ));
-                    }
-                }
+                found.push(DetectedCountryImage {
+                    base,
+                    name: name.to_string(),
+                    src,
+                    layout,
+                    detection,
+                });
             }
             if !any_found {
                 return Err(tr_args!(
                     "err_country_images_missing",
                     path = input.display().to_string()
                 ));
+            }
+            // The output folder is reused between runs. An image that needs no change gets no
+            // output this run, so an older `<base>_modified.img` (another target) must not stay
+            // beside the new ones.
+            for base in COUNTRY_PARTITION_BASES {
+                let stale = output_dir.join(format!("{base}_modified.img"));
+                match std::fs::remove_file(&stale) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(tr_args!(
+                            "err_country_patch_failed",
+                            name = stale.display().to_string(),
+                            error = e.to_string()
+                        ));
+                    }
+                }
+            }
+            let mut any_written = false;
+            if let Some(source) = country_source(&found, &undetected).map_err(|(name, error)| {
+                tr_args!("err_country_patch_failed", name = name, error = error)
+            })? {
+                let target = retarget(source.detection.code, new_code).map_err(|e| {
+                    tr_args!(
+                        "err_country_patch_failed",
+                        name = source.name.as_str(),
+                        error = e.to_string()
+                    )
+                })?;
+                for image in &found {
+                    if image.detection.code == target {
+                        live_tr!(
+                            "Country",
+                            "live_country_no_replacements",
+                            name = image.name.as_str()
+                        );
+                        continue;
+                    }
+                    let output = output_dir.join(format!("{}_modified.img", image.base));
+                    match patch_file(&image.src, &output, &image.detection, target, image.layout) {
+                        Ok(_) => {
+                            live_tr!(
+                                "Country",
+                                "live_country_written",
+                                name = image.name.as_str(),
+                                old_code = image.detection.code.to_string(),
+                                new_code = target.to_string(),
+                                path = output.display().to_string()
+                            );
+                            any_written = true;
+                        }
+                        Err(e) => {
+                            return Err(tr_args!(
+                                "err_country_patch_failed",
+                                name = image.name.as_str(),
+                                error = e.to_string()
+                            ));
+                        }
+                    }
+                }
             }
             if !any_written {
                 live_tr!("Country", "live_country_already_matches");
@@ -529,6 +615,48 @@ pub(crate) fn advanced_file_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn image(base: &'static str, code: &str) -> DetectedCountryImage {
+        DetectedCountryImage {
+            base,
+            name: format!("{base}.img"),
+            src: std::path::PathBuf::new(),
+            layout: ltbox_patch::country::CountryLayout::for_partition(base).unwrap(),
+            detection: ltbox_patch::country::Detection {
+                code: ltbox_patch::country::CountryCode::parse(code.as_bytes()).unwrap(),
+                offsets: vec![0],
+            },
+        }
+    }
+
+    #[test]
+    fn country_source_prefers_non_persist_and_rejects_disagreement() {
+        assert!(country_source(&[], &[]).unwrap().is_none());
+        let persist_only = [image("persist", "CNXX")];
+        assert_eq!(
+            country_source(&persist_only, &[]).unwrap().unwrap().base,
+            "persist"
+        );
+        let both = [image("devinfo", "CNIX"), image("persist", "USXU")];
+        assert_eq!(country_source(&both, &[]).unwrap().unwrap().base, "devinfo");
+        let agree = [image("devinfo", "CNIX"), image("oemowninfo", "CNIX")];
+        assert_eq!(
+            country_source(&agree, &[]).unwrap().unwrap().base,
+            "devinfo"
+        );
+        let clash = [image("devinfo", "CNXX"), image("oemowninfo", "CNIX")];
+        let (names, message) = country_source(&clash, &[]).err().unwrap();
+        assert_eq!(names, "devinfo.img, oemowninfo.img");
+        assert_eq!(message, "devinfo.img CNXX vs oemowninfo.img CNIX");
+        let hidden = ["oemowninfo.img".to_string()];
+        let (names, message) = country_source(&persist_only, &hidden).err().unwrap();
+        assert_eq!(names, "oemowninfo.img");
+        assert!(message.contains("persist.img"), "{message}");
+        assert_eq!(
+            country_source(&both, &hidden).unwrap().unwrap().base,
+            "devinfo"
+        );
+    }
 
     #[test]
     fn conversion_failure_keeps_the_failed_phase_and_creates_no_xml() {

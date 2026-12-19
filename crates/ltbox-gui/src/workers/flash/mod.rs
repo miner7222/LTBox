@@ -752,11 +752,6 @@ fn country_partitions_for(
 pub(crate) const COUNTRY_PARTITION_BASES: &[&str] =
     &["devinfo", "oemowninfo", "proinfo", "persist"];
 
-/// Country partitions patched field-by-field rather than by raw code match.
-pub(crate) fn is_field_only_country_partition(label: &str) -> bool {
-    matches!(label, "persist" | "proinfo")
-}
-
 /// Whether two files hold the same bytes, compared in chunks so a large
 /// partition image is never read whole.
 fn files_identical(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
@@ -779,12 +774,17 @@ fn files_identical(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<
 }
 
 /// Rewrite the device's country code over an open EDL session, in the
-/// partitions [`country_partitions_for`] selects. Best-effort per partition
-/// (logs + continues on failure). Shared by `flash_worker`'s post-flash country
-/// phase and the standalone `change_country_worker`.
+/// partitions [`country_partitions_for`] selects. Shared by `flash_worker`'s
+/// post-flash country phase and the standalone `change_country_worker`.
+///
+/// With a target, every partition is staged (dumped, backed up, detected) and
+/// patched to a file before the first write; the 4-letter target is derived
+/// from the primary (first) partition and applied to all of them. A failed
+/// stage, patch or write stops the run: later partitions are never written and
+/// are reported as missing.
 #[allow(clippy::too_many_arguments)]
-fn run_country_change(
-    session: &mut ltbox_device::edl::EdlSession,
+fn run_country_change<S: country_verify::CountrySession>(
+    session: &mut S,
     work_dir: &std::path::Path,
     critical_backup: &std::path::Path,
     backup_operation: &str,
@@ -797,13 +797,22 @@ fn run_country_change(
     ll: &LiveLabels,
     phases: Option<&PhaseReporter>,
 ) -> Result<(), String> {
-    use ltbox_patch::region::{EU_COUNTRY_CODES as EU_CODES, KNOWN_COUNTRY_CODES as KNOWN_CODES};
+    use ltbox_patch::country::{CountryLayout, Detection, detect_file, patch_file, retarget};
 
     struct CountryPartitionWork {
         label: &'static str,
         lun: u8,
         dump_path: std::path::PathBuf,
-        detected: Option<String>,
+        detected: Option<(Detection, CountryLayout)>,
+    }
+
+    /// A partition whose patched image is ready; written only once every one is.
+    struct PlannedWrite {
+        label: &'static str,
+        lun: u8,
+        patched_path: std::path::PathBuf,
+        /// False: nothing to write, the partition is confirmed as it is.
+        changed: bool,
     }
 
     let country_partitions = only_partitions
@@ -856,12 +865,19 @@ fn run_country_change(
             continue;
         }
         let detected = if target_code.is_some() {
-            match ltbox_patch::region::detect_country_code(
-                &dump_path,
-                KNOWN_CODES,
-                is_field_only_country_partition(label),
-            ) {
-                Ok(c) => c,
+            let Some(layout) = CountryLayout::for_partition(label) else {
+                let reason = ltbox_core::i18n::tr("country_reason_no_known_code");
+                live_tr!(
+                    "Country",
+                    "live_country_partition_status",
+                    label = label,
+                    reason = reason
+                );
+                country_progress.mark_failed(label, reason);
+                continue;
+            };
+            match detect_file(&dump_path, layout) {
+                Ok(found) => found.map(|detection| (detection, layout)),
                 Err(e) => {
                     let reason = tr_args!("country_reason_detect_failed", error = e);
                     live_tr!(
@@ -899,51 +915,104 @@ fn run_country_change(
     if let Some(phases) = phases {
         live!("[Country] {}", phases.marker(4));
     }
-    for work in staged {
-        let CountryPartitionWork {
-            label,
-            lun,
-            dump_path,
-            detected,
-        } = work;
-        let patched_path = work_dir.join(format!("{label}.patched.img"));
-        // Patch the country code when the partition carries one. `persist` has none (its only matches
-        // live in captured logs), so it passes through: dump + backup already happened.
-        let mut changed = false;
+    // Every `break 'run` below leaves the rest unwritten; whatever was not confirmed stays
+    // unmarked and `finish` reports it as missing.
+    'run: {
+        // A partition that failed staging has logged and marked its failure; writing the others
+        // would leave the device's country partitions disagreeing, so nothing is written.
+        if staged.len() != country_partitions.len() {
+            break 'run;
+        }
+        // One target for the whole run, from the primary partition. Without it nothing is patched.
+        let mut target = None;
         if let Some(target_code) = target_code {
-            match detected {
-                Some(ref old_code) => {
+            let Some(primary) = country_partitions.first().copied() else {
+                break 'run;
+            };
+            let Some(work) = staged.iter().find(|work| work.label == primary) else {
+                break 'run;
+            };
+            let Some((detection, _)) = &work.detected else {
+                let reason = ltbox_core::i18n::tr("country_reason_no_known_code");
+                live_tr!(
+                    "Country",
+                    "live_country_partition_status",
+                    label = primary,
+                    reason = reason
+                );
+                country_progress.mark_failed(primary, reason);
+                break 'run;
+            };
+            match retarget(detection.code, target_code) {
+                Ok(code) => target = Some(code),
+                Err(e) => {
+                    let reason = tr_args!("country_reason_patch_failed", error = e);
                     live_tr!(
                         "Country",
-                        "live_country_patch_transition",
-                        label = label,
-                        from = old_code,
-                        to = target_code
+                        "live_country_partition_status",
+                        label = primary,
+                        reason = reason
                     );
-                    match ltbox_patch::region::patch_country_code(
-                        &dump_path,
-                        &patched_path,
-                        old_code,
-                        target_code,
-                        EU_CODES,
-                        is_field_only_country_partition(label),
-                    ) {
-                        Ok(c) => changed |= c,
-                        Err(e) => {
-                            let reason = tr_args!("country_reason_patch_failed", error = e);
-                            live_tr!(
-                                "Country",
-                                "live_country_partition_status",
-                                label = label,
-                                reason = reason
-                            );
-                            country_progress.mark_failed(label, reason);
-                            continue;
+                    country_progress.mark_failed(primary, reason);
+                    break 'run;
+                }
+            }
+        }
+
+        // Patch every partition to a file first; nothing is written until all of them succeeded.
+        let mut planned = Vec::with_capacity(staged.len());
+        for work in staged {
+            let CountryPartitionWork {
+                label,
+                lun,
+                dump_path,
+                detected,
+            } = work;
+            let patched_path = work_dir.join(format!("{label}.patched.img"));
+            let mut changed = false;
+            // Whether `patched_path` already holds a country-patched copy of the dump.
+            let mut country_patched = false;
+            if let Some(target) = target {
+                match &detected {
+                    Some((detection, _)) if detection.code == target => {
+                        live_tr!(
+                            "Country",
+                            "live_country_partition_already",
+                            label = label,
+                            target = target.to_string()
+                        );
+                    }
+                    Some((detection, layout)) => {
+                        live_tr!(
+                            "Country",
+                            "live_country_patch_transition",
+                            label = label,
+                            from = detection.code.to_string(),
+                            to = target.to_string()
+                        );
+                        match patch_file(&dump_path, &patched_path, detection, target, *layout) {
+                            Ok(c) => {
+                                changed |= c;
+                                country_patched = true;
+                            }
+                            Err(e) => {
+                                let reason = tr_args!("country_reason_patch_failed", error = e);
+                                live_tr!(
+                                    "Country",
+                                    "live_country_partition_status",
+                                    label = label,
+                                    reason = reason
+                                );
+                                country_progress.mark_failed(label, reason);
+                                break 'run;
+                            }
                         }
                     }
-                }
-                None => {
-                    if label != "persist" {
+                    None if label == "persist" => {
+                        // A factory persist carries no `/ccf`: nothing to patch, a normal
+                        // pass-through (dump + backup already happened).
+                    }
+                    None => {
                         let reason = ltbox_core::i18n::tr("country_reason_no_known_code");
                         live_tr!(
                             "Country",
@@ -952,80 +1021,84 @@ fn run_country_change(
                             reason = reason
                         );
                         country_progress.mark_failed(label, reason);
-                        continue;
+                        break 'run;
                     }
-                    // persist has no country code — nothing to patch;
-                    // `changed` stays false and it is marked handled below.
                 }
             }
-        }
 
-        if flip_proinfo_channel && label == "proinfo" {
-            let channel_input = if target_code.is_some() {
-                patched_path.as_path()
-            } else {
-                dump_path.as_path()
-            };
-            match ltbox_patch::region::patch_proinfo_channel(channel_input, &patched_path) {
-                Ok(channel_changed) => {
-                    changed |= channel_changed;
-                    ltbox_core::live!(
-                        "[Country] {}",
-                        ltbox_core::i18n::tr(if channel_changed {
-                            "live_proinfo_channel_transition"
-                        } else {
-                            "live_proinfo_channel_already"
-                        })
-                    );
-                }
-                Err(e) => {
-                    let reason = tr_args!("country_reason_channel_patch_failed", error = e);
-                    live_tr!(
-                        "Country",
-                        "live_country_partition_status",
-                        label = label,
-                        reason = reason
-                    );
-                    country_progress.mark_failed(label, reason);
-                    continue;
+            if flip_proinfo_channel && label == "proinfo" {
+                let channel_input = if country_patched {
+                    patched_path.as_path()
+                } else {
+                    dump_path.as_path()
+                };
+                match ltbox_patch::region::patch_proinfo_channel(channel_input, &patched_path) {
+                    Ok(channel_changed) => {
+                        changed |= channel_changed;
+                        ltbox_core::live!(
+                            "[Country] {}",
+                            ltbox_core::i18n::tr(if channel_changed {
+                                "live_proinfo_channel_transition"
+                            } else {
+                                "live_proinfo_channel_already"
+                            })
+                        );
+                    }
+                    Err(e) => {
+                        let reason = tr_args!("country_reason_channel_patch_failed", error = e);
+                        live_tr!(
+                            "Country",
+                            "live_country_partition_status",
+                            label = label,
+                            reason = reason
+                        );
+                        country_progress.mark_failed(label, reason);
+                        break 'run;
+                    }
                 }
             }
+
+            // Unchanged is fine when the partition already holds the target, passes through
+            // (persist), or only had the channel flip checked. Anything else did nothing at all.
+            let confirmed = target.is_some() || label == "persist" || label == "proinfo";
+            if !changed && !confirmed {
+                let reason = "no replacements";
+                live_tr!(
+                    "Country",
+                    "live_country_partition_status",
+                    label = label,
+                    reason = reason
+                );
+                country_progress.mark_failed(label, reason);
+                break 'run;
+            }
+            planned.push(PlannedWrite {
+                label,
+                lun,
+                patched_path,
+                changed,
+            });
         }
 
-        if changed {
+        // Write phase, in partition order. A failed write or read-back stops the later ones.
+        for write in planned {
+            if !write.changed {
+                country_progress.mark_flashed(write.label);
+                continue;
+            }
             if let Some(phases) = phases {
                 phases.mark_writes_started();
             }
-            country_verify::flash_and_verify_country(
+            if !country_verify::flash_and_verify_country(
                 session,
-                label,
-                lun,
-                &patched_path,
-                &work_dir.join(format!("{label}.verify.img")),
+                write.label,
+                write.lun,
+                &write.patched_path,
+                &work_dir.join(format!("{}.verify.img", write.label)),
                 &mut country_progress,
-            );
-        } else if target_code.is_some_and(|target| detected.as_deref() == Some(target)) {
-            live_tr!(
-                "Country",
-                "live_country_partition_already",
-                label = label,
-                target = target_code.unwrap_or_default()
-            );
-            country_progress.mark_flashed(label);
-        } else if target_code.is_none() && flip_proinfo_channel && label == "proinfo" {
-            country_progress.mark_flashed(label);
-        } else if label == "persist" {
-            // persist carries no country code; treat it as handled so the run still resets to system.
-            country_progress.mark_flashed(label);
-        } else {
-            let reason = "no replacements";
-            live_tr!(
-                "Country",
-                "live_country_partition_status",
-                label = label,
-                reason = reason
-            );
-            country_progress.mark_failed(label, reason);
+            ) {
+                break 'run;
+            }
         }
     }
     // Aggregate per-partition outcome; the caller decides severity (post-flash: warn and still
@@ -1107,6 +1180,223 @@ mod tests {
         assert_eq!(model(&unknown, None, true), Ok(""));
         assert_eq!(model(&[], None, true), Ok(""));
         assert!(super::capabilities("").rollback.is_protected());
+    }
+
+    /// A device whose partitions are in-memory images: a dump hands out the current bytes, a flash
+    /// replaces them (unless that label is scripted to fail) and is recorded.
+    struct CountryDevice {
+        images: std::collections::HashMap<&'static str, Vec<u8>>,
+        failing_flash: Option<&'static str>,
+        failing_dump: Option<&'static str>,
+        flashed: Vec<(String, Vec<u8>)>,
+    }
+
+    impl super::country_verify::CountrySession for CountryDevice {
+        fn flash_partition(
+            &mut self,
+            label: &str,
+            path: &std::path::Path,
+            _slot: u8,
+            _lun: u8,
+        ) -> Result<(), String> {
+            if self.failing_flash == Some(label) {
+                return Err("write rejected".into());
+            }
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let key = *self.images.keys().find(|k| **k == label).unwrap();
+            self.images.insert(key, bytes.clone());
+            self.flashed.push((label.to_string(), bytes));
+            Ok(())
+        }
+
+        fn dump_partition(
+            &mut self,
+            label: &str,
+            path: &std::path::Path,
+            _slot: u8,
+            _lun: u8,
+        ) -> Result<(), String> {
+            if self.failing_dump == Some(label) {
+                return Err("read rejected".into());
+            }
+            let image = self.images.get(label).ok_or("no such partition")?;
+            std::fs::write(path, image).map_err(|e| e.to_string())
+        }
+    }
+
+    const OEMOWNINFO_FIELD: usize = 0xE4;
+
+    fn oemowninfo_with(code: Option<&[u8; 4]>) -> Vec<u8> {
+        let mut image = vec![0u8; 1 << 20];
+        if let Some(code) = code {
+            image[OEMOWNINFO_FIELD..OEMOWNINFO_FIELD + 4].copy_from_slice(code);
+        }
+        image
+    }
+
+    fn persist_image(gz: &[u8]) -> Vec<u8> {
+        use std::io::Read;
+        let mut out = Vec::new();
+        flate2::read::GzDecoder::new(gz)
+            .read_to_end(&mut out)
+            .unwrap();
+        out
+    }
+
+    fn persist_with_ccf() -> Vec<u8> {
+        persist_image(include_bytes!(
+            "../../../../ltbox-patch/tests/data/ext4_ccf_cnix_32bit.img.gz"
+        ))
+    }
+
+    fn persist_without_ccf() -> Vec<u8> {
+        persist_image(include_bytes!(
+            "../../../../ltbox-patch/tests/data/ext4_no_ccf.img.gz"
+        ))
+    }
+
+    /// Run the country step for `oemowninfo` + `persist` against a scripted device.
+    fn run_country(
+        target: &str,
+        oemowninfo: Vec<u8>,
+        persist: Vec<u8>,
+        failing_flash: Option<&'static str>,
+    ) -> (CountryDevice, Result<(), String>) {
+        run_country_failing(target, oemowninfo, persist, failing_flash, None)
+    }
+
+    fn run_country_failing(
+        target: &str,
+        oemowninfo: Vec<u8>,
+        persist: Vec<u8>,
+        failing_flash: Option<&'static str>,
+        failing_dump: Option<&'static str>,
+    ) -> (CountryDevice, Result<(), String>) {
+        // The assertions read partition names out of the translated error.
+        crate::translations::install_core_translator(crate::Language::En);
+        let work = tempfile::tempdir().unwrap();
+        let backup = tempfile::tempdir().unwrap();
+        let mut device = CountryDevice {
+            images: [("oemowninfo", oemowninfo), ("persist", persist)].into(),
+            failing_flash,
+            failing_dump,
+            flashed: Vec::new(),
+        };
+        let ll = super::LiveLabels::new(|key| key.to_owned());
+        let (outcome, _log) = ltbox_core::live_sink::capture(|| {
+            super::run_country_change(
+                &mut device,
+                work.path(),
+                backup.path(),
+                "test",
+                None,
+                "TB323FU",
+                None,
+                Some(target),
+                false,
+                Some(&["oemowninfo", "persist"]),
+                &ll,
+                None,
+            )
+        });
+        (device, outcome)
+    }
+
+    fn flashed<'a>(device: &'a CountryDevice, label: &str) -> &'a [u8] {
+        &device
+            .flashed
+            .iter()
+            .find(|(l, _)| l == label)
+            .unwrap_or_else(|| panic!("{label} was not flashed"))
+            .1
+    }
+
+    #[test]
+    fn country_change_writes_one_target_to_every_partition() {
+        use ltbox_patch::country::{CountryLayout, detect};
+        let (device, outcome) = run_country(
+            "AU",
+            oemowninfo_with(Some(b"CNIX")),
+            persist_with_ccf(),
+            None,
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(device.flashed.len(), 2);
+        let oemowninfo = flashed(&device, "oemowninfo");
+        assert_eq!(&oemowninfo[OEMOWNINFO_FIELD..OEMOWNINFO_FIELD + 4], b"AUIX");
+        let persist = detect(
+            flashed(&device, "persist"),
+            CountryLayout::for_partition("persist").unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(persist.code.as_str(), "AUIX");
+        assert_eq!(persist.offsets, vec![0x8000]);
+    }
+
+    #[test]
+    fn country_change_writes_nothing_when_a_partition_cannot_be_patched() {
+        let (device, outcome) = run_country("AU", oemowninfo_with(None), persist_with_ccf(), None);
+        assert!(device.flashed.is_empty());
+        let error = outcome.unwrap_err();
+        assert!(error.contains("persist"), "{error}");
+    }
+
+    #[test]
+    fn country_change_writes_nothing_when_a_later_partition_cannot_be_read() {
+        let (device, outcome) = run_country_failing(
+            "AU",
+            oemowninfo_with(Some(b"CNIX")),
+            persist_with_ccf(),
+            None,
+            Some("persist"),
+        );
+        assert!(device.flashed.is_empty());
+        let error = outcome.unwrap_err();
+        assert!(error.contains("persist"), "{error}");
+        assert!(error.contains("oemowninfo"), "{error}");
+    }
+
+    #[test]
+    fn country_change_passes_a_persist_without_ccf_through() {
+        let (device, outcome) = run_country(
+            "AU",
+            oemowninfo_with(Some(b"CNIX")),
+            persist_without_ccf(),
+            None,
+        );
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(device.flashed.len(), 1);
+        assert_eq!(
+            &flashed(&device, "oemowninfo")[OEMOWNINFO_FIELD..OEMOWNINFO_FIELD + 4],
+            b"AUIX"
+        );
+    }
+
+    #[test]
+    fn country_change_stops_after_a_failed_write() {
+        let (device, outcome) = run_country(
+            "AU",
+            oemowninfo_with(Some(b"CNIX")),
+            persist_with_ccf(),
+            Some("oemowninfo"),
+        );
+        assert!(device.flashed.is_empty());
+        let error = outcome.unwrap_err();
+        assert!(error.contains("oemowninfo"), "{error}");
+        assert!(error.contains("persist"), "{error}");
+    }
+
+    #[test]
+    fn country_change_to_the_current_country_writes_nothing() {
+        let (device, outcome) = run_country(
+            "CN",
+            oemowninfo_with(Some(b"CNIX")),
+            persist_with_ccf(),
+            None,
+        );
+        assert_eq!(outcome, Ok(()));
+        assert!(device.flashed.is_empty());
     }
 
     #[test]

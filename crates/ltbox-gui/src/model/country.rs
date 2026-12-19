@@ -56,6 +56,10 @@ pub(crate) const COUNTRY_CODES: &[CountryEntry] = &[
         name: "Azerbaijan",
     },
     CountryEntry {
+        code: "BD",
+        name: "Bangladesh",
+    },
+    CountryEntry {
         code: "BE",
         name: "Belgium",
     },
@@ -220,6 +224,10 @@ pub(crate) const COUNTRY_CODES: &[CountryEntry] = &[
         name: "Lebanon",
     },
     CountryEntry {
+        code: "LK",
+        name: "Sri Lanka",
+    },
+    CountryEntry {
         code: "LT",
         name: "Lithuania",
     },
@@ -234,6 +242,10 @@ pub(crate) const COUNTRY_CODES: &[CountryEntry] = &[
     CountryEntry {
         code: "MD",
         name: "Moldova",
+    },
+    CountryEntry {
+        code: "MU",
+        name: "Mauritius",
     },
     CountryEntry {
         code: "MX",
@@ -258,6 +270,10 @@ pub(crate) const COUNTRY_CODES: &[CountryEntry] = &[
     CountryEntry {
         code: "NO",
         name: "Norway",
+    },
+    CountryEntry {
+        code: "NP",
+        name: "Nepal",
     },
     CountryEntry {
         code: "NZ",
@@ -388,3 +404,25 @@ pub(crate) const COUNTRY_CODES: &[CountryEntry] = &[
         name: "South Africa",
     },
 ];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn picker_matches_the_patcher_targets() {
+        use std::collections::BTreeSet;
+        let picker: BTreeSet<&str> = super::COUNTRY_CODES.iter().map(|e| e.code).collect();
+        assert_eq!(
+            picker.len(),
+            super::COUNTRY_CODES.len(),
+            "duplicate picker entry"
+        );
+        let targets: BTreeSet<&str> = ltbox_patch::country::TARGET_COUNTRY_CODES
+            .iter()
+            .copied()
+            .collect();
+        let extra: Vec<_> = picker.difference(&targets).collect();
+        let missing: Vec<_> = targets.difference(&picker).collect();
+        assert!(extra.is_empty(), "picker offers non-targets: {extra:?}");
+        assert!(missing.is_empty(), "picker lacks targets: {missing:?}");
+    }
+}

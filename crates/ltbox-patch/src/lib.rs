@@ -9,6 +9,7 @@ mod abl_pe;
 pub mod apatch;
 pub mod avb;
 pub mod boot;
+pub mod country;
 pub mod efisp_load;
 pub mod ext4;
 pub mod gki;
