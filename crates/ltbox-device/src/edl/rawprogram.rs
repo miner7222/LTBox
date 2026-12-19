@@ -786,6 +786,13 @@ impl EdlSession {
             start_sector,
             num_sectors,
         } = write;
+        let source_len = match &source {
+            ProgramSource::VerifiedAbl(bytes) => bytes.len() as u64,
+            ProgramSource::File {
+                file_len,
+                byte_offset,
+            } => file_len - byte_offset,
+        };
         let mut input: Box<dyn std::io::Read + '_> = match source {
             ProgramSource::VerifiedAbl(bytes) => Box::new(bytes),
             ProgramSource::File {
@@ -824,9 +831,10 @@ impl EdlSession {
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
         begin_partition_progress(&label, transfer_bytes, false);
         let mut last_percent: Option<u8> = None;
-        qdl::firehose_program_storage_with_callbacks(
+        qdl::firehose_program_storage_planned(
             &mut self.dev,
             &mut input,
+            Some(source_len),
             &label,
             num_sectors,
             slot,

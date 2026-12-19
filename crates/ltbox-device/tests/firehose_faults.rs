@@ -1,4 +1,6 @@
 mod support;
+use qdl::types::{FirehoseResetMode, QdlChan, QdlDevice, QdlReadWrite};
+impl QdlReadWrite for ScriptedChannel {}
 use std::io::{self, Cursor};
 use support::{ScriptedChannel, Step, bytes, command, payload};
 const ACK: &[u8] = b"<data><response value=\"ACK\"/></data>";
@@ -70,6 +72,7 @@ fn partial_program_payload_write_never_reports_completion() {
         command("program"),
         bytes(ACK),
         Step::Payload(DATA.to_vec(), Ok(3)),
+        Step::Payload(DATA[3..].to_vec(), Ok(0)),
     ]);
     let (result, progress) = program(&mut ch);
     assert_rejected(result);
@@ -116,6 +119,8 @@ fn command_and_payload_disconnects_propagate() {
         Step::Error(io::ErrorKind::ConnectionReset),
     ]);
     assert_rejected(read(&mut ch));
+    assert!(ch.fh_config().raw_mode_broken);
+    assert!(qdl::firehose_write(&mut ch, &mut []).is_err());
     ch.assert_finished();
 }
 #[test]
@@ -316,5 +321,126 @@ fn greeting_partial_xml_before_timeout_is_rejected() {
         Step::Error(io::ErrorKind::TimedOut),
     ]);
     assert_rejected(qdl::firehose_read_greeting(&mut ch));
+    ch.assert_finished();
+}
+
+#[test]
+fn failed_payload_blocks_reset_and_drop() {
+    for result in [Ok(0), Err(io::ErrorKind::BrokenPipe.into())] {
+        let mut ch = ScriptedChannel::new(vec![
+            command("program"),
+            bytes(ACK),
+            Step::Payload(DATA.to_vec(), Ok(3)),
+            Step::Payload(DATA[3..].to_vec(), result),
+        ]);
+        let mut dev = QdlDevice {
+            fh_cfg: *ch.fh_config(),
+            rw: Box::new(&mut ch),
+            reset_on_drop: true,
+        };
+        assert_rejected(qdl::firehose_program_storage(
+            &mut dev,
+            &mut Cursor::new(DATA),
+            "test",
+            2,
+            0,
+            0,
+            "0",
+        ));
+        assert!(dev.fh_cfg.raw_mode_broken);
+        assert!(qdl::firehose_reset(&mut dev, &FirehoseResetMode::ResetToEdl, 0).is_err());
+        drop(dev);
+        ch.assert_finished();
+    }
+}
+
+#[test]
+fn interrupted_and_partial_payload_writes_finish_exactly() {
+    let mut ch = ScriptedChannel::new(vec![
+        command("program"),
+        bytes(ACK),
+        Step::Payload(DATA.to_vec(), Err(io::ErrorKind::Interrupted.into())),
+        Step::Payload(DATA.to_vec(), Ok(3)),
+        payload(&DATA[3..]),
+        bytes(ACK),
+    ]);
+    let (result, progress) = program(&mut ch);
+    result.unwrap();
+    assert_eq!(progress, [(0, 8), (8, 8)]);
+    ch.assert_finished();
+}
+
+#[test]
+fn planned_eof_padding_and_cut() {
+    for (input, planned, expected, success) in [
+        (&DATA[..5], 6, &b"abcde\0\0\0"[..], false),
+        (&DATA[..5], 5, &b"abcde\0\0\0"[..], true),
+        (&b"abcdefghi"[..], 9, DATA, true),
+    ] {
+        let mut ch = ScriptedChannel::new(vec![
+            command("program"),
+            bytes(ACK),
+            payload(expected),
+            bytes(ACK),
+            payload(b"<nop/>"),
+        ]);
+        let result = qdl::firehose_program_storage_planned(
+            &mut ch,
+            &mut Cursor::new(input),
+            Some(planned),
+            "boot",
+            2,
+            0,
+            0,
+            "0",
+            |_, _| {},
+            || {},
+        );
+        if success {
+            result.unwrap();
+        } else {
+            let err = result.unwrap_err();
+            assert_eq!(
+                err.downcast_ref::<io::Error>().unwrap().kind(),
+                io::ErrorKind::UnexpectedEof
+            );
+            assert!(err.to_string().contains("boot"));
+        }
+        qdl::firehose_write(&mut ch, &mut b"<nop/>".to_owned()).unwrap();
+        ch.assert_finished();
+    }
+}
+
+#[test]
+fn source_fault_zero_completes_and_allows_xml() {
+    use std::io::Read;
+    struct Fault;
+    impl Read for Fault {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(0xff);
+            Err(io::Error::other("source fault"))
+        }
+    }
+    let mut ch = ScriptedChannel::new(vec![
+        command("program"),
+        bytes(ACK),
+        payload(b"abc\0"),
+        payload(&[0; 4]),
+        bytes(ACK),
+        payload(b"<nop/>"),
+    ]);
+    ch.mut_fh_config().send_buffer_size = 4;
+    let err = qdl::firehose_program_storage(
+        &mut ch,
+        &mut Cursor::new(b"abc").chain(Fault),
+        "boot",
+        2,
+        0,
+        0,
+        "0",
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("boot") && err.to_string().contains("source fault"));
+    qdl::firehose_write(&mut ch, &mut b"<nop/>".to_owned()).unwrap();
     ch.assert_finished();
 }

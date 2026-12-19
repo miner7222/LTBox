@@ -36,6 +36,35 @@ carrying the minimal patches we need.
 
 ## Local patches
 
+- **Guard raw transfers (G1-06)** (`src/lib.rs`, `src/types.rs`). Block XML
+  while awaiting a raw command response, during transfer and after loss of
+  sync. On source errors, zero-complete the payload and consume the final
+  response before reporting failure; a parsed final ACK or NAK returns the
+  channel to command mode. A failed raw read also blocks reset. Deliberate:
+  an `AttemptRestart` answering a raw command cannot trigger its automatic
+  reset (the guard refuses the XML) and the channel is left blocked, so the
+  user power-cycles instead of risking XML inside a raw stream.
+- **Complete short writes (G1-M1)** (`src/lib.rs`, `src/usb.rs`). Retry partial
+  and interrupted writes. USB submits one terminator per complete buffer.
+- **Detect truncated images (G1-05)** (`src/lib.rs`). LTBox supplies the
+  remaining source length to `firehose_program_storage_planned`. Cut at the
+  target size and pad only after the planned bytes. Unknown-length readers
+  retain the original EOF padding behavior.
+- **Validate payload geometry (G1-08)** (`src/lib.rs`, `src/parsers.rs`). Reject
+  zero, sub-sector, unaligned and over-16-MiB accepted payloads before use.
+  The advertised maximum only picks the renegotiation target, capped at
+  16 MiB and rounded down to whole sectors; an unusable value skips it.
+- **Honor configure responses (G1-07)** (`src/parsers.rs`). The status must
+  parse. A NAK naming `MaxPayloadSizeToTargetInBytes` adopts that size (the
+  device auto-reconfigured); a NAK without it resets to EDL and fails, as
+  upstream. A NAKed renegotiation keeps the accepted size; a malformed or
+  missing answer fails.
+- **Bound response parsing (G1-10)** (`src/lib.rs`). Limit each XML document
+  to 1 MiB and reject a `<data>` packet with no element child (a comment or
+  text alone now fails instead of being skipped). An overall 30-minute
+  deadline per response stops endless `<log>`/AttemptRetry streams; the
+  10 s USB read timeout still applies to a silent device.
+
 - **Keep Sahara failure details** (`src/sahara.rs`). A failed End of Image
   response reports the image ID and status supplied by the device (#130).
   See `crates/ltbox-device/tests/qdl_hostile_device.rs`.

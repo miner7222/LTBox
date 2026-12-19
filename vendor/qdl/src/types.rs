@@ -63,6 +63,8 @@ pub struct FirehoseConfiguration {
     pub backend: QdlBackend,
     pub skip_firehose_log: bool,
     pub verbose_firehose: bool,
+    pub raw_mode_pending: bool,
+    pub raw_mode_broken: bool,
 }
 
 impl Default for FirehoseConfiguration {
@@ -79,6 +81,8 @@ impl Default for FirehoseConfiguration {
             backend: QdlBackend::default(),
             skip_firehose_log: true,
             verbose_firehose: false,
+            raw_mode_pending: false,
+            raw_mode_broken: false,
         }
     }
 }
@@ -153,8 +157,7 @@ where
 {
     fn drop(&mut self) {
         // Avoid having the board be stuck in EDL limbo in case of errors
-        // TODO: watch 'rawmode' and adjust accordingly
-        if self.reset_on_drop {
+        if self.reset_on_drop && !self.fh_cfg.raw_mode_pending && !self.fh_cfg.raw_mode_broken {
             println!(
                 "Firehose {}. Resetting the board to {}, try again.",
                 "failed".bright_red(),

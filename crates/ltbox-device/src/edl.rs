@@ -1085,8 +1085,11 @@ impl EdlSession {
             .map_err(|e| EdlError::Session(format!("Firehose read failed: {e}")))?;
         qdl::firehose_configure(&mut dev, false)
             .map_err(|e| EdlError::Session(format!("Firehose configure failed: {e}")))?;
-        qdl::firehose_read(&mut dev, qdl::parsers::firehose_parser_configure_response)
+        let status = qdl::firehose_read(&mut dev, qdl::parsers::firehose_parser_configure_response)
             .map_err(|e| EdlError::Session(format!("Firehose config response failed: {e}")))?;
+        if status != qdl::types::FirehoseStatus::Ack {
+            return Err(EdlError::Session("Firehose configure was NAKed".into()));
+        }
         live_tr!("EDL", "log_edl_firehose_configured");
 
         Ok(Self {
@@ -1380,9 +1383,10 @@ impl EdlSession {
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
         begin_partition_progress(part_name, transfer_bytes, true);
         let mut last_percent = None;
-        qdl::firehose_program_storage_with_progress(
+        qdl::firehose_program_storage_planned(
             &mut self.dev,
             &mut file,
+            Some(file_len),
             part_name,
             num_sectors,
             0,
@@ -1391,6 +1395,7 @@ impl EdlSession {
             |completed, total| {
                 update_flash_progress(&mut last_percent, part_name, completed, total)
             },
+            || {},
         )
         .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
         live_tr!("EDL", "log_edl_flashed", part = part_name);
@@ -1473,15 +1478,17 @@ impl EdlSession {
         let label = format!("LUN {lun}");
         begin_partition_progress(&label, transfer_bytes, true);
         let mut last_percent = None;
-        qdl::firehose_program_storage_with_progress(
+        qdl::firehose_program_storage_planned(
             &mut self.dev,
             &mut file,
+            Some(file_len),
             &label,
             num_sectors,
             0,
             lun,
             "0",
             |completed, total| update_flash_progress(&mut last_percent, &label, completed, total),
+            || {},
         )
         .map_err(|e| EdlError::Session(format!("Physical LUN write failed: {e}")))?;
         live_tr!("EDL", "log_edl_flashed_lun", lun = lun);
@@ -1542,9 +1549,10 @@ impl EdlSession {
                 lun = lun,
                 start = start_sector
             );
-            qdl::firehose_program_storage_with_callbacks(
+            qdl::firehose_program_storage_planned(
                 &mut self.dev,
                 &mut zeros,
+                Some(bytes),
                 part_name,
                 num_sectors,
                 0,
@@ -1641,9 +1649,10 @@ impl EdlSession {
             padded_transfer_bytes(num_sectors, self.dev.fh_config().storage_sector_size)?;
         begin_partition_progress(part_name, transfer_bytes, true);
         let mut last_percent = None;
-        qdl::firehose_program_storage_with_progress(
+        qdl::firehose_program_storage_planned(
             &mut self.dev,
             &mut file,
+            Some(file_len),
             part_name,
             num_sectors,
             slot,
@@ -1652,6 +1661,7 @@ impl EdlSession {
             |completed, total| {
                 update_flash_progress(&mut last_percent, part_name, completed, total)
             },
+            || {},
         )
         .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
         live_tr!("EDL", "log_edl_flashed", part = part_name);
@@ -1700,6 +1710,12 @@ impl EdlSession {
 
 impl Drop for EdlSession {
     fn drop(&mut self) {
+        if self.dev.fh_config().raw_mode_pending || self.dev.fh_config().raw_mode_broken {
+            ltbox_core::live_debug!(
+                "[EDL] Firehose raw transfer out of sync. Manually power cycle the device before retrying."
+            );
+            return;
+        }
         if self.exited {
             return;
         }

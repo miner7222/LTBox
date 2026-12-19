@@ -231,9 +231,10 @@ impl EdlSession {
                 sectors = image.num_sectors,
                 lun = request.lun
             );
-            qdl::firehose_program_storage_with_callbacks(
+            qdl::firehose_program_storage_planned(
                 &mut self.dev,
                 file,
+                Some(image.file_len),
                 request.label,
                 image.num_sectors,
                 request.slot,

@@ -24,9 +24,9 @@ pub struct QdlUsbConfig {
 // TODO: timeouts?
 impl Write for QdlUsbConfig {
     fn write(&mut self, buf: &[u8]) -> Result<usize, std::io::Error> {
-        let n = self.writer.write(buf);
+        self.writer.write_all(buf)?;
         self.writer.submit_end();
-        n
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> Result<(), std::io::Error> {

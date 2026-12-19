@@ -107,6 +107,9 @@ impl Write for Transport {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             let accepted = if self.fault == Some(Fault::PartialPayload(self.program_count)) {
+                // The link accepts part of the chunk and then dies: the
+                // sender's retry of the rest must fail, not loop.
+                self.fault = Some(Fault::DisconnectedPayload(self.program_count));
                 137
             } else {
                 bytes.len()
