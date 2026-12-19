@@ -13,6 +13,155 @@ pub(super) fn abort_before_writes(session: &mut ltbox_device::edl::EdlSession, e
     }
 }
 
+fn firmware_unchecked() -> String {
+    ltbox_core::i18n::tr("start_blocked_firmware_unchecked")
+}
+
+struct VerifiedFirmware {
+    identity: FirmwareIdentity,
+    /// `None` when the package has no `abl.elf`, as the GUI inspection allows.
+    abl: Option<Vec<u8>>,
+    vbmeta_hash: String,
+    // On Windows deny writes and replacement through planning and transfer.
+    #[cfg(windows)]
+    _guard: std::fs::File,
+}
+
+impl VerifiedFirmware {
+    fn check_vbmeta(&self, folder: &std::path::Path) -> Result<(), String> {
+        let actual = ltbox_core::crypto::sha256_file_hex(&folder.join("vbmeta_system.img"))
+            .map_err(|error| {
+                tracing::warn!(%error, "vbmeta_system.img could not be re-read");
+                firmware_unchecked()
+            })?;
+        if actual != self.vbmeta_hash {
+            tracing::warn!("vbmeta_system.img changed after it was verified");
+            return Err(firmware_unchecked());
+        }
+        Ok(())
+    }
+}
+
+fn verify_firmware(
+    folder: &std::path::Path,
+    approved: &FirmwareIdentity,
+) -> Result<VerifiedFirmware, String> {
+    let image = folder.join("vbmeta_system.img");
+    #[cfg(windows)]
+    let guard = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::File::options()
+            .read(true)
+            .share_mode(1) // FILE_SHARE_READ
+            .open(&image)
+            .map_err(|error| {
+                // Also a sharing violation while another program holds it open for writing.
+                tracing::warn!(%error, "vbmeta_system.img could not be locked for the flash");
+                firmware_unchecked()
+            })?
+    };
+    let vbmeta_hash = ltbox_core::crypto::sha256_file_hex(&image).map_err(|error| {
+        tracing::warn!(%error, "vbmeta_system.img could not be read");
+        firmware_unchecked()
+    })?;
+    // Same inputs as the GUI inspection: a missing ABL reads as undetermined
+    // there too, and the identity comparison below covers that field.
+    let abl = std::fs::read(folder.join("abl.elf")).ok();
+    let identity = FirmwareIdentity::inspect(folder, abl.as_deref()).map_err(|error| {
+        tracing::warn!(%error, "vbmeta_system.img AVB metadata could not be read");
+        firmware_unchecked()
+    })?;
+    if &identity != approved {
+        tracing::warn!(
+            approved = ?approved,
+            found = ?identity,
+            "firmware folder changed after it was inspected"
+        );
+        return Err(firmware_unchecked());
+    }
+    let verified = VerifiedFirmware {
+        identity,
+        abl,
+        vbmeta_hash,
+        #[cfg(windows)]
+        _guard: guard,
+    };
+    verified.check_vbmeta(folder)?;
+    Ok(verified)
+}
+
+fn copy_user_abl(
+    source: &std::path::Path,
+    invalid: impl Fn() -> String,
+) -> Result<tempfile::TempPath, String> {
+    use std::io::{Read, Write};
+    // Match the input limit in ltbox_patch::abl_key before allocating or staging a large image.
+    const LIMIT: u64 = 256 * 1024 * 1024;
+    // Reading the user's file and writing the private copy fail differently:
+    // a moved or removed ABL is reported as missing, not as a key problem.
+    let read_error = |error: std::io::Error| {
+        tracing::warn!(%error, path = %source.display(), "selected bootloader could not be read");
+        if error.kind() == std::io::ErrorKind::NotFound {
+            tr_args!(
+                "err_patch_arb_missing_image",
+                image = source
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path = source
+                    .parent()
+                    .map(|dir| dir.display().to_string())
+                    .unwrap_or_default()
+            )
+        } else {
+            invalid()
+        }
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(source)
+        .map_err(read_error)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read_error)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(invalid());
+    }
+    let mut staged = tempfile::NamedTempFile::new()
+        .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+    staged
+        .write_all(&bytes)
+        .and_then(|()| staged.flush())
+        .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+    Ok(staged.into_temp_path())
+}
+
+fn stage_user_abl(
+    source: &std::path::Path,
+    gbl: bool,
+) -> Result<(tempfile::TempPath, ltbox_patch::efisp_load::EfispLoad), String> {
+    let invalid = || {
+        ltbox_core::i18n::tr(if gbl {
+            "err_abl_efisp_undetermined"
+        } else {
+            "flash_bootloader_hint_testkey_only"
+        })
+    };
+    let path = copy_user_abl(source, invalid)?;
+    let load = if gbl {
+        ltbox_patch::efisp_load::detect(&std::fs::read(&path).map_err(|_| invalid())?)
+    } else {
+        let sha1 =
+            ltbox_patch::abl_key::extract_abl_avb_pubkey_sha1(&path).map_err(|_| invalid())?;
+        if ltbox_patch::key_map::classify_pubkey(Some(&sha1))
+            != ltbox_patch::key_map::KeyClass::Testkey
+        {
+            return Err(invalid());
+        }
+        Default::default()
+    };
+    Ok((path, load))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flash_worker(
     cfg: WorkflowConfig,
@@ -32,17 +181,6 @@ pub(crate) fn flash_worker(
     let edl_start = matches!(conn, ConnectionStatus::Edl);
     let started_in_fastboot = matches!(conn, ConnectionStatus::Fastboot);
     let fw_dir = std::path::Path::new(&fw_folder);
-    let target_is_canoe = firmware_identity
-        .as_ref()
-        .is_some_and(FirmwareIdentity::uses_gbl);
-    let (fw_key_class, firmware_fingerprint) = firmware_identity
-        .map(|identity| (identity.key_class, identity.fingerprint))
-        .unwrap_or((
-            ltbox_patch::key_map::KeyClass::Unknown,
-            Option::<String>::None,
-        ));
-    let user_abl = user_abl_path.map(std::path::PathBuf::from);
-
     // Phase 1/9 — Validate firmware inputs.
     live!("[Flash] {}", phases.marker(1));
     if !fw_dir.exists() {
@@ -60,23 +198,31 @@ pub(crate) fn flash_worker(
     live!("[Flash] {}", phases.marker(2));
     decompress_zst_images(fw_dir)?;
 
-    // Validate ABL again in the worker, before opening a device. GUI results
-    // can be stale or absent. A replacement is copied to private staging so
-    // the exact bytes approved here are the bytes overlaid after rawprogram.
-    let mut canoe_abl_stage = None;
+    let verified = firmware_identity
+        .as_ref()
+        .map(|approved| verify_firmware(fw_dir, approved))
+        .transpose()?;
+    let firmware_identity = verified.as_ref().map(|fw| &fw.identity);
+    let target_is_canoe = firmware_identity.is_some_and(FirmwareIdentity::uses_gbl);
+    let (fw_key_class, firmware_fingerprint) = firmware_identity
+        .map(|identity| (identity.key_class, identity.fingerprint.clone()))
+        .unwrap_or((
+            ltbox_patch::key_map::KeyClass::Unknown,
+            Option::<String>::None,
+        ));
+
+    // Only the private copy may reach either restore or failure recovery.
+    let user_abl = user_abl_path
+        .as_deref()
+        .map(|path| stage_user_abl(std::path::Path::new(path), target_is_canoe))
+        .transpose()?;
     let mut canoe_abl_snapshot = None;
     if target_is_canoe {
-        let firmware_abl = std::fs::read(fw_dir.join("abl.elf")).ok();
-        let firmware_load = firmware_abl
-            .as_deref()
-            .map(ltbox_patch::efisp_load::detect)
+        let firmware_load = verified
+            .as_ref()
+            .map(|fw| fw.identity.efisp_load)
             .unwrap_or_default();
-        let selected = user_abl.as_ref().map(std::fs::read);
-        let selected_load = selected.as_ref().map(|data| {
-            data.as_ref()
-                .map(|bytes| ltbox_patch::efisp_load::detect(bytes))
-                .unwrap_or_default()
-        });
+        let selected_load = user_abl.as_ref().map(|(_, load)| *load);
         validate_canoe_efisp_choice(
             firmware_load,
             selected_load,
@@ -85,17 +231,8 @@ pub(crate) fn flash_worker(
             cfg.modify_region,
             cfg.wipe,
         )?;
-        if let Some(Ok(bytes)) = selected {
-            let stage =
-                tempfile::tempdir().map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            let path = stage.path().join("abl.elf");
-            std::fs::write(&path, bytes)
-                .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            canoe_abl_stage = Some((stage, path));
-        } else if !device_abl {
-            // The device ABL replaces whatever rawprogram installs, exactly
-            // as a user-picked one does, so the firmware ABL is not pinned.
-            canoe_abl_snapshot = firmware_abl;
+        if user_abl.is_none() && !device_abl {
+            canoe_abl_snapshot = verified.as_ref().and_then(|fw| fw.abl.as_deref());
         }
         if no_efisp_load {
             // Manual targets can be rejected using only firmware input.
@@ -251,8 +388,7 @@ pub(crate) fn flash_worker(
         live_tr!("Flash", "live_flash_no_rawprogram_pack");
     }
 
-    // Cross-check the cached vbmeta_system fingerprint against the probed model
-    // before EDL. Folder-step inspection is the single firmware identity source.
+    // Compare the verified firmware fingerprint with the probed model before EDL.
     if !edl_start {
         match firmware_fingerprint.as_deref() {
             _ if ltbox_core::model::skip_model_check() => {
@@ -421,7 +557,7 @@ pub(crate) fn flash_worker(
     );
 
     // AVB root-of-trust pre-check before region conversion (which only re-signs with KEY_MAP
-    // testkeys), using the folder step's cached vbmeta_system key class: an `Unknown` key aborts.
+    // testkeys), using the rechecked vbmeta_system key class: an `Unknown` key aborts.
     // Lenovo-key firmware is checked against the device key class after EDL opens.
     if fw_key_class == ltbox_patch::key_map::KeyClass::Unknown {
         live_tr!("AVB", "live_flash_vbmeta_key_unknown");
@@ -791,11 +927,11 @@ pub(crate) fn flash_worker(
     // Bootloader to overlay onto abl_a after the flash: either the device backup
     // or the user-supplied testkey ABL selected by the wizard.
     let mut abl_restore: Option<(u8, std::path::PathBuf)> = None;
-    if let Some((_, path)) = &canoe_abl_stage {
+    if target_is_canoe && let Some((path, _)) = &user_abl {
         let lun = ltbox_core::partition_lun::lun_for_partition("abl_a")
             .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = "abl_a"))
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
-        abl_restore = Some((lun, path.clone()));
+        abl_restore = Some((lun, path.to_path_buf()));
     }
     if device_abl {
         // Cross-region keep-data run with a firmware ABL that does not load
@@ -978,8 +1114,8 @@ pub(crate) fn flash_worker(
                     overlays.insert(at, ("vendor_boot_a".to_string(), lun, vb));
                 }
                 arb_patched = overlays;
-                if let Some(path) = &user_abl {
-                    abl_restore = Some((4, path.clone()));
+                if let Some((path, _)) = &user_abl {
+                    abl_restore = Some((4, path.to_path_buf()));
                 } else {
                     match backup_device_abl(&mut session, active_slot.as_deref(), &arb_work_dir) {
                         Ok(backup) => abl_restore = Some(backup),
@@ -1377,16 +1513,20 @@ pub(crate) fn flash_worker(
     // or the device keeps a Lenovo-key bootloader under a testkey-resigned chain. Restore
     // best-effort on those error paths (device stays in EDL for retry); the success-path restore
     // below is fatal.
-    // The firmware ABL may have changed since folder inspection/preflight.
-    // Never flash a different load policy under a previously accepted choice.
-    if let Some(expected) = &canoe_abl_snapshot
-        && std::fs::read(fw_dir.join("abl.elf")).ok().as_ref() != Some(expected)
+    // Rollback and overlay planning reopen vbmeta_system by name. Recheck
+    // that input and the firmware ABL before rawprogram can start writing.
+    if let Some(fw) = &verified {
+        fw.check_vbmeta(fw_dir)
+            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+    }
+    if let Some(expected) = canoe_abl_snapshot
+        && std::fs::read(fw_dir.join("abl.elf")).ok().as_deref() != Some(expected)
     {
         abort_before_writes(&mut session, edl_start);
         return Err(ltbox_core::i18n::tr("err_abl_efisp_undetermined"));
     }
     if target_is_canoe {
-        validate_canoe_rawprogram(&raw_xmls, canoe_abl_snapshot.as_deref(), no_efisp_load)
+        validate_canoe_rawprogram(&raw_xmls, canoe_abl_snapshot, no_efisp_load)
             .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
     }
     let abort_transfer = |session: &mut ltbox_device::edl::EdlSession| {
@@ -1401,13 +1541,11 @@ pub(crate) fn flash_worker(
     } else {
         RawprogramMode::KeepData
     };
-    if let Err(e) = session.flash_rawprogram_sources(
-        &raw_xmls,
-        &patch_xmls,
-        mode,
-        canoe_abl_snapshot.as_deref(),
-        || phases.mark_writes_started(),
-    ) {
+    if let Err(e) =
+        session.flash_rawprogram_sources(&raw_xmls, &patch_xmls, mode, canoe_abl_snapshot, || {
+            phases.mark_writes_started()
+        })
+    {
         let err = tr_args!("err_flash_firmware_failed", error = e.to_string());
         abort_transfer(&mut session);
         return Err(err);
@@ -1920,6 +2058,77 @@ mod tests {
     use super::fastboot_probe_step;
     use super::{XiaoxinRollbackDecision, xiaoxin_rollback_decision};
     use ltbox_device::fastboot::FastbootError;
+
+    #[test]
+    fn firmware_recheck_binds_identity_and_vbmeta_bytes() {
+        use avbtool_rs::builder::{PropertySpec, VbmetaImageArgs, make_vbmeta_image};
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let image = folder.join("vbmeta_system.img");
+        let write_image = |build: &str| {
+            make_vbmeta_image(
+                &image,
+                &VbmetaImageArgs {
+                    algorithm_name: "NONE".into(),
+                    key_spec: None,
+                    public_key_metadata: None,
+                    rollback_index: 1,
+                    flags: 0,
+                    rollback_index_location: 3,
+                    properties: vec![PropertySpec {
+                        key: "com.android.build.system.fingerprint".into(),
+                        value: build.as_bytes().to_vec(),
+                    }],
+                    kernel_cmdlines: vec![],
+                    extra_descriptors: vec![],
+                    include_descriptors_from_images: vec![],
+                    chain_partitions: vec![],
+                    release_string: None,
+                    append_to_release_string: None,
+                    padding_size: 4096,
+                },
+            )
+            .unwrap()
+        };
+        write_image("brand/product/device:14/first/1:user/release-keys");
+        std::fs::write(folder.join("abl.elf"), b"unknown").unwrap();
+        let approved = super::FirmwareIdentity::inspect(folder, Some(b"unknown")).unwrap();
+        let verified = super::verify_firmware(folder, &approved).unwrap();
+        verified.check_vbmeta(folder).unwrap();
+        // While verified, the image cannot be rewritten in place.
+        #[cfg(windows)]
+        assert!(std::fs::write(&image, b"changed").is_err());
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("vbmeta_system.img"), b"changed").unwrap();
+        assert!(verified.check_vbmeta(other.path()).is_err());
+        drop(verified);
+        let mut stale = approved.clone();
+        stale.efisp_load = ltbox_patch::efisp_load::EfispLoad::Yes;
+        assert!(super::verify_firmware(folder, &stale).is_err());
+        write_image("brand/product/device:14/second/2:user/release-keys");
+        assert!(super::verify_firmware(folder, &approved).is_err());
+    }
+
+    #[test]
+    fn user_abl_stage_survives_source_replacement_and_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("abl.elf");
+        std::fs::write(&source, b"original").unwrap();
+        let staged = super::copy_user_abl(&source, String::new).unwrap();
+        std::fs::write(&source, b"replacement").unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"original");
+        std::fs::remove_file(&source).unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap(), b"original");
+    }
+
+    #[test]
+    fn non_gbl_user_abl_rejects_invalid_or_missing_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("abl.elf");
+        assert!(super::stage_user_abl(&source, false).is_err());
+        std::fs::write(&source, b"invalid").unwrap();
+        assert!(super::stage_user_abl(&source, false).is_err());
+    }
 
     #[test]
     fn fastboot_probe_selection_errors_abort_and_others_read_unreachable() {

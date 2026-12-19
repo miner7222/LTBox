@@ -180,20 +180,9 @@ impl App {
                     return Task::perform(
                         async move {
                             tokio::task::spawn_blocking(move || {
-                                let image = std::path::Path::new(&folder).join("vbmeta_system.img");
-                                ltbox_patch::avb::extract_image_avb_info(&image)
-                                    .map(|info| {
-                                        let mut identity = FirmwareIdentity::from_avb_info(&info);
-                                        identity.efisp_load = std::fs::read(
-                                            std::path::Path::new(&folder).join("abl.elf"),
-                                        )
-                                        .map(|data| ltbox_patch::efisp_load::detect(&data))
-                                        .unwrap_or(
-                                            ltbox_patch::efisp_load::EfispLoad::Undetermined,
-                                        );
-                                        identity
-                                    })
-                                    .map_err(|error| error.to_string())
+                                let folder = std::path::Path::new(&folder);
+                                let abl = std::fs::read(folder.join("abl.elf")).ok();
+                                FirmwareIdentity::inspect(folder, abl.as_deref())
                             })
                             .await
                             .unwrap_or_else(|error| Err(error.to_string()))

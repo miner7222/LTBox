@@ -106,6 +106,14 @@ pub(crate) struct FirmwareIdentity {
 }
 
 impl FirmwareIdentity {
+    pub(crate) fn inspect(folder: &std::path::Path, abl: Option<&[u8]>) -> Result<Self, String> {
+        let info = ltbox_patch::avb::extract_image_avb_info(&folder.join("vbmeta_system.img"))
+            .map_err(|error| error.to_string())?;
+        let mut identity = Self::from_avb_info(&info);
+        identity.efisp_load = abl.map(ltbox_patch::efisp_load::detect).unwrap_or_default();
+        Ok(identity)
+    }
+
     pub(crate) fn uses_gbl(&self) -> bool {
         self.fingerprint.as_deref().is_some_and(|fp| {
             ltbox_core::model::fingerprint_capabilities(fp).any(|caps| caps.root_uses_gbl)
