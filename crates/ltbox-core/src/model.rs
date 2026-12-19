@@ -101,7 +101,14 @@ fn token_match(haystack: &str, model: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = absolute + 1;
+        // Next char boundary, not the next byte: a non-ASCII model would
+        // otherwise slice inside a character and panic. Advancing by one
+        // character (not the whole match) keeps overlapping matches.
+        start = absolute
+            + haystack[absolute..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
     }
     false
 }
@@ -120,6 +127,16 @@ mod tests {
         "Lenovo/TB390FU/TB390FU:15/build/TB390FU_ROW_OPEN_USER:user/release-keys";
     const TB391FC_FINGERPRINT: &str =
         "Lenovo/TB391FC_PRC/TB391FC:15/build/TB391FC_CN_OPEN_USER:user/release-keys";
+
+    #[test]
+    fn token_match_survives_non_ascii_models() {
+        // Rejected first hit inside a word, then the real token: no panic.
+        assert!(token_match("é平板x/平板:15", "平板"));
+        assert!(!token_match("x平板y", "平板"));
+        assert!(!token_match("qti/TB320FC/TB320FC:15", "평판"));
+        // Overlapping candidates still match.
+        assert!(token_match("xa-a-a", "a-a"));
+    }
 
     #[test]
     fn lavie_tab_9qhd1_device_accepts_tb320fc_firmware() {
