@@ -5,6 +5,71 @@ use iced::Task;
 use ltbox_core::tr_args;
 
 impl App {
+    /// Start a System Update / Boot Recovery run. From Confirm the wizard moves
+    /// to Exec only once the start checks pass; a rejected start leaves it on
+    /// Confirm.
+    fn start_sys_exec(&mut self) -> Task<Message> {
+        let Some(action) = self.sysupdate.action else {
+            return Task::none();
+        };
+        // Final guard: never start Boot Recovery without the `rescue`
+        // capability, even if a stale selection slipped past the card.
+        if action == SysUpdateAction::Rescue && !self.model_capabilities().rescue {
+            self.error_msg = Some(tr_args!(
+                "model_unsupported",
+                model = self.device.model.as_str()
+            ));
+            return Task::none();
+        }
+        // Clone the Rescue inputs for the async task.
+        let rescue_folder = self.sysupdate.rescue_folder.clone();
+        let rescue_region = self.sysupdate.rescue_region;
+        if action == SysUpdateAction::Rescue && self.validate_loader_path(&rescue_folder).is_err() {
+            return Task::none();
+        }
+        // Model for AVB fingerprint validation, so firmware built for
+        // another model is not flashed.
+        let device_model = self.device.model.clone();
+        let conn = self.device.connection;
+        let phase_kind = match action {
+            SysUpdateAction::Disable => OperationPhaseKind::SysUpdateDisable,
+            SysUpdateAction::Enable => OperationPhaseKind::SysUpdateEnable,
+            SysUpdateAction::Rescue => OperationPhaseKind::BootRecovery,
+        };
+        if self.sysupdate.step() == SysUpdateStep::Confirm {
+            self.sysupdate.next();
+        }
+        let phases = self.begin_phased_op(View::SystemUpdate, phase_kind);
+        self.error_msg = None;
+        self.log_push(format!(
+            "[SysUpdate] {}",
+            tr_args!(
+                "log_sysupdate_starting",
+                action = self.t(action.label_key())
+            )
+        ));
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    sysupdate_worker(
+                        action,
+                        rescue_folder,
+                        rescue_region,
+                        device_model,
+                        conn,
+                        phases,
+                    )
+                })
+                .await
+                .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
+            },
+            |result| match result {
+                Ok(_) => Message::OperationDone,
+                Err(e) => Message::OperationError(e),
+            },
+        )
+    }
+
     pub(crate) fn update_sys(&mut self, msg: SysMsg) -> Task<Message> {
         match msg {
             SysMsg::SysAction(a) => {
@@ -36,14 +101,12 @@ impl App {
                         return Task::none();
                     }
                     if self.sysupdate.step() == SysUpdateStep::Confirm {
-                        self.sysupdate.next();
                         return self.update(Message::Sys(SysMsg::SysExecStart));
                     }
                     self.sysupdate.next();
                 } else {
                     // Disable/Enable: Action → Confirm → Exec.
                     if self.sysupdate.step() == SysUpdateStep::Confirm {
-                        self.sysupdate.next();
                         return self.update(Message::Sys(SysMsg::SysExecStart));
                     }
                     self.sysupdate.next();
@@ -98,66 +161,7 @@ impl App {
                 self.sysupdate.rescue_region_pending = None;
                 Task::none()
             }
-            SysMsg::SysExecStart => {
-                let Some(action) = self.sysupdate.action else {
-                    return Task::none();
-                };
-                // Final guard: never start Boot Recovery without the `rescue`
-                // capability, even if a stale selection slipped past the card.
-                if action == SysUpdateAction::Rescue && !self.model_capabilities().rescue {
-                    self.error_msg = Some(tr_args!(
-                        "model_unsupported",
-                        model = self.device.model.as_str()
-                    ));
-                    return Task::none();
-                }
-                // Clone the Rescue inputs for the async task.
-                let rescue_folder = self.sysupdate.rescue_folder.clone();
-                let rescue_region = self.sysupdate.rescue_region;
-                if action == SysUpdateAction::Rescue
-                    && self.validate_loader_path(&rescue_folder).is_err()
-                {
-                    return Task::none();
-                }
-                // Model for AVB fingerprint validation, so firmware built for
-                // another model is not flashed.
-                let device_model = self.device.model.clone();
-                let conn = self.device.connection;
-                let phase_kind = match action {
-                    SysUpdateAction::Disable => OperationPhaseKind::SysUpdateDisable,
-                    SysUpdateAction::Enable => OperationPhaseKind::SysUpdateEnable,
-                    SysUpdateAction::Rescue => OperationPhaseKind::BootRecovery,
-                };
-                let phases = self.begin_phased_op(View::SystemUpdate, phase_kind);
-                self.error_msg = None;
-                self.log_push(format!(
-                    "[SysUpdate] {}",
-                    tr_args!(
-                        "log_sysupdate_starting",
-                        action = self.t(action.label_key())
-                    )
-                ));
-                Task::perform(
-                    async move {
-                        tokio::task::spawn_blocking(move || {
-                            sysupdate_worker(
-                                action,
-                                rescue_folder,
-                                rescue_region,
-                                device_model,
-                                conn,
-                                phases,
-                            )
-                        })
-                        .await
-                        .unwrap_or_else(|_| Err(ltbox_core::i18n::tr("err_task_failed")))
-                    },
-                    |result| match result {
-                        Ok(_) => Message::OperationDone,
-                        Err(e) => Message::OperationError(e),
-                    },
-                )
-            }
+            SysMsg::SysExecStart => self.start_sys_exec(),
         }
     }
 }
@@ -301,5 +305,32 @@ mod tests {
                 "{model}"
             );
         }
+    }
+
+    #[test]
+    fn rejected_rescue_start_stays_on_confirm() {
+        // No loader was picked, so the start is rejected before it begins.
+        let mut app = App::default();
+        app.sysupdate.action = Some(SysUpdateAction::Rescue);
+        app.sysupdate.set_step(SysUpdateStep::Confirm);
+        app.sysupdate.rescue_folder = None;
+        let _ = app.update_sys(SysMsg::SysNext);
+        assert_eq!(app.sysupdate.step(), SysUpdateStep::Confirm);
+        assert!(!app.operation.is_running());
+        assert!(app.error_msg.is_some());
+    }
+
+    #[test]
+    fn accepted_rescue_start_moves_to_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = dir.path().join("xbl_s_devprg_ns.melf");
+        std::fs::write(&loader, b"loader").unwrap();
+        let mut app = App::default();
+        app.sysupdate.action = Some(SysUpdateAction::Rescue);
+        app.sysupdate.set_step(SysUpdateStep::Confirm);
+        app.sysupdate.rescue_folder = Some(loader.to_string_lossy().into_owned());
+        let _ = app.update_sys(SysMsg::SysNext);
+        assert_ne!(app.sysupdate.step(), SysUpdateStep::Confirm);
+        assert!(app.operation.is_running());
     }
 }

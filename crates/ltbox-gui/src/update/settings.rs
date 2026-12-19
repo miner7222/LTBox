@@ -130,9 +130,14 @@ impl App {
                 Task::none()
             }
             SettingsMsg::CleanupTempFiles => {
-                // Skip while an operation runs (it owns the `work_*` dirs) and
-                // on a double-press.
-                if self.operation.is_running() || self.cleaning_temp {
+                // Skip while an operation runs (it owns the `work_*` dirs), on a
+                // double-press, and while KonaBess holds a prepared workspace:
+                // Apply reads its staged `work_*` tree, which the sweep would
+                // delete.
+                if self.operation.is_running()
+                    || self.cleaning_temp
+                    || self.konabess.prepared.is_some()
+                {
                     return Task::none();
                 }
                 self.cleaning_temp = true;
@@ -264,5 +269,30 @@ mod tests {
             QcomDriverMode::Userspace,
         ));
         assert_eq!(app.pending_qcom_driver_mode, None);
+    }
+
+    #[test]
+    fn temp_cleanup_is_refused_while_konabess_is_prepared() {
+        let root = tempfile::tempdir().unwrap();
+        let work_dir = root.path().join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let mut app = App::default();
+        app.konabess.prepared = Some(KonaBessPrepared {
+            vendor_boot: work_dir.join("vendor_boot.img"),
+            vbmeta: work_dir.join("vbmeta.img"),
+            backup_dir: root.path().join("backup_konabess"),
+            slot_suffix: "_b".into(),
+            probable_dtb_index: None,
+            device_model: "TB323FU".into(),
+            work_dir,
+        });
+        let _ = app.update_settings(SettingsMsg::CleanupTempFiles);
+        assert!(!app.cleaning_temp);
+        assert!(!app.operation.is_running());
+        // Without a prepared workspace the same request reserves the sweep.
+        app.konabess.prepared = None;
+        let _ = app.update_settings(SettingsMsg::CleanupTempFiles);
+        assert!(app.cleaning_temp);
+        assert!(app.operation.is_running());
     }
 }

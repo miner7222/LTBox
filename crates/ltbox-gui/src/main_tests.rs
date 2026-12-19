@@ -2917,3 +2917,24 @@ fn a_late_loader_reply_does_not_change_the_loader() {
     let _ = app.update(reply);
     assert!(app.flash_parts.loader_path.is_none());
 }
+
+#[test]
+fn country_code_with_a_remembered_loader_lands_on_confirm_then_executes() {
+    let dir = tempfile::tempdir().unwrap();
+    let melf = write_melf(dir.path());
+    let mut app = app_remembering("TB320FC", &melf);
+    let _ = app.update(Message::Adv(AdvMsg::AdvWizOpen(AdvAction::PatchDevinfo)));
+    let _ = app.update(Message::SelectCountry("KR".into()));
+    let _ = app.update(Message::CountryPopupConfirm);
+    assert!(!app.country_popup_open);
+    // The remembered loader is pre-filled on the Loader step.
+    assert!(app.adv_wizard.file_path.is_some());
+    let _ = app.update(Message::Adv(AdvMsg::AdvWizNext));
+    assert!(app.adv_wizard.is_confirm_step());
+    assert!(!app.operation.is_running());
+    // The next Next executes instead of skipping to the Exec screen.
+    let _ = app.update(Message::Adv(AdvMsg::AdvWizNext));
+    assert!(app.operation.is_running());
+    assert_eq!(app.operation.view(), Some(View::Advanced));
+    assert!(!app.adv_wizard.is_confirm_step());
+}

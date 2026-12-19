@@ -730,9 +730,15 @@ impl App {
                 }
                 self.region_target_popup_open = false;
                 self.adv_wizard.open(a);
-                // Pre-fill the remembered loader only for EDL-based index queries.
-                if matches!(a, AdvAction::DetectArb)
-                    && self.rollback_query_needs_loader()
+                // Pre-fill the remembered loader for EDL-based index queries and for
+                // Change Country Code, whose Loader step is the first step: the
+                // pick stays visible there and Next still lands on Confirm.
+                let prefill_loader = match a {
+                    AdvAction::DetectArb => self.rollback_query_needs_loader(),
+                    AdvAction::PatchDevinfo => true,
+                    _ => false,
+                };
+                if prefill_loader
                     && let Some(path) = self.remembered_loader_for_model()
                     && let Ok(resolved) = self.resolve_loader_input(&path)
                 {
@@ -829,26 +835,8 @@ impl App {
                     self.error_msg = None;
                     return self.open_manual_rollback_editor();
                 }
-                // Change Country: leaving the Country step applies the remembered
-                // loader as the dedicated EDL wizards do (fill and skip the Loader
-                // step).
-                if matches!(self.adv_wizard.action, Some(AdvAction::PatchDevinfo))
-                    && self.adv_wizard.step == AdvStep::Loader
-                {
-                    self.adv_wizard.next(); // Country → Loader
-                    if let Some(path) = self.remembered_loader_for_model() {
-                        // Already fit-checked by `remembered_loader_for_model`.
-                        match self.resolve_loader_input(&path) {
-                            Ok(resolved) => {
-                                self.adv_wizard.file_path = Some(resolved);
-                                self.error_msg = None;
-                                self.adv_wizard.next(); // Loader → Confirm
-                            }
-                            Err(msg) => self.error_msg = Some(msg),
-                        }
-                    }
-                    return Task::none();
-                }
+                // Change Country Code: Loader → Confirm is the plain next step; the
+                // remembered loader was pre-filled when the wizard opened.
                 if self.adv_wizard.is_confirm_step() {
                     let Some(action) = self.adv_wizard.action else {
                         return Task::none();

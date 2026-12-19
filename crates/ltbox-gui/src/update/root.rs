@@ -27,6 +27,162 @@ impl App {
         }
     }
 
+    /// Start checks that run before a Root run begins: model support, a stale
+    /// GKI pick and the loader. Sets the user-facing error and returns false on
+    /// rejection.
+    fn root_start_ready(&mut self) -> bool {
+        if !ltbox_core::model::capabilities(&self.device.model).root {
+            self.error_msg = Some(tr_args!(
+                "model_unsupported",
+                model = self.device.model.as_str()
+            ));
+            return false;
+        }
+        // Reject stale selections made before the model was identified.
+        if !ltbox_core::model::capabilities(&self.device.model).gki_root && self.root.is_gki() {
+            self.root.mode = None;
+            self.root.step = RootStep::Mode; // Mode step
+            self.error_msg = Some(tr_args!(
+                "model_unsupported",
+                model = self.device.model.as_str()
+            ));
+            return false;
+        }
+        self.validate_loader_path(&self.root.folder_path.clone())
+            .is_ok()
+    }
+
+    /// Start a Root run. From Confirm the wizard moves to Exec only once the
+    /// start checks pass; a rejected start leaves it on Confirm.
+    fn start_root_exec(&mut self) -> Task<Message> {
+        // Refuse while any op is live, including a held KSU probe
+        // reservation; callers owning it release it first.
+        if self.operation.is_running() {
+            return Task::none();
+        }
+        if !self.root_start_ready() {
+            return Task::none();
+        }
+        let family = self.root.family;
+        let provider = self.root.provider;
+        let local_ksu = if provider == Some(Provider::KernelSULocal) {
+            match (
+                &self.root.file_path,
+                &self.root.ksuinit_path,
+                &self.root.module_path,
+            ) {
+                (Some(apk), Some(init), Some(module)) => {
+                    Some(ltbox_patch::root_pipeline::LocalKsuFiles {
+                        manager_apk: apk.into(),
+                        ksuinit: init.into(),
+                        module: module.into(),
+                    })
+                }
+                _ => return Task::none(),
+            }
+        } else {
+            None
+        };
+        // Advance only now that every start check passed, so a rejected start stays
+        // on Confirm instead of showing an Exec screen for a run that never began.
+        if self.root.step == RootStep::Confirm {
+            self.root.next();
+        }
+        let phases = self.begin_phased_op(View::Root, OperationPhaseKind::Root);
+        self.error_msg = None;
+        self.root.skroot_root_key = None;
+
+        self.log_push(format!(
+            "[Root] {}",
+            tr_args!("log_op_starting", what = self.root_route_label())
+        ));
+        // Resolve the Magisk preinit device from /proc/self/mountinfo
+        // while ADB is still up (it is gone once in EDL). The encryption
+        // state gates `/data`: block/metadata-encrypted devices must not
+        // get preinit on userdata.
+        let preinit_device: String = if matches!(family, Some(Family::Magisk))
+            && matches!(
+                self.device.connection,
+                ConnectionStatus::Adb | ConnectionStatus::AdbRecovery
+            ) {
+            let (mountinfo, encrypt_type) =
+                if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
+                    let mi = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
+                    let cs = adb.shell("getprop ro.crypto.state").unwrap_or_default();
+                    let ct = adb.shell("getprop ro.crypto.type").unwrap_or_default();
+                    let cme = adb
+                        .shell("getprop ro.crypto.metadata.enabled")
+                        .unwrap_or_default();
+                    (
+                        mi,
+                        ltbox_patch::magisk::derive_encrypt_type(&cs, &ct, &cme).to_string(),
+                    )
+                } else {
+                    (String::new(), String::from("file"))
+                };
+            if mountinfo.is_empty() {
+                self.log_push(format!(
+                    "[Magisk] {}",
+                    ltbox_core::i18n::tr("log_magisk_preinit_adb_unavailable")
+                ));
+                String::new()
+            } else {
+                self.log_push(format!(
+                    "[Magisk] {}",
+                    tr_args!("log_magisk_crypto_state", encrypt_type = encrypt_type)
+                ));
+                match ltbox_patch::magisk::resolve_preinit_device(&mountinfo, &encrypt_type) {
+                    Some(name) => {
+                        self.log_push(format!(
+                            "[Magisk] {}",
+                            tr_args!("log_magisk_preinit_resolved", name = name)
+                        ));
+                        name
+                    }
+                    None => {
+                        self.log_push(format!(
+                            "[Magisk] {}",
+                            ltbox_core::i18n::tr("log_magisk_preinit_none")
+                        ));
+                        String::new()
+                    }
+                }
+            }
+        } else {
+            String::new()
+        };
+        let request = RootRequest {
+            family,
+            mode: self.root.mode,
+            provider,
+            version: self.root.version,
+            file_path: self.root.file_path.clone(),
+            local_ksu,
+            gui_kernel_version: self.root.kernel_version.clone(),
+            device_model: self.device.model.clone(),
+            conn: self.device.connection,
+            fw_folder: self.root.folder_path.clone(),
+            kpm_paths: self
+                .root
+                .kpm_paths
+                .iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+            nightly_run_id: self.root.run_id.as_deref().and_then(|s| s.parse().ok()),
+            release_tag: self.root.release_tag.clone(),
+            preinit_device,
+        };
+        let ll = self.live_labels();
+
+        task_worker(
+            move || root_worker(request, ll, phases),
+            |result| match result {
+                Ok(result) => Message::Root(RootMsg::RootExecDone(result)),
+                Err(e) => Message::OperationError(e),
+            },
+        )
+    }
+
     pub(crate) fn update_root(&mut self, msg: RootMsg) -> Task<Message> {
         match msg {
             RootMsg::RootFamily(f) => {
@@ -269,7 +425,6 @@ impl App {
                     if self.operation.is_running() {
                         return Task::none();
                     }
-                    self.root.next();
                     return self.update(Message::Root(RootMsg::RootExecStart));
                 }
                 self.root.next();
@@ -450,8 +605,7 @@ impl App {
                 if let Some(kv) = detected {
                     self.root.kernel_version = Some(kv);
                     self.root.kernel_version_manual = false;
-                    self.root.next();
-                    // Release before RootExecStart's begin_phased_op so busy
+                    // Release before the start's begin_phased_op so busy
                     // ownership does not nest.
                     self.end_silent_op();
                     return self.update(Message::Root(RootMsg::RootExecStart));
@@ -462,153 +616,7 @@ impl App {
                 self.root.kernel_version_popup_open = true;
                 Task::none()
             }
-            RootMsg::RootExecStart => {
-                // Refuse while any op is live, including a held KSU probe
-                // reservation; callers owning it release it first.
-                if self.operation.is_running() {
-                    return Task::none();
-                }
-                if !ltbox_core::model::capabilities(&self.device.model).root {
-                    self.error_msg = Some(tr_args!(
-                        "model_unsupported",
-                        model = self.device.model.as_str()
-                    ));
-                    return Task::none();
-                }
-                // Reject stale selections made before the model was identified.
-                if !ltbox_core::model::capabilities(&self.device.model).gki_root
-                    && self.root.is_gki()
-                {
-                    self.root.mode = None;
-                    self.root.step = RootStep::Mode; // Mode step
-                    self.error_msg = Some(tr_args!(
-                        "model_unsupported",
-                        model = self.device.model.as_str()
-                    ));
-                    return Task::none();
-                }
-                if self
-                    .validate_loader_path(&self.root.folder_path.clone())
-                    .is_err()
-                {
-                    return Task::none();
-                }
-                let family = self.root.family;
-                let provider = self.root.provider;
-                let local_ksu = if provider == Some(Provider::KernelSULocal) {
-                    match (
-                        &self.root.file_path,
-                        &self.root.ksuinit_path,
-                        &self.root.module_path,
-                    ) {
-                        (Some(apk), Some(init), Some(module)) => {
-                            Some(ltbox_patch::root_pipeline::LocalKsuFiles {
-                                manager_apk: apk.into(),
-                                ksuinit: init.into(),
-                                module: module.into(),
-                            })
-                        }
-                        _ => return Task::none(),
-                    }
-                } else {
-                    None
-                };
-                let phases = self.begin_phased_op(View::Root, OperationPhaseKind::Root);
-                self.error_msg = None;
-                self.root.skroot_root_key = None;
-
-                self.log_push(format!(
-                    "[Root] {}",
-                    tr_args!("log_op_starting", what = self.root_route_label())
-                ));
-                // Resolve the Magisk preinit device from /proc/self/mountinfo
-                // while ADB is still up (it is gone once in EDL). The encryption
-                // state gates `/data`: block/metadata-encrypted devices must not
-                // get preinit on userdata.
-                let preinit_device: String = if matches!(family, Some(Family::Magisk))
-                    && matches!(
-                        self.device.connection,
-                        ConnectionStatus::Adb | ConnectionStatus::AdbRecovery
-                    ) {
-                    let (mountinfo, encrypt_type) = if let Some(mut adb) =
-                        ltbox_device::adb::AdbManager::new_if_connected()
-                    {
-                        let mi = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
-                        let cs = adb.shell("getprop ro.crypto.state").unwrap_or_default();
-                        let ct = adb.shell("getprop ro.crypto.type").unwrap_or_default();
-                        let cme = adb
-                            .shell("getprop ro.crypto.metadata.enabled")
-                            .unwrap_or_default();
-                        (
-                            mi,
-                            ltbox_patch::magisk::derive_encrypt_type(&cs, &ct, &cme).to_string(),
-                        )
-                    } else {
-                        (String::new(), String::from("file"))
-                    };
-                    if mountinfo.is_empty() {
-                        self.log_push(format!(
-                            "[Magisk] {}",
-                            ltbox_core::i18n::tr("log_magisk_preinit_adb_unavailable")
-                        ));
-                        String::new()
-                    } else {
-                        self.log_push(format!(
-                            "[Magisk] {}",
-                            tr_args!("log_magisk_crypto_state", encrypt_type = encrypt_type)
-                        ));
-                        match ltbox_patch::magisk::resolve_preinit_device(&mountinfo, &encrypt_type)
-                        {
-                            Some(name) => {
-                                self.log_push(format!(
-                                    "[Magisk] {}",
-                                    tr_args!("log_magisk_preinit_resolved", name = name)
-                                ));
-                                name
-                            }
-                            None => {
-                                self.log_push(format!(
-                                    "[Magisk] {}",
-                                    ltbox_core::i18n::tr("log_magisk_preinit_none")
-                                ));
-                                String::new()
-                            }
-                        }
-                    }
-                } else {
-                    String::new()
-                };
-                let request = RootRequest {
-                    family,
-                    mode: self.root.mode,
-                    provider,
-                    version: self.root.version,
-                    file_path: self.root.file_path.clone(),
-                    local_ksu,
-                    gui_kernel_version: self.root.kernel_version.clone(),
-                    device_model: self.device.model.clone(),
-                    conn: self.device.connection,
-                    fw_folder: self.root.folder_path.clone(),
-                    kpm_paths: self
-                        .root
-                        .kpm_paths
-                        .iter()
-                        .map(std::path::PathBuf::from)
-                        .collect(),
-                    nightly_run_id: self.root.run_id.as_deref().and_then(|s| s.parse().ok()),
-                    release_tag: self.root.release_tag.clone(),
-                    preinit_device,
-                };
-                let ll = self.live_labels();
-
-                task_worker(
-                    move || root_worker(request, ll, phases),
-                    |result| match result {
-                        Ok(result) => Message::Root(RootMsg::RootExecDone(result)),
-                        Err(e) => Message::OperationError(e),
-                    },
-                )
-            }
+            RootMsg::RootExecStart => self.start_root_exec(),
             RootMsg::CopySkrootKey => self
                 .root
                 .skroot_root_key
@@ -981,10 +989,48 @@ mod tests {
         };
         let _task = app.update_root(RootMsg::RootKernelVersionProbeDone(Some("6.1".to_string())));
         assert_eq!(app.root.kernel_version.as_deref(), Some("6.1"));
-        assert_eq!(app.root.step, RootStep::Flash);
+        // The rejected start must not leave the Exec screen showing.
+        assert_eq!(app.root.step, RootStep::Confirm);
         assert!(!app.operation.is_running());
         assert_eq!(app.operation.view(), None);
         assert!(app.error_msg.is_some());
+    }
+
+    #[test]
+    fn rejected_root_start_stays_on_confirm() {
+        // A missing loader rejects the start; Confirm must stay on screen.
+        let mut app = App {
+            root: {
+                let mut w = ksu_lkm_confirm_wizard();
+                w.kernel_version = Some("6.1".to_string());
+                w.folder_path = None;
+                w
+            },
+            ..App::default()
+        };
+        let _task = app.update_root(RootMsg::RootNext);
+        assert_eq!(app.root.step, RootStep::Confirm);
+        assert!(!app.operation.is_running());
+        assert!(app.error_msg.is_some());
+    }
+
+    #[test]
+    fn accepted_root_start_moves_to_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = dir.path().join("xbl_s_devprg_ns.melf");
+        std::fs::write(&loader, b"loader").unwrap();
+        let mut app = App {
+            root: {
+                let mut w = ksu_lkm_confirm_wizard();
+                w.kernel_version = Some("6.1".to_string());
+                w.folder_path = Some(loader.to_string_lossy().into_owned());
+                w
+            },
+            ..App::default()
+        };
+        let _task = app.update_root(RootMsg::RootNext);
+        assert_eq!(app.root.step, RootStep::Flash);
+        assert!(app.operation.is_running());
     }
 
     #[test]

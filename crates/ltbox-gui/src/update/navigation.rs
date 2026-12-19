@@ -92,6 +92,33 @@ impl App {
             View::SystemUpdate => self.sysupdate.reset(),
             View::Unroot => self.unroot.reset(),
             View::KonaBess => {
+                // A prepared inspection left the device in EDL: Start over
+                // releases it through the cancel worker, as Cancel does. A
+                // cancel already in flight finishes the cleanup itself.
+                let demo = {
+                    #[cfg(feature = "demo")]
+                    {
+                        demo::is_active(self)
+                    }
+                    #[cfg(not(feature = "demo"))]
+                    {
+                        false
+                    }
+                };
+                if self.konabess.prepared.is_some()
+                    && matches!(
+                        self.konabess.step,
+                        KonaBessStep::Table | KonaBessStep::Confirm
+                    )
+                    && !demo
+                {
+                    self.error_msg = None;
+                    self.operation_error = None;
+                    if self.operation.is_running() {
+                        return Task::none();
+                    }
+                    return self.cancel_konabess_inspection();
+                }
                 self.konabess.reset();
                 self.apply_remembered_loader_to_konabess();
             }

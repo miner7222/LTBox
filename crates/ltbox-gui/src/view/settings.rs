@@ -487,8 +487,10 @@ impl App {
             backup_control,
         );
 
+        // A prepared KonaBess workspace lives under the swept `work_*` tree.
         let cleanup_enabled = !self.operation.is_running()
             && !self.cleaning_temp
+            && self.konabess.prepared.is_none()
             && matches!(self.temp_files_bytes, Some(bytes) if bytes > 0);
         let cleanup_label = if self.cleaning_temp {
             self.t("settings_cleanup_busy").to_string()

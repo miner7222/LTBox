@@ -14,6 +14,62 @@ impl App {
         )
     }
 
+    /// Start an Unroot run. From Confirm the wizard moves to Exec only once the
+    /// start checks pass; a rejected start leaves it on Confirm.
+    fn start_unroot_exec(&mut self) -> Task<Message> {
+        if !unroot_connection_ready(self.device.connection) {
+            self.error_msg = Some(self.t("err_unroot_connection_required").to_string());
+            return Task::none();
+        }
+        if !ltbox_core::model::capabilities(&self.device.model).unroot {
+            self.error_msg = Some(tr_args!(
+                "model_unsupported",
+                model = self.device.model.as_str()
+            ));
+            return Task::none();
+        }
+        let Some(unroot_type) = self.unroot.unroot_type else {
+            return Task::none();
+        };
+        let Some(folder) = self.unroot.folder_path.clone() else {
+            return Task::none();
+        };
+        let conn = self.device.connection;
+        let device_model = self.device.model.clone();
+        // The loader is independent of the backup folder (`folder` holds
+        // boot.img + vbmeta.img). `validate_loader_path` reports a missing
+        // file before any device work starts.
+        let loader_override = match self.validate_loader_path(&self.unroot.loader_path.clone()) {
+            Ok(p) => Some(p),
+            Err(()) => return Task::none(),
+        };
+        if self.unroot.step == UnrootStep::Confirm {
+            self.unroot.next();
+        }
+        let phases = self.begin_phased_op(View::Unroot, OperationPhaseKind::Unroot);
+        self.error_msg = None;
+        self.log_push(format!(
+            "[Unroot] {}",
+            tr_args!("log_op_starting", what = self.t(unroot_type.label_key()))
+        ));
+        task_worker(
+            move || {
+                unroot_worker(
+                    folder,
+                    unroot_type,
+                    loader_override,
+                    device_model,
+                    conn,
+                    phases,
+                )
+            },
+            |result| match result {
+                Ok(_) => Message::OperationDone,
+                Err(e) => Message::OperationError(e),
+            },
+        )
+    }
+
     pub(crate) fn update_unroot(&mut self, msg: UnrootMsg) -> Task<Message> {
         match msg {
             UnrootMsg::SetUnrootType(t) => {
@@ -97,7 +153,6 @@ impl App {
             }
             UnrootMsg::UnrootNext => {
                 if self.unroot.step == UnrootStep::Confirm {
-                    self.unroot.next();
                     return self.update(Message::Unroot(UnrootMsg::UnrootExecStart));
                 }
                 self.unroot.next();
@@ -129,57 +184,7 @@ impl App {
                 self.unroot.selected_manifest = None;
                 Task::none()
             }
-            UnrootMsg::UnrootExecStart => {
-                if !unroot_connection_ready(self.device.connection) {
-                    self.error_msg = Some(self.t("err_unroot_connection_required").to_string());
-                    return Task::none();
-                }
-                if !ltbox_core::model::capabilities(&self.device.model).unroot {
-                    self.error_msg = Some(tr_args!(
-                        "model_unsupported",
-                        model = self.device.model.as_str()
-                    ));
-                    return Task::none();
-                }
-                let Some(unroot_type) = self.unroot.unroot_type else {
-                    return Task::none();
-                };
-                let Some(folder) = self.unroot.folder_path.clone() else {
-                    return Task::none();
-                };
-                let conn = self.device.connection;
-                let device_model = self.device.model.clone();
-                // The loader is independent of the backup folder (`folder` holds
-                // boot.img + vbmeta.img). `validate_loader_path` reports a missing
-                // file before any device work starts.
-                let loader_override =
-                    match self.validate_loader_path(&self.unroot.loader_path.clone()) {
-                        Ok(p) => Some(p),
-                        Err(()) => return Task::none(),
-                    };
-                let phases = self.begin_phased_op(View::Unroot, OperationPhaseKind::Unroot);
-                self.error_msg = None;
-                self.log_push(format!(
-                    "[Unroot] {}",
-                    tr_args!("log_op_starting", what = self.t(unroot_type.label_key()))
-                ));
-                task_worker(
-                    move || {
-                        unroot_worker(
-                            folder,
-                            unroot_type,
-                            loader_override,
-                            device_model,
-                            conn,
-                            phases,
-                        )
-                    },
-                    |result| match result {
-                        Ok(_) => Message::OperationDone,
-                        Err(e) => Message::OperationError(e),
-                    },
-                )
-            }
+            UnrootMsg::UnrootExecStart => self.start_unroot_exec(),
         }
     }
 }
@@ -210,5 +215,40 @@ mod async_backup_tests {
         drop(app.update_unroot(UnrootMsg::BackupsLoaded(old, Err("stale".into()))));
         assert!(app.unroot.backup_scan_error.is_none());
         assert!(app.unroot.backup_scan_request.is_some());
+    }
+}
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    fn app_on_confirm(loader: Option<String>) -> App {
+        let mut app = App::default();
+        app.device.connection = ConnectionStatus::Adb;
+        app.unroot.step = UnrootStep::Confirm;
+        app.unroot.unroot_type = Some(UnrootType::MagiskLkm);
+        app.unroot.folder_path = Some("backup".into());
+        app.unroot.loader_path = loader;
+        app
+    }
+
+    #[test]
+    fn rejected_unroot_start_stays_on_confirm() {
+        let mut app = app_on_confirm(None);
+        let _task = app.update_unroot(UnrootMsg::UnrootNext);
+        assert_eq!(app.unroot.step, UnrootStep::Confirm);
+        assert!(!app.operation.is_running());
+        assert!(app.error_msg.is_some());
+    }
+
+    #[test]
+    fn accepted_unroot_start_moves_to_exec() {
+        let dir = tempfile::tempdir().unwrap();
+        let loader = dir.path().join("xbl_s_devprg_ns.melf");
+        std::fs::write(&loader, b"loader").unwrap();
+        let mut app = app_on_confirm(Some(loader.to_string_lossy().into_owned()));
+        let _task = app.update_unroot(UnrootMsg::UnrootNext);
+        assert_ne!(app.unroot.step, UnrootStep::Confirm);
+        assert!(app.operation.is_running());
     }
 }
