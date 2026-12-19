@@ -2,12 +2,23 @@
 //! sub-message enums it wraps, dispatched by `App::update`.
 
 use crate::{
-    AdvAction, ConfirmField, DataMode, DevicePollResult, DeviceRegion, DumpPartsScanResult, Family,
-    FirmwareIdentity, FlashPartsScanResult, FlashTarget, GpuCellKey, Language,
-    ManualRollbackEditor, NightlySource, PartsSortColumn, PickerTarget, Provider, RebootTarget,
-    RescueRegion, RollbackSetting, RootMode, SkrootFlavor, SysUpdateAction, ThemeChoice, ThemeSeed,
-    UnrootType, VerChoice, View,
+    AdvAction, ConfirmField, ConnectionStatus, DataMode, DevicePollResult, DeviceRegion,
+    DumpPartsScanResult, Family, FirmwareIdentity, FlashPartsScanResult, FlashRowKey, FlashTarget,
+    GpuCellKey, Language, ManualRollbackEditor, NightlySource, PartsSortColumn, PickerTarget,
+    Provider, RebootTarget, RescueRegion, RollbackSetting, RootMode, SkrootFlavor, SysUpdateAction,
+    ThemeChoice, ThemeSeed, UnrootType, VerChoice, View,
 };
+
+/// Device a non-modal picker was opened for. A reply that arrives after the
+/// connection or serial changed is stale and must not act on the new device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PickerOrigin {
+    pub(crate) connection: ConnectionStatus,
+    pub(crate) serial: String,
+    /// `App::picker_epoch` when the picker opened; any wizard reopen, rescan or
+    /// device context change since then makes the reply stale.
+    pub(crate) epoch: u64,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -412,11 +423,11 @@ pub(crate) enum KonaBessMsg {
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum FlashPartsMsg {
     FlashPartsSelectLoader,
-    FlashPartsLoaderChosen(Option<String>),
-    FlashPartsToggleRow(usize),
-    FlashPartsPickRowFile(usize),
-    FlashPartsRowFileChosen(usize, Option<String>),
-    FlashPartsClearRowFile(usize),
+    FlashPartsLoaderChosen(PickerOrigin, Option<String>),
+    FlashPartsToggleRow(FlashRowKey),
+    FlashPartsPickRowFile(FlashRowKey),
+    FlashPartsRowFileChosen(PickerOrigin, FlashRowKey, Option<String>),
+    FlashPartsClearRowFile(FlashRowKey),
     FlashPartsNext,
     FlashPartsBack,
     FlashPartsClose,
@@ -435,7 +446,7 @@ pub(crate) enum FlashPartsMsg {
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum DumpPartsMsg {
     DumpPartsSelectLoader,
-    DumpPartsLoaderChosen(Option<String>),
+    DumpPartsLoaderChosen(PickerOrigin, Option<String>),
     DumpPartsToggleRow(usize),
     DumpPartsNext,
     DumpPartsBack,
@@ -443,7 +454,7 @@ pub(crate) enum DumpPartsMsg {
     DumpPartsScanStart,
     DumpPartsScanDone(DumpPartsScanResult),
     DumpPartsSelectFolder,
-    DumpPartsFolderChosen(Option<String>),
+    DumpPartsFolderChosen(PickerOrigin, Option<String>),
     /// Header click in the Select-step table.
     DumpPartsSortBy(PartsSortColumn),
     /// Header checkbox: select every visible row when any is unselected,
@@ -457,23 +468,23 @@ pub(crate) enum DumpPartsMsg {
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum DumpPhysMsg {
     DumpPhysSelectLoader,
-    DumpPhysLoaderChosen(Option<String>),
+    DumpPhysLoaderChosen(PickerOrigin, Option<String>),
     DumpPhysToggleRow(usize),
     DumpPhysNext,
     DumpPhysBack,
     DumpPhysClose,
     DumpPhysSelectFolder,
-    DumpPhysFolderChosen(Option<String>),
+    DumpPhysFolderChosen(PickerOrigin, Option<String>),
 }
 
 #[derive(Debug, Clone)]
 #[allow(clippy::enum_variant_names)]
 pub(crate) enum FlashPhysMsg {
     FlashPhysSelectLoader,
-    FlashPhysLoaderChosen(Option<String>),
+    FlashPhysLoaderChosen(PickerOrigin, Option<String>),
     FlashPhysToggleRow(usize),
     FlashPhysPickRowFile(usize),
-    FlashPhysRowFileChosen(usize, Option<String>),
+    FlashPhysRowFileChosen(PickerOrigin, usize, Option<String>),
     FlashPhysNext,
     FlashPhysBack,
     FlashPhysClose,
@@ -510,7 +521,7 @@ pub(crate) enum RebootMsg {
     RebootConfirm,
     RebootDismiss,
     RebootTo(RebootTarget),
-    RebootEdlWithLoader(RebootTarget, Option<String>),
+    RebootEdlWithLoader(RebootTarget, PickerOrigin, Option<String>),
     RebootDone,
 }
 

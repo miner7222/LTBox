@@ -5,12 +5,55 @@ use iced::Task;
 use ltbox_core::tr_args;
 
 impl App {
+    /// Device a picker opened now is bound to.
+    pub(crate) fn picker_origin(&self) -> PickerOrigin {
+        PickerOrigin {
+            connection: self.device.connection,
+            serial: self.device.serial.clone(),
+            epoch: self.picker_epoch,
+        }
+    }
+
+    /// Invalidate every picker reply still in flight.
+    pub(crate) fn bump_picker_epoch(&mut self) {
+        self.picker_epoch = self.picker_epoch.wrapping_add(1);
+    }
+
+    /// Open or close an Advanced wizard; replies from pickers opened before the
+    /// change are stale, even when the same wizard is reopened. Staying closed
+    /// (`None` → `None`, e.g. visiting Advanced) changes nothing, so a picker
+    /// opened elsewhere (the EDL reboot loader) stays valid.
+    pub(crate) fn set_advanced_wizard_open(&mut self, open: AdvancedWizardOpen) {
+        let stays_closed = open == AdvancedWizardOpen::None
+            && self.advanced_wizard_open == AdvancedWizardOpen::None;
+        self.advanced_wizard_open = open;
+        if !stays_closed {
+            self.bump_picker_epoch();
+        }
+    }
+
+    /// Whether a picker reply still belongs to the device in front of us.
+    pub(crate) fn picker_origin_is_current(&self, origin: &PickerOrigin) -> bool {
+        *origin == self.picker_origin()
+    }
+
     pub(crate) fn update_dump_phys(&mut self, msg: DumpPhysMsg) -> Task<Message> {
         match msg {
             DumpPhysMsg::DumpPhysSelectLoader => {
-                self.pick_loader(|__v| Message::DumpPhys(DumpPhysMsg::DumpPhysLoaderChosen(__v)))
+                let origin = self.picker_origin();
+                self.pick_loader(move |__v| {
+                    Message::DumpPhys(DumpPhysMsg::DumpPhysLoaderChosen(origin.clone(), __v))
+                })
             }
-            DumpPhysMsg::DumpPhysLoaderChosen(path) => {
+            DumpPhysMsg::DumpPhysLoaderChosen(origin, path) => {
+                // The picker is non-modal: only this wizard's loader step may
+                // take the reply, and only for the screen that opened it.
+                if !self.advanced_wizard_open.is_dump_phys()
+                    || self.dump_phys.step != DumpPhysStep::Loader
+                    || !self.picker_origin_is_current(&origin)
+                {
+                    return Task::none();
+                }
                 self.apply_loader_pick(path, |app, loader, err| {
                     app.dump_phys.loader_path = loader;
                     app.dump_phys.loader_error = err;
@@ -38,20 +81,32 @@ impl App {
                 Task::none()
             }
             DumpPhysMsg::DumpPhysClose => {
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.dump_phys.reset();
                 Task::none()
             }
             DumpPhysMsg::DumpPhysSelectFolder => {
                 // Dump destination — see DumpPartsSelectFolder.
+                let origin = self.picker_origin();
                 pickers::pick_folder_for(
                     pickers::PickerKind::OutputFolder,
                     &self.recent_paths,
-                    |__v| Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(__v)),
+                    move |__v| {
+                        Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(origin.clone(), __v))
+                    },
                 )
             }
-            DumpPhysMsg::DumpPhysFolderChosen(path) => {
+            DumpPhysMsg::DumpPhysFolderChosen(origin, path) => {
                 if let Some(folder) = path {
+                    // The picker is non-modal: drop a reply whose wizard, step,
+                    // selection or device changed while it was open.
+                    if !self.advanced_wizard_open.is_dump_phys()
+                        || self.dump_phys.step != DumpPhysStep::Select
+                        || self.dump_phys.selected_luns().is_empty()
+                        || !self.picker_origin_is_current(&origin)
+                    {
+                        return Task::none();
+                    }
                     let loader =
                         match self.validate_loader_path(&self.dump_phys.loader_path.clone()) {
                             Ok(p) => p,
@@ -86,9 +141,20 @@ impl App {
     pub(crate) fn update_flash_phys(&mut self, msg: FlashPhysMsg) -> Task<Message> {
         match msg {
             FlashPhysMsg::FlashPhysSelectLoader => {
-                self.pick_loader(|__v| Message::FlashPhys(FlashPhysMsg::FlashPhysLoaderChosen(__v)))
+                let origin = self.picker_origin();
+                self.pick_loader(move |__v| {
+                    Message::FlashPhys(FlashPhysMsg::FlashPhysLoaderChosen(origin.clone(), __v))
+                })
             }
-            FlashPhysMsg::FlashPhysLoaderChosen(path) => {
+            FlashPhysMsg::FlashPhysLoaderChosen(origin, path) => {
+                // The picker is non-modal: only this wizard's loader step may
+                // take the reply, and only for the screen that opened it.
+                if !self.advanced_wizard_open.is_flash_phys()
+                    || self.flash_phys.step != FlashPhysStep::Loader
+                    || !self.picker_origin_is_current(&origin)
+                {
+                    return Task::none();
+                }
                 self.apply_loader_pick(path, |app, loader, err| {
                     app.flash_phys.loader_path = loader;
                     app.flash_phys.loader_error = err;
@@ -104,12 +170,22 @@ impl App {
             FlashPhysMsg::FlashPhysPickRowFile(idx) => {
                 let spec = pickers::FilePickSpec::single()
                     .with_filter("Storage image", &["img", "bin", "mbn", "melf", "elf"]);
+                let origin = self.picker_origin();
                 pickers::pick_file_for(spec, &self.recent_paths, move |path| {
-                    Message::FlashPhys(FlashPhysMsg::FlashPhysRowFileChosen(idx, path))
+                    Message::FlashPhys(FlashPhysMsg::FlashPhysRowFileChosen(
+                        origin.clone(),
+                        idx,
+                        path,
+                    ))
                 })
             }
-            FlashPhysMsg::FlashPhysRowFileChosen(idx, path) => {
+            FlashPhysMsg::FlashPhysRowFileChosen(origin, idx, path) => {
+                // Only the Select step may change the write set; a late reply
+                // must not tick a LUN the user reviewed as unchecked.
                 if idx < PHYS_LUN_COUNT
+                    && self.advanced_wizard_open.is_flash_phys()
+                    && self.flash_phys.step == FlashPhysStep::Select
+                    && self.picker_origin_is_current(&origin)
                     && let Some(p) = path
                 {
                     self.remember_recent(pickers::PickerKind::File, &p);
@@ -135,7 +211,7 @@ impl App {
                 Task::none()
             }
             FlashPhysMsg::FlashPhysClose => {
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.flash_phys.reset();
                 Task::none()
             }
@@ -165,9 +241,20 @@ impl App {
     pub(crate) fn update_dump_parts(&mut self, msg: DumpPartsMsg) -> Task<Message> {
         match msg {
             DumpPartsMsg::DumpPartsSelectLoader => {
-                self.pick_loader(|__v| Message::DumpParts(DumpPartsMsg::DumpPartsLoaderChosen(__v)))
+                let origin = self.picker_origin();
+                self.pick_loader(move |__v| {
+                    Message::DumpParts(DumpPartsMsg::DumpPartsLoaderChosen(origin.clone(), __v))
+                })
             }
-            DumpPartsMsg::DumpPartsLoaderChosen(path) => {
+            DumpPartsMsg::DumpPartsLoaderChosen(origin, path) => {
+                // The picker is non-modal: only this wizard's loader step may
+                // take the reply, and only for the screen that opened it.
+                if !self.advanced_wizard_open.is_dump_parts()
+                    || self.dump_parts.step != DumpPartsStep::Loader
+                    || !self.picker_origin_is_current(&origin)
+                {
+                    return Task::none();
+                }
                 self.apply_loader_pick(path, |app, loader, err| {
                     app.dump_parts.loader_path = loader;
                     app.dump_parts.loader_error = err;
@@ -203,7 +290,7 @@ impl App {
                             Ok(loader) => loader,
                             Err(()) => return Task::none(),
                         };
-                    self.advanced_wizard_open = AdvancedWizardOpen::None;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                     self.dump_parts.reset();
                     return self.start_edl_reboot_with_loader(
                         RebootTarget::System,
@@ -214,7 +301,7 @@ impl App {
                 Task::none()
             }
             DumpPartsMsg::DumpPartsClose => {
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.dump_parts.reset();
                 Task::none()
             }
@@ -248,6 +335,7 @@ impl App {
                 self.flush_exec_done_log();
                 self.end_op();
                 self.dump_parts.scanning = false;
+                self.bump_picker_epoch();
                 self.dump_parts.rows = result.rows;
                 self.dump_parts.apply_sort();
                 self.dump_parts.scan_error =
@@ -280,21 +368,36 @@ impl App {
             DumpPartsMsg::DumpPartsSelectFolder => {
                 // Dump destination, not a firmware source: the `OutputFolder`
                 // bucket keeps the MRU list from mixing input and output dirs.
+                let origin = self.picker_origin();
                 pickers::pick_folder_for(
                     pickers::PickerKind::OutputFolder,
                     &self.recent_paths,
-                    |__v| Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(__v)),
+                    move |__v| {
+                        Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(origin.clone(), __v))
+                    },
                 )
             }
-            DumpPartsMsg::DumpPartsFolderChosen(path) => {
+            DumpPartsMsg::DumpPartsFolderChosen(origin, path) => {
                 if let Some(folder) = path {
+                    // Same guards as DumpPhys: the picker is non-modal.
+                    if !self.advanced_wizard_open.is_dump_parts()
+                        || self.dump_parts.step != DumpPartsStep::Select
+                        || self.dump_parts.selected_rows().is_empty()
+                        || !self.picker_origin_is_current(&origin)
+                    {
+                        return Task::none();
+                    }
+                    let loader =
+                        match self.validate_loader_path(&self.dump_parts.loader_path.clone()) {
+                            Ok(p) => p,
+                            Err(()) => return Task::none(),
+                        };
                     self.remember_recent(pickers::PickerKind::OutputFolder, &folder);
                     self.dump_parts.output_dir = Some(folder.clone());
                     self.dump_parts.step = DumpPartsStep::Exec;
                     let phases =
                         self.begin_phased_op(View::Advanced, OperationPhaseKind::DumpPartitions);
                     self.error_msg = None;
-                    let loader = self.dump_parts.loader_path.clone().unwrap_or_default();
                     let rows = self.dump_parts.selected_rows();
                     self.log_push(format!(
                         "[DumpParts] {}",
@@ -316,41 +419,65 @@ impl App {
 
     pub(crate) fn update_flash_parts(&mut self, msg: FlashPartsMsg) -> Task<Message> {
         match msg {
-            FlashPartsMsg::FlashPartsSelectLoader => self
-                .pick_loader(|__v| Message::FlashParts(FlashPartsMsg::FlashPartsLoaderChosen(__v))),
-            FlashPartsMsg::FlashPartsLoaderChosen(path) => {
+            FlashPartsMsg::FlashPartsSelectLoader => {
+                let origin = self.picker_origin();
+                self.pick_loader(move |__v| {
+                    Message::FlashParts(FlashPartsMsg::FlashPartsLoaderChosen(origin.clone(), __v))
+                })
+            }
+            FlashPartsMsg::FlashPartsLoaderChosen(origin, path) => {
+                // The picker is non-modal: only this wizard's loader step may
+                // take the reply, and only for the screen that opened it.
+                if !self.advanced_wizard_open.is_flash_parts()
+                    || self.flash_parts.step != FlashPartsStep::Loader
+                    || !self.picker_origin_is_current(&origin)
+                {
+                    return Task::none();
+                }
                 self.apply_loader_pick(path, |app, loader, err| {
                     app.flash_parts.loader_path = loader;
                     app.flash_parts.loader_error = err;
                 });
                 Task::none()
             }
-            FlashPartsMsg::FlashPartsToggleRow(idx) => {
-                if let Some(row) = self.flash_parts.rows.get_mut(idx) {
+            FlashPartsMsg::FlashPartsToggleRow(key) => {
+                if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                     row.advance_action();
                 }
                 Task::none()
             }
-            FlashPartsMsg::FlashPartsPickRowFile(idx) => {
+            FlashPartsMsg::FlashPartsPickRowFile(key) => {
                 let spec = pickers::FilePickSpec::single().with_filter(
                     "Partition image",
                     &["img", "bin", "mbn", "melf", "elf", "efi"],
                 );
+                let origin = self.picker_origin();
                 pickers::pick_file_for(spec, &self.recent_paths, move |path| {
-                    Message::FlashParts(FlashPartsMsg::FlashPartsRowFileChosen(idx, path))
+                    Message::FlashParts(FlashPartsMsg::FlashPartsRowFileChosen(
+                        origin.clone(),
+                        key.clone(),
+                        path,
+                    ))
                 })
             }
-            FlashPartsMsg::FlashPartsRowFileChosen(idx, path) => {
-                if let Some(p) = path {
+            FlashPartsMsg::FlashPartsRowFileChosen(origin, key, path) => {
+                // Sorting reorders `rows` while the dialog is open, so the row
+                // is found by its stable key, never by position.
+                if let Some(p) = path
+                    && self.advanced_wizard_open.is_flash_parts()
+                    && self.flash_parts.step == FlashPartsStep::Select
+                    && self.picker_origin_is_current(&origin)
+                    && self.flash_parts.row_by_key_mut(&key).is_some()
+                {
                     self.remember_recent(pickers::PickerKind::File, &p);
-                    if let Some(row) = self.flash_parts.rows.get_mut(idx) {
+                    if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                         row.assign_file(p);
                     }
                 }
                 Task::none()
             }
-            FlashPartsMsg::FlashPartsClearRowFile(idx) => {
-                if let Some(row) = self.flash_parts.rows.get_mut(idx) {
+            FlashPartsMsg::FlashPartsClearRowFile(key) => {
+                if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                     row.clear_file();
                 }
                 Task::none()
@@ -392,11 +519,11 @@ impl App {
                             Ok(loader) => loader,
                             Err(()) => return Task::none(),
                         };
-                    self.advanced_wizard_open = AdvancedWizardOpen::None;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                     self.flash_parts.reset();
                     return self.start_edl_reboot_with_loader(RebootTarget::System, loader.into());
                 }
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.flash_parts.reset();
                 Task::none()
             }
@@ -433,6 +560,7 @@ impl App {
             FlashPartsMsg::FlashPartsScanDone(result) => {
                 self.flush_exec_done_log();
                 self.flash_parts.scanning = false;
+                self.bump_picker_epoch();
                 self.flash_parts.rows = result.rows;
                 self.flash_parts.apply_sort();
                 self.flash_parts.scan_error =
@@ -522,7 +650,7 @@ impl App {
                 Task::none()
             }
             SimpleFlashMsg::SimpleFlashClose => {
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.simple_flash.reset();
                 Task::none()
             }
@@ -571,25 +699,25 @@ impl App {
                 // a remembered loader.
                 if matches!(a, AdvAction::FlashPartitions) {
                     self.flash_parts.reset();
-                    self.advanced_wizard_open = AdvancedWizardOpen::FlashParts;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::FlashParts);
                     self.apply_remembered_loader_to_advanced_wizard()
                 } else if matches!(a, AdvAction::DumpPartitions) {
                     self.dump_parts.reset();
-                    self.advanced_wizard_open = AdvancedWizardOpen::DumpParts;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::DumpParts);
                     self.apply_remembered_loader_to_advanced_wizard()
                 } else if matches!(a, AdvAction::DumpPhysical) {
                     self.dump_phys.reset();
-                    self.advanced_wizard_open = AdvancedWizardOpen::DumpPhys;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
                     self.apply_remembered_loader_to_advanced_wizard()
                 } else if matches!(a, AdvAction::FlashPhysical) {
                     self.flash_phys.reset();
-                    self.advanced_wizard_open = AdvancedWizardOpen::FlashPhys;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::FlashPhys);
                     self.apply_remembered_loader_to_advanced_wizard()
                 } else if matches!(a, AdvAction::SimpleFlash) {
                     // Intro → folder picker → confirm → flash. No loader step (the
                     // loader comes from the firmware folder).
                     self.simple_flash.reset();
-                    self.advanced_wizard_open = AdvancedWizardOpen::SimpleFlash;
+                    self.set_advanced_wizard_open(AdvancedWizardOpen::SimpleFlash);
                     Task::none()
                 } else {
                     self.update(Message::Adv(AdvMsg::AdvWizOpen(a)))

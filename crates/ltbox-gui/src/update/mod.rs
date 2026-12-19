@@ -279,6 +279,9 @@ impl App {
     /// proving EDL): their empty inventory says nothing about attached devices.
     pub(crate) fn apply_observed_connection(&mut self, poll: DevicePollResult) {
         let change = self.device.apply(poll);
+        if change.context_changed {
+            self.bump_picker_epoch();
+        }
         if change.reset_identity || change.context_changed {
             self.invalidate_device_views();
         }

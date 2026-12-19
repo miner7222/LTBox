@@ -178,13 +178,20 @@ mod tests {
             Message::KonaBess(KonaBessMsg::KonaBessNext),
             Message::FlashParts(FlashPartsMsg::FlashPartsScanStart),
             Message::FlashParts(FlashPartsMsg::FlashPartsExecStart),
-            Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(Some("dump".into()))),
-            Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(Some("dump".into()))),
+            Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(
+                PickerOrigin::default(),
+                Some("dump".into()),
+            )),
+            Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(
+                PickerOrigin::default(),
+                Some("dump".into()),
+            )),
             Message::FlashPhys(FlashPhysMsg::FlashPhysExecStart),
             Message::SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart),
             Message::Reboot(RebootMsg::RebootConfirm),
             Message::Reboot(RebootMsg::RebootEdlWithLoader(
                 RebootTarget::System,
+                PickerOrigin::default(),
                 Some("loader.elf".into()),
             )),
             Message::Settings(SettingsMsg::CleanupTempFiles),

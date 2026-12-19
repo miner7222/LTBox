@@ -142,9 +142,10 @@ pub(super) fn defers_message(app: &App, message: &Message) -> bool {
                     FlashPartsMsg::FlashPartsScanStart | FlashPartsMsg::FlashPartsExecStart
                 )
                 | Message::DumpParts(
-                    DumpPartsMsg::DumpPartsScanStart | DumpPartsMsg::DumpPartsFolderChosen(Some(_))
+                    DumpPartsMsg::DumpPartsScanStart
+                        | DumpPartsMsg::DumpPartsFolderChosen(_, Some(_))
                 )
-                | Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(Some(_)))
+                | Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(_, Some(_)))
                 | Message::FlashPhys(FlashPhysMsg::FlashPhysExecStart)
                 | Message::SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart)
                 | Message::Reboot(

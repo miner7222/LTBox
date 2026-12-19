@@ -57,7 +57,7 @@ impl App {
         // Advanced view: reset every sub-wizard and the generic wizard's action and
         // file on entry so a sidebar bounce doesn't reopen one with a stale path.
         if v == View::Advanced && !busy && !self.advanced_in_progress() {
-            self.advanced_wizard_open = AdvancedWizardOpen::None;
+            self.set_advanced_wizard_open(AdvancedWizardOpen::None);
             self.adv_wizard = AdvWizard::default();
             self.flash_parts = FlashPartsWizard::default();
             self.dump_parts = DumpPartsWizard::default();
@@ -97,7 +97,7 @@ impl App {
             }
             View::Advanced => {
                 // Return to the Advanced grid, not step 0 of the open sub-flow.
-                self.advanced_wizard_open = AdvancedWizardOpen::None;
+                self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.flash_parts.reset();
                 self.dump_parts.reset();
                 self.dump_phys.reset();

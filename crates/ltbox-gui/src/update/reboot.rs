@@ -47,8 +47,13 @@ impl App {
                 }
                 // EDL needs a Firehose loader before Power(reset).
                 if matches!(conn, ConnectionStatus::Edl) {
+                    let origin = self.picker_origin();
                     return self.pick_loader(move |path| {
-                        Message::Reboot(RebootMsg::RebootEdlWithLoader(target, path))
+                        Message::Reboot(RebootMsg::RebootEdlWithLoader(
+                            target,
+                            origin.clone(),
+                            path,
+                        ))
                     });
                 }
                 self.begin_op(View::Reboot);
@@ -76,7 +81,16 @@ impl App {
                     },
                 )
             }
-            RebootMsg::RebootEdlWithLoader(target, path) => {
+            RebootMsg::RebootEdlWithLoader(target, origin, path) => {
+                // The picker is non-modal and a poll may defer this reply:
+                // start only for the EDL device the picker was opened for.
+                if self.operation.is_running()
+                    || self.device.connection != ConnectionStatus::Edl
+                    || self.device_choice.is_multiple()
+                    || !self.picker_origin_is_current(&origin)
+                {
+                    return Task::none();
+                }
                 let Some(loader_input) = path else {
                     self.log_push(format!(
                         "[Reboot] {}",

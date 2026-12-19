@@ -435,6 +435,7 @@ impl App {
     }
 
     pub(crate) fn flash_parts_loader_step(&self) -> Element<'_, Message> {
+        let origin = self.picker_origin();
         self.loader_picker_card(
             &self.flash_parts.loader_path,
             self.flash_parts
@@ -442,7 +443,12 @@ impl App {
                 .as_ref()
                 .or(self.flash_parts.scan_error.as_ref()),
             Message::FlashParts(FlashPartsMsg::FlashPartsSelectLoader),
-            |p| Message::FlashParts(FlashPartsMsg::FlashPartsLoaderChosen(Some(p))),
+            move |p| {
+                Message::FlashParts(FlashPartsMsg::FlashPartsLoaderChosen(
+                    origin.clone(),
+                    Some(p),
+                ))
+            },
         )
     }
 
@@ -590,17 +596,23 @@ impl App {
         let mut list =
             column![header, widget::rule::horizontal(1).style(shell_rule_style)].spacing(0);
         let mut any_visible = false;
-        for (idx, r) in self.flash_parts.visible_rows() {
+        for (_, r) in self.flash_parts.visible_rows() {
             any_visible = true;
+            let key = flash_row_key(r);
             let marker_cell: Element<'_, Message> = match r.state {
                 FlashRowState::Skip | FlashRowState::Write => container(focus_button::actionable(
                     iced::widget::checkbox(r.state == FlashRowState::Write)
                         .size(FLASH_PARTS_MARKER_SIZE)
-                        .on_toggle(move |_| {
-                            Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(idx))
+                        .on_toggle({
+                            let key = key.clone();
+                            move |_| {
+                                Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(key.clone()))
+                            }
                         })
                         .style(m3_checkbox_style),
-                    Some(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(idx))),
+                    Some(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(
+                        key.clone(),
+                    ))),
                 ))
                 // `center_x(Fill)` would override the fixed width and push data
                 // columns out of line with the header; align inside it instead.
@@ -619,7 +631,9 @@ impl App {
                 .padding(0)
                 .width(Length::Fixed(FLASH_PARTS_MARKER_CELL_WIDTH))
                 .height(Length::Fixed(FLASH_PARTS_ROW_HEIGHT))
-                .on_press(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(idx)))
+                .on_press(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(
+                    key.clone(),
+                )))
                 .style(md_text_btn_style)
                 .into(),
             };
@@ -629,7 +643,7 @@ impl App {
                     partition_file_button(
                         icon::fab_open_folder(),
                         Some(Message::FlashParts(FlashPartsMsg::FlashPartsPickRowFile(
-                            idx
+                            key.clone()
                         ))),
                         false,
                     ),
@@ -647,7 +661,7 @@ impl App {
                         partition_file_button(
                             icon::fab_cancel(),
                             Some(Message::FlashParts(FlashPartsMsg::FlashPartsClearRowFile(
-                                idx
+                                key.clone()
                             ),)),
                             true,
                         ),
@@ -964,6 +978,7 @@ impl App {
     }
 
     pub(crate) fn dump_parts_loader_step(&self) -> Element<'_, Message> {
+        let origin = self.picker_origin();
         self.loader_picker_card(
             &self.dump_parts.loader_path,
             self.dump_parts
@@ -971,7 +986,9 @@ impl App {
                 .as_ref()
                 .or(self.dump_parts.scan_error.as_ref()),
             Message::DumpParts(DumpPartsMsg::DumpPartsSelectLoader),
-            |p| Message::DumpParts(DumpPartsMsg::DumpPartsLoaderChosen(Some(p))),
+            move |p| {
+                Message::DumpParts(DumpPartsMsg::DumpPartsLoaderChosen(origin.clone(), Some(p)))
+            },
         )
     }
 
@@ -1154,11 +1171,12 @@ impl App {
     }
 
     pub(crate) fn dump_phys_loader_step(&self) -> Element<'_, Message> {
+        let origin = self.picker_origin();
         self.loader_picker_card(
             &self.dump_phys.loader_path,
             self.dump_phys.loader_error.as_ref(),
             Message::DumpPhys(DumpPhysMsg::DumpPhysSelectLoader),
-            |p| Message::DumpPhys(DumpPhysMsg::DumpPhysLoaderChosen(Some(p))),
+            move |p| Message::DumpPhys(DumpPhysMsg::DumpPhysLoaderChosen(origin.clone(), Some(p))),
         )
     }
 
@@ -1235,11 +1253,14 @@ impl App {
     }
 
     pub(crate) fn flash_phys_loader_step(&self) -> Element<'_, Message> {
+        let origin = self.picker_origin();
         self.loader_picker_card(
             &self.flash_phys.loader_path,
             self.flash_phys.loader_error.as_ref(),
             Message::FlashPhys(FlashPhysMsg::FlashPhysSelectLoader),
-            |p| Message::FlashPhys(FlashPhysMsg::FlashPhysLoaderChosen(Some(p))),
+            move |p| {
+                Message::FlashPhys(FlashPhysMsg::FlashPhysLoaderChosen(origin.clone(), Some(p)))
+            },
         )
     }
 

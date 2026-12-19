@@ -187,23 +187,26 @@ fn a_refused_loader_pick_clears_the_path_and_blocks_next() {
     std::fs::write(&bad, b"nope").unwrap();
 
     let mut app = App::default();
-    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(Some(
-        good.to_string_lossy().to_string(),
-    )));
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(
+        app.picker_origin(),
+        Some(good.to_string_lossy().to_string()),
+    ));
     assert!(app.dump_phys.loader_path.is_some());
     assert!(app.dump_phys.loader_error.is_none());
     assert!(app.dump_phys.can_next());
 
-    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(Some(
-        bad.to_string_lossy().to_string(),
-    )));
+    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(
+        app.picker_origin(),
+        Some(bad.to_string_lossy().to_string()),
+    ));
     assert!(app.dump_phys.loader_path.is_none());
     assert!(app.dump_phys.loader_error.is_some());
     assert!(!app.dump_phys.can_next());
 
     // Cancelling the picker leaves the step exactly as it was.
     let before = app.dump_phys.loader_error.clone();
-    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(None));
+    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(app.picker_origin(), None));
     assert_eq!(app.dump_phys.loader_error, before);
 }
 
@@ -216,10 +219,12 @@ fn a_loader_pick_no_longer_overwrites_why_the_scan_failed() {
     std::fs::write(&bad, b"nope").unwrap();
 
     let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpParts);
     app.dump_parts.scan_error = Some("scan blew up".to_string());
-    let _ = app.update_dump_parts(DumpPartsMsg::DumpPartsLoaderChosen(Some(
-        bad.to_string_lossy().to_string(),
-    )));
+    let _ = app.update_dump_parts(DumpPartsMsg::DumpPartsLoaderChosen(
+        app.picker_origin(),
+        Some(bad.to_string_lossy().to_string()),
+    ));
     assert_eq!(app.dump_parts.scan_error.as_deref(), Some("scan blew up"));
     assert!(app.dump_parts.loader_error.is_some());
 }
@@ -439,7 +444,11 @@ fn a_manifest_missing_its_images_cannot_leave_the_loader_step() {
     let manifest = manifest_pack(dir.path(), &["prog_firehose_ddr.elf"]);
 
     let mut app = App::default();
-    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(Some(manifest.clone())));
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(
+        app.picker_origin(),
+        Some(manifest.clone()),
+    ));
     assert!(app.dump_phys.loader_path.is_none());
     let rejected = app.dump_phys.loader_error.clone().expect("rejected");
     assert!(rejected.contains("xbl_sc.elf"), "{rejected}");
@@ -447,7 +456,10 @@ fn a_manifest_missing_its_images_cannot_leave_the_loader_step() {
 
     // Drop the missing payload in and the same pick is accepted.
     std::fs::write(dir.path().join("xbl_sc.elf"), b"img").unwrap();
-    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(Some(manifest.clone())));
+    let _ = app.update_dump_phys(DumpPhysMsg::DumpPhysLoaderChosen(
+        app.picker_origin(),
+        Some(manifest.clone()),
+    ));
     assert_eq!(
         app.dump_phys.loader_path.as_deref(),
         Some(manifest.as_str())
@@ -1555,11 +1567,14 @@ fn partition_checkbox_cycles_without_picker_and_blocks_incomplete_writes() {
         file_path: None,
         state: FlashRowState::Skip,
     });
-    let task = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(0)));
+    let key = flash_row_key(&app.flash_parts.rows[0]);
+    let task = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(
+        key.clone(),
+    )));
     assert_eq!(task.units(), 0);
     assert_eq!(app.flash_parts.rows[0].state, FlashRowState::Write);
     assert!(!app.flash_parts.can_next());
-    let task = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(0)));
+    let task = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsToggleRow(key)));
     assert_eq!(task.units(), 0);
     assert_eq!(app.flash_parts.rows[0].state, FlashRowState::Erase);
     assert!(app.flash_parts.can_next());
@@ -2488,4 +2503,417 @@ fn default_log_filter_hides_iced_noise_but_keeps_actionable_warnings() {
     ] {
         assert!(log.contains(message), "missing {message}: {log}");
     }
+}
+
+fn picker_row(label: &str, start_sector: u64) -> FlashPartRow {
+    FlashPartRow {
+        lun: 0,
+        label: label.into(),
+        start_sector,
+        num_sectors: 1,
+        size_bytes: 512,
+        file_path: None,
+        state: FlashRowState::Skip,
+    }
+}
+
+fn flash_parts_picker_app() -> App {
+    let mut app = App {
+        advanced_wizard_open: AdvancedWizardOpen::FlashParts,
+        ..App::default()
+    };
+    app.flash_parts.step = FlashPartsStep::Select;
+    app.flash_parts.rows = vec![picker_row("aaa", 0), picker_row("bbb", 8)];
+    app
+}
+
+fn flash_parts_reply(app: &App, origin: PickerOrigin, row: usize) -> Message {
+    Message::FlashParts(FlashPartsMsg::FlashPartsRowFileChosen(
+        origin,
+        flash_row_key(&app.flash_parts.rows[row]),
+        Some("boot.img".into()),
+    ))
+}
+
+#[test]
+fn flash_parts_picker_reply_follows_the_row_key_across_a_sort() {
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    // Sort while the dialog is open.
+    // Label ascending, then descending: "aaa" moves from index 0 to index 1.
+    for _ in 0..2 {
+        let _ = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsSortBy(
+            PartsSortColumn::Label,
+        )));
+    }
+    assert!(app.flash_parts.sort_desc);
+    assert_eq!(app.flash_parts.rows[1].label, "aaa");
+    let _ = app.update(reply);
+    assert_eq!(
+        app.flash_parts.rows[1].file_path.as_deref(),
+        Some("boot.img")
+    );
+    assert_eq!(app.flash_parts.rows[0].file_path, None);
+}
+
+#[test]
+fn flash_parts_picker_reply_is_dropped_after_step_close_or_device_change() {
+    let untouched = |app: &App| {
+        app.flash_parts
+            .rows
+            .iter()
+            .all(|r| r.file_path.is_none() && r.state == FlashRowState::Skip)
+    };
+
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    app.flash_parts.step = FlashPartsStep::Confirm;
+    let _ = app.update(reply);
+    assert!(untouched(&app));
+
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    app.advanced_wizard_open = AdvancedWizardOpen::None;
+    let _ = app.update(reply);
+    assert!(untouched(&app));
+
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    app.device.serial = "OTHER".into();
+    let _ = app.update(reply);
+    assert!(untouched(&app));
+
+    // A key that no longer exists is dropped, not applied to another row.
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    app.flash_parts.rows.remove(0);
+    let _ = app.update(reply);
+    assert!(untouched(&app));
+}
+
+#[test]
+fn flash_phys_picker_reply_at_confirm_leaves_the_write_set_unchanged() {
+    let mut app = App {
+        advanced_wizard_open: AdvancedWizardOpen::FlashPhys,
+        ..App::default()
+    };
+    app.flash_phys.step = FlashPhysStep::Select;
+    let reply = Message::FlashPhys(FlashPhysMsg::FlashPhysRowFileChosen(
+        app.picker_origin(),
+        2,
+        Some("lun2.img".into()),
+    ));
+    app.flash_phys.step = FlashPhysStep::Confirm;
+    let _ = app.update(reply.clone());
+    assert!(!app.flash_phys.selected[2]);
+    assert_eq!(app.flash_phys.file_paths[2], None);
+    // Control: the same reply in Select still applies.
+    app.flash_phys.step = FlashPhysStep::Select;
+    let _ = app.update(reply);
+    assert!(app.flash_phys.selected[2]);
+    assert_eq!(app.flash_phys.file_paths[2].as_deref(), Some("lun2.img"));
+}
+
+#[test]
+fn dump_folder_replies_are_dropped_for_a_closed_wizard_or_another_device() {
+    // The loader is unset, so a reply that passes every guard sets
+    // `error_msg` in `validate_loader_path`; a dropped reply leaves it unset.
+    let dump_phys = |origin: PickerOrigin| {
+        Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(
+            origin,
+            Some("out".into()),
+        ))
+    };
+    let dump_parts = |origin: PickerOrigin| {
+        Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(
+            origin,
+            Some("out".into()),
+        ))
+    };
+    let ready = || {
+        let mut app = App {
+            advanced_wizard_open: AdvancedWizardOpen::DumpPhys,
+            ..App::default()
+        };
+        app.dump_phys.step = DumpPhysStep::Select;
+        app.dump_phys.selected[0] = true;
+        app
+    };
+    let ready_parts = || {
+        let mut app = App {
+            advanced_wizard_open: AdvancedWizardOpen::DumpParts,
+            ..App::default()
+        };
+        app.dump_parts.step = DumpPartsStep::Select;
+        app.dump_parts.rows = vec![DumpPartRow {
+            lun: 0,
+            label: "boot_a".into(),
+            start_sector: 0,
+            num_sectors: 1,
+            size_bytes: 512,
+            selected: true,
+        }];
+        app
+    };
+
+    let mut app = ready();
+    let _ = app.update(dump_phys(app.picker_origin()));
+    assert!(
+        app.error_msg.is_some(),
+        "control reply reaches the loader check"
+    );
+    let mut app = ready_parts();
+    let _ = app.update(dump_parts(app.picker_origin()));
+    assert!(
+        app.error_msg.is_some(),
+        "control reply reaches the loader check"
+    );
+
+    for stale in 0..4 {
+        let mut app = ready();
+        let reply = dump_phys(app.picker_origin());
+        match stale {
+            0 => app.advanced_wizard_open = AdvancedWizardOpen::None,
+            1 => app.dump_phys.step = DumpPhysStep::Loader,
+            2 => app.device.connection = ConnectionStatus::Edl,
+            _ => app.device.serial = "OTHER".into(),
+        }
+        let _ = app.update(reply);
+        assert!(app.error_msg.is_none() && !app.operation.is_running());
+        assert_eq!(app.dump_phys.output_dir, None);
+
+        let mut app = ready_parts();
+        let reply = dump_parts(app.picker_origin());
+        match stale {
+            0 => app.advanced_wizard_open = AdvancedWizardOpen::None,
+            1 => app.dump_parts.step = DumpPartsStep::Loader,
+            2 => app.device.connection = ConnectionStatus::Edl,
+            _ => app.device.serial = "OTHER".into(),
+        }
+        let _ = app.update(reply);
+        assert!(app.error_msg.is_none() && !app.operation.is_running());
+        assert_eq!(app.dump_parts.output_dir, None);
+    }
+
+    // An empty selection is dropped too.
+    let mut app = ready_parts();
+    app.dump_parts.rows[0].selected = false;
+    let _ = app.update(dump_parts(app.picker_origin()));
+    assert!(app.error_msg.is_none() && !app.operation.is_running());
+}
+
+#[test]
+fn reboot_edl_loader_reply_is_dropped_once_the_device_left_edl() {
+    let reply = |origin: PickerOrigin| {
+        Message::Reboot(RebootMsg::RebootEdlWithLoader(
+            RebootTarget::System,
+            origin,
+            Some("missing-loader.elf".into()),
+        ))
+    };
+    let mut app = App::default();
+    app.device.connection = ConnectionStatus::Edl;
+    let _ = app.update(reply(app.picker_origin()));
+    assert!(
+        app.error_msg.is_some(),
+        "control reply reaches the loader check"
+    );
+
+    let mut app = App::default();
+    app.device.connection = ConnectionStatus::Edl;
+    let stale = app.picker_origin();
+    app.device.connection = ConnectionStatus::Adb;
+    let _ = app.update(reply(stale));
+    assert!(app.error_msg.is_none() && !app.operation.is_running());
+
+    // The origin still says Edl but the live connection no longer does.
+    let mut app = App::default();
+    let stale = PickerOrigin {
+        connection: ConnectionStatus::Edl,
+        serial: String::new(),
+        epoch: app.picker_epoch,
+    };
+    let _ = app.update(reply(stale));
+    assert!(app.error_msg.is_none() && !app.operation.is_running());
+
+    // Visiting Advanced with no wizard open does not touch an EDL reboot pick.
+    let mut app = App::default();
+    app.device.connection = ConnectionStatus::Edl;
+    let origin = app.picker_origin();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::None);
+    let _ = app.update(reply(origin));
+    assert!(
+        app.error_msg.is_some(),
+        "reply still reaches the loader check"
+    );
+}
+
+#[test]
+fn picker_replies_are_dropped_after_the_same_wizard_is_reopened() {
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    app.set_advanced_wizard_open(AdvancedWizardOpen::None);
+    app.set_advanced_wizard_open(AdvancedWizardOpen::FlashParts);
+    app.flash_parts.step = FlashPartsStep::Select;
+    let _ = app.update(reply);
+    assert!(
+        app.flash_parts
+            .rows
+            .iter()
+            .all(|r| r.file_path.is_none() && r.state == FlashRowState::Skip)
+    );
+
+    // The loader is unset, so a reply that passes every guard sets `error_msg`.
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpParts);
+    app.dump_parts.step = DumpPartsStep::Select;
+    app.dump_parts.rows = vec![DumpPartRow {
+        lun: 0,
+        label: "boot_a".into(),
+        start_sector: 0,
+        num_sectors: 1,
+        size_bytes: 512,
+        selected: true,
+    }];
+    let reply = |origin: PickerOrigin| {
+        Message::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(
+            origin,
+            Some("out".into()),
+        ))
+    };
+    let _ = app.update(reply(app.picker_origin()));
+    assert!(
+        app.error_msg.is_some(),
+        "control reply reaches the loader check"
+    );
+    app.error_msg = None;
+    let stale = app.picker_origin();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::None);
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpParts);
+    app.dump_parts.step = DumpPartsStep::Select;
+    let _ = app.update(reply(stale));
+    assert!(app.error_msg.is_none() && !app.operation.is_running());
+    assert_eq!(app.dump_parts.output_dir, None);
+}
+
+#[test]
+fn a_flash_parts_rescan_invalidates_an_outstanding_row_reply() {
+    let mut app = flash_parts_picker_app();
+    let reply = flash_parts_reply(&app, app.picker_origin(), 0);
+    // The rescan rebuilds the same rows, so the key still exists.
+    app.flash_parts.step = FlashPartsStep::Loader;
+    let _ = app.update(Message::FlashParts(FlashPartsMsg::FlashPartsScanDone(
+        FlashPartsScanResult {
+            rows: vec![picker_row("aaa", 0), picker_row("bbb", 8)],
+            error: None,
+        },
+    )));
+    assert_eq!(app.flash_parts.step, FlashPartsStep::Select);
+    let _ = app.update(reply);
+    assert!(
+        app.flash_parts
+            .rows
+            .iter()
+            .all(|r| r.file_path.is_none() && r.state == FlashRowState::Skip)
+    );
+}
+
+#[test]
+fn a_poll_without_a_context_change_keeps_picker_replies_valid() {
+    let mut app = App::default();
+    app.device.connection = ConnectionStatus::Edl;
+    let origin = app.picker_origin();
+    app.apply_observed_connection(DevicePollResult {
+        status: ConnectionStatus::Edl,
+        ..DevicePollResult::default()
+    });
+    assert!(app.picker_origin_is_current(&origin));
+}
+
+#[test]
+fn serialless_edl_reply_is_dropped_after_a_disconnect_and_reattach() {
+    let mut app = App::default();
+    app.device.connection = ConnectionStatus::Edl;
+    let stale = app.picker_origin();
+    let reply = Message::Reboot(RebootMsg::RebootEdlWithLoader(
+        RebootTarget::System,
+        stale,
+        Some("missing-loader.elf".into()),
+    ));
+    for status in [ConnectionStatus::None, ConnectionStatus::Edl] {
+        app.apply_observed_connection(DevicePollResult {
+            status,
+            ..DevicePollResult::default()
+        });
+    }
+    assert_eq!(app.device.connection, ConnectionStatus::Edl);
+    assert!(app.device.serial.is_empty());
+    let _ = app.update(reply);
+    assert!(app.error_msg.is_none() && !app.operation.is_running());
+}
+
+#[test]
+fn a_late_loader_reply_does_not_change_the_loader() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("xbl_s_devprg_ns.melf");
+    std::fs::write(&good, b"loader").unwrap();
+    let path = good.to_string_lossy().to_string();
+
+    // Dump physical: control, then step left Loader, then reopened.
+    let dump_phys = |origin: PickerOrigin| {
+        Message::DumpPhys(DumpPhysMsg::DumpPhysLoaderChosen(
+            origin,
+            Some(path.clone()),
+        ))
+    };
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let _ = app.update(dump_phys(app.picker_origin()));
+    assert!(app.dump_phys.loader_path.is_some(), "control reply applies");
+
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let reply = dump_phys(app.picker_origin());
+    app.dump_phys.step = DumpPhysStep::Select;
+    let _ = app.update(reply);
+    assert!(app.dump_phys.loader_path.is_none());
+
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let reply = dump_phys(app.picker_origin());
+    app.set_advanced_wizard_open(AdvancedWizardOpen::None);
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpPhys);
+    let _ = app.update(reply);
+    assert!(app.dump_phys.loader_path.is_none());
+
+    // The other three wizards share the guard.
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::FlashPhys);
+    let reply = Message::FlashPhys(FlashPhysMsg::FlashPhysLoaderChosen(
+        app.picker_origin(),
+        Some(path.clone()),
+    ));
+    app.flash_phys.step = FlashPhysStep::Confirm;
+    let _ = app.update(reply);
+    assert!(app.flash_phys.loader_path.is_none());
+
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::DumpParts);
+    let reply = Message::DumpParts(DumpPartsMsg::DumpPartsLoaderChosen(
+        app.picker_origin(),
+        Some(path.clone()),
+    ));
+    app.dump_parts.step = DumpPartsStep::Select;
+    let _ = app.update(reply);
+    assert!(app.dump_parts.loader_path.is_none());
+
+    let mut app = App::default();
+    app.set_advanced_wizard_open(AdvancedWizardOpen::FlashParts);
+    let reply = Message::FlashParts(FlashPartsMsg::FlashPartsLoaderChosen(
+        app.picker_origin(),
+        Some(path),
+    ));
+    app.set_advanced_wizard_open(AdvancedWizardOpen::None);
+    let _ = app.update(reply);
+    assert!(app.flash_parts.loader_path.is_none());
 }

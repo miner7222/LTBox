@@ -164,7 +164,7 @@ pub(crate) struct FlashPartsWizard {
 /// Stable row identity for the visible-set pin; survives re-sorting.
 pub(crate) type FlashRowKey = (u8, String, u64);
 
-fn flash_row_key(row: &FlashPartRow) -> FlashRowKey {
+pub(crate) fn flash_row_key(row: &FlashPartRow) -> FlashRowKey {
     (row.lun, row.label.clone(), row.start_sector)
 }
 
@@ -201,6 +201,11 @@ impl FlashPartsWizard {
                     || row.state != FlashRowState::Skip
                     || self.selected_only_pinned.contains(&flash_row_key(row)))
         })
+    }
+
+    /// The row a key-addressed message was issued for; `None` once it is gone.
+    pub(crate) fn row_by_key_mut(&mut self, key: &FlashRowKey) -> Option<&mut FlashPartRow> {
+        self.rows.iter_mut().find(|row| flash_row_key(row) == *key)
     }
 
     /// Switch the Selected-only filter. Turning it on pins the rows that are

@@ -284,6 +284,9 @@ pub(crate) struct App {
     pub(crate) simple_flash: SimpleFlashWizard,
     /// Which Advanced sub-wizard is open; see `AdvancedWizardOpen`.
     pub(crate) advanced_wizard_open: AdvancedWizardOpen,
+    /// Bumped whenever a non-modal picker reply could no longer belong to the
+    /// screen or device that opened it; see `PickerOrigin`.
+    pub(crate) picker_epoch: u64,
     /// Latest live firmware flash progress snapshot for the shared exec card.
     pub(crate) flash_progress: Option<ltbox_device::edl::FlashProgress>,
     pub(crate) log_popup_open: bool,
@@ -456,6 +459,7 @@ impl Default for App {
             flash_phys: FlashPhysWizard::default(),
             simple_flash: SimpleFlashWizard::default(),
             advanced_wizard_open: AdvancedWizardOpen::default(),
+            picker_epoch: 0,
             flash_progress: None,
             log_popup_open: false,
             #[cfg(feature = "demo")]

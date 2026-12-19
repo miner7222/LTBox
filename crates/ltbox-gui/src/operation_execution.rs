@@ -176,9 +176,10 @@ mod tests {
             Message::Settings(crate::SettingsMsg::CleanupTempFiles),
             Message::Settings(crate::SettingsMsg::CleanupTempFiles),
             Message::FlashPhys(crate::FlashPhysMsg::FlashPhysExecStart),
-            Message::DumpPhys(crate::DumpPhysMsg::DumpPhysFolderChosen(Some(
-                "late-picker".into(),
-            ))),
+            Message::DumpPhys(crate::DumpPhysMsg::DumpPhysFolderChosen(
+                crate::PickerOrigin::default(),
+                Some("late-picker".into()),
+            )),
         ]);
         let _ = app.resume_after_device_poll();
         assert!(app.cleaning_temp);
