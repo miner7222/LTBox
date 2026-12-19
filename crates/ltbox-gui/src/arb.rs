@@ -1,5 +1,6 @@
 //! ARB (anti-rollback) detection worker and its UTC timestamp helpers.
 
+use crate::workers::edl_transition::{AbortGuard, preflight_loader};
 use crate::*;
 
 /// Format a unix timestamp (seconds) as `YYYY-MM-DD HH:MM:SS UTC`.
@@ -71,6 +72,18 @@ pub(crate) fn detect_arb_run(
     }
     ltbox_core::live!("[ARB] {}", phases.marker(1));
     if rollback_query_uses_fastboot(conn, &device_model) {
+        let mut bridge = AbortGuard::new(None::<FastbootDevice>, |device| {
+            if conn != ConnectionStatus::Fastboot {
+                if let Some(dev) = device {
+                    ltbox_core::live!("[ARB] {i_reboot_system}");
+                    if let Err(e) = dev.reboot() {
+                        live_tr!("ARB", "live_fastboot_reboot_failed", error = e.to_string());
+                    }
+                } else {
+                    crate::workers::flash::reboot_fastboot_to_system_after_pre_edl_abort(false);
+                }
+            }
+        });
         if conn != ConnectionStatus::Fastboot {
             ltbox_core::live!("[ARB] {i_reboot_fastboot}");
             // The reboot call often reports a dropped transport although the
@@ -84,7 +97,9 @@ pub(crate) fn detect_arb_run(
             )?;
         }
         ltbox_core::live!("[ARB] {}", phases.marker(2));
-        let mut dev = FastbootDevice::open().map_err(|e| e.to_string())?;
+        let dev = bridge
+            .transport
+            .insert(FastbootDevice::open().map_err(|e| e.to_string())?);
         let vars = dev.get_all_vars().map_err(|e| e.to_string())?;
         let mut indices: Vec<_> = vars.rollback_indices.into_iter().collect();
         indices.sort_by_key(|(index, _)| *index);
@@ -94,7 +109,9 @@ pub(crate) fn detect_arb_run(
         }
         ltbox_core::live!("[ARB] {}", phases.marker(5));
         ltbox_core::live!("[ARB] {i_reboot_system}");
-        dev.reboot().map_err(|e| e.to_string())?;
+        let reboot = dev.reboot();
+        bridge.disarm();
+        reboot.map_err(|e| e.to_string())?;
         if indices.is_empty() {
             return Err("fastboot did not report rollback indices".into());
         }
@@ -104,6 +121,8 @@ pub(crate) fn detect_arb_run(
     let loader = loader_path
         .filter(|p| std::path::Path::new(p).is_file())
         .ok_or_else(|| "An EDL loader is required for rollback inspection".to_string())?;
+    preflight_loader(std::path::Path::new(&loader))?;
+    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
     // Capture the slot before leaving a readable transport. When starting in
     // EDL no active-slot claim can be made, so report both slots explicitly.
     let slots = if matches!(
@@ -119,23 +138,23 @@ pub(crate) fn detect_arb_run(
     };
     ltbox_core::live!("[ARB] {}", phases.marker(3));
     ensure_edl(conn, "ARB").map_err(|()| "Failed to enter EDL".to_string())?;
-    let temporary = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let mut session = open_edl_session(std::path::Path::new(&loader))?;
+    let mut guard = AbortGuard::new(
+        open_edl_session(std::path::Path::new(&loader))?,
+        |session| {
+            // EDL starts stay in EDL via EdlSession::drop.
+            if slots.len() == 1 {
+                session.reset_tolerant();
+            }
+        },
+    );
     ltbox_core::live!("[ARB] {i_edl_dump}");
-    let both_slots = slots.len() > 1;
-    if let Err(error) = dump_slot_rollback_indices(&mut session, &slots, temporary.path()) {
-        // An EDL start stays in EDL for a retry (dropping the session). Otherwise
-        // nothing was written, so reboot to where the query started.
-        if !both_slots {
-            session.reset_tolerant();
-        }
-        return Err(error);
-    }
+    dump_slot_rollback_indices(&mut guard.transport, &slots, temporary.path())?;
     ltbox_core::live!("[ARB] {}", phases.marker(4));
     live_tr!("ARB", "arb_edl_index_trust_warning");
     ltbox_core::live!("[ARB] {}", phases.marker(5));
     ltbox_core::live!("[ARB] {i_reboot_system}");
-    session.reset_tolerant();
+    guard.transport.reset_tolerant();
+    guard.disarm();
     Ok(())
 }
 

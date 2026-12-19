@@ -7,6 +7,61 @@ use ltbox_device::adb::AdbError;
 use ltbox_device::fastboot::FastbootError;
 use ltbox_device::selection::{DeviceMode, UsbSelectionError};
 
+/// Own the transport until the next phase takes responsibility for it.
+/// Dropping on any early return runs the recovery while the handle is live.
+pub(crate) struct AbortGuard<T, F: FnOnce(&mut T)> {
+    pub(crate) transport: T,
+    recover: Option<F>,
+}
+
+impl<T, F: FnOnce(&mut T)> AbortGuard<T, F> {
+    pub(crate) fn new(transport: T, recover: F) -> Self {
+        Self {
+            transport,
+            recover: Some(recover),
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.recover = None;
+    }
+}
+
+impl<T, F: FnOnce(&mut T)> Drop for AbortGuard<T, F> {
+    fn drop(&mut self) {
+        if let Some(recover) = self.recover.take() {
+            recover(&mut self.transport);
+        }
+    }
+}
+
+/// Check the same input as EdlSession::open before leaving a usable transport.
+/// Still pass the original pick to open so upload tracking remembers the .x.
+pub(crate) fn preflight_loader(path: &std::path::Path) -> Result<(), String> {
+    use ltbox_core::sahara_xml;
+    let failed = |detail| {
+        tr_args!(
+            "err_edl_session_open_failed",
+            error = ltbox_device::edl::EdlError::Session(detail).to_string()
+        )
+    };
+    let manifest;
+    let path = if sahara_xml::is_encrypted_manifest_filename(path) {
+        manifest = path.with_file_name(sahara_xml::MANIFEST_FILENAME);
+        ltbox_core::crypto::decrypt_file(path, &manifest)
+            .map_err(|e| failed(format!("Decrypt loader manifest {}: {e}", path.display())))?;
+        &manifest
+    } else {
+        path
+    };
+    if sahara_xml::is_manifest_filename(path) {
+        sahara_xml::load_image_slots(path).map_err(|e| failed(format!("Sahara manifest: {e}")))?;
+    } else {
+        std::fs::read(path).map_err(|e| failed(format!("Failed to read loader: {e}")))?;
+    }
+    Ok(())
+}
+
 /// Which device to talk to is unsettled: abort, never wait for a manual EDL
 /// reboot of some device.
 fn is_adb_selection_error(error: &AdbError) -> bool {

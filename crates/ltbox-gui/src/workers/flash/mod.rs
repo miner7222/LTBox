@@ -20,7 +20,7 @@ fn should_reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot: boo
     !started_in_fastboot
 }
 
-fn reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot: bool) {
+pub(crate) fn reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot: bool) {
     if !should_reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot) {
         return;
     }

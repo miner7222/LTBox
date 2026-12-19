@@ -1,7 +1,25 @@
 use super::*;
+use crate::workers::edl_transition::{AbortGuard, preflight_loader};
 use crate::{ManualRollbackIndices, PhaseReporter};
 use ltbox_device::edl::{RawprogramMode, RawprogramXml};
 use ltbox_patch::rollback::RollbackIndices;
+
+/// The write latch transfers responsibility to the ABL recovery paths.
+/// A failed model probe or Xiaoxin safety check can override the normal exit.
+fn pre_write_exit(
+    phases: &PhaseReporter,
+    edl_start: bool,
+    policy: Option<EdlProbeExit>,
+) -> Option<EdlProbeExit> {
+    if phases.writes_started() {
+        return None;
+    }
+    Some(policy.unwrap_or(if edl_start {
+        EdlProbeExit::ResetToEdl
+    } else {
+        EdlProbeExit::Tolerant
+    }))
+}
 
 /// Leave Firehose after an abort that wrote nothing: return to EDL for
 /// recovery starts, otherwise boot to system.
@@ -265,89 +283,6 @@ pub(crate) fn flash_worker(
         }
     }
 
-    // Snapshot the rollback floor before EDL: `stored_rollback_index` is not readable past
-    // Fastboot. Probe Fastboot vars first; from ADB, bridge through `adb reboot bootloader` and
-    // retry, so PRC<->ROW flashes started from ADB do not abort on ARB=ON.
-    struct FastbootProbe {
-        rollback_floors: Option<ltbox_patch::rollback::FastbootRollbackFloors>,
-        reachable: bool,
-        active_slot: Option<String>,
-        raw_getvar_all: String,
-    }
-    let probe_fastboot = || -> Result<FastbootProbe, String> {
-        let unreachable = || FastbootProbe {
-            rollback_floors: None,
-            reachable: false,
-            active_slot: None,
-            raw_getvar_all: String::new(),
-        };
-        let Some(mut dev) = fastboot_probe_step(ltbox_device::fastboot::FastbootDevice::open())?
-        else {
-            return Ok(unreachable());
-        };
-        Ok(match fastboot_probe_step(dev.get_all_vars())? {
-            // A failed `getvar:all` leaves empty vars; that is not an answer, so keep polling and
-            // keep the `RollbackMode::On` gate closed.
-            Some(v) if v.getvar_all_ok => FastbootProbe {
-                rollback_floors: ltbox_patch::rollback::classify_fastboot_rollback_floors(
-                    &v.rollback_indices,
-                ),
-                reachable: true,
-                active_slot: v.current_slot,
-                raw_getvar_all: v.raw_getvar_all,
-            },
-            // `current-slot` is read by its own getvar and stays valid without `getvar:all`.
-            Some(v) => FastbootProbe {
-                active_slot: v.current_slot,
-                ..unreachable()
-            },
-            None => unreachable(),
-        })
-    };
-    let mut probe = probe_fastboot()?;
-    let adb_connected = matches!(conn, ConnectionStatus::Adb | ConnectionStatus::AdbRecovery);
-    if !probe.reachable && adb_connected {
-        live_tr!("Flash", "live_flash_adb_to_bootloader");
-        if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
-            // `adb reboot bootloader` often reports a disconnect/transport error although the reboot
-            // succeeded. Treat the observed Fastboot state as authoritative: always poll, and surface the
-            // reboot error only if Fastboot never appears.
-            let reboot_err = match adb.reboot("bootloader") {
-                Ok(()) => None,
-                Err(e) => Some(e.to_string()),
-            };
-            // Poll for Fastboot up to 60s (ADB->bootloader usually takes under 8s; cold boots are
-            // slower), reusing one probe result per attempt.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while std::time::Instant::now() < deadline {
-                probe = probe_fastboot()?;
-                if probe.reachable {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(500));
-            }
-            // Final probe after the loop so the full 60s deadline is covered.
-            if !probe.reachable {
-                probe = probe_fastboot()?;
-            }
-            if !probe.reachable {
-                if let Some(error) = reboot_err {
-                    live_tr!("ADB", "live_adb_reboot_failed", error = error);
-                } else {
-                    // reboot() returned Ok but Fastboot never appeared. Auto/Off continue (the EDL path
-                    // still works); log the timeout so the run is not silent.
-                    live_tr!("ADB", "live_flash_fastboot_timeout", seconds = "60");
-                }
-            }
-        }
-    }
-    let FastbootProbe {
-        rollback_floors: fastboot_rollback_floors,
-        reachable: fastboot_reachable,
-        active_slot,
-        raw_getvar_all: getvar_raw,
-    } = probe;
-
     let vendor_boot = fw_dir.join("vendor_boot.img");
     let vbmeta = fw_dir.join("vbmeta.img");
     let boot = fw_dir.join("boot.img");
@@ -412,7 +347,6 @@ pub(crate) fn flash_worker(
                         fingerprint = fingerprint
                     );
                     let err = ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl");
-                    reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
                     return Err(err);
                 }
             }
@@ -488,31 +422,6 @@ pub(crate) fn flash_worker(
         live_tr!("Flash", "live_flash_xiaoxin_region_proinfo");
     }
 
-    // Rollback ON without Fastboot vars has no safe index source: abort before EDL. An EDL start
-    // is exempt: the index is read over the open session (`edl_start` block below). A bootloader/ADB
-    // start with unreachable Fastboot still aborts.
-    if matches!(rb_mode, ltbox_patch::rollback::RollbackMode::On)
-        && !fastboot_reachable
-        && !edl_start
-    {
-        live_tr!("ARB", "live_arb_on_fastboot_unreachable");
-        // Best-effort reboot; failures stay in the log and the wizard still gets the Err. A device
-        // that reached Fastboot but failed `getvar:all` is rebooted from there (ADB-bridged runs
-        // only, as every other pre-EDL abort does); otherwise try ADB.
-        if ltbox_device::fastboot::FastbootDevice::check_device() {
-            reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
-        } else if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
-            if let Err(e) = adb.shell("reboot") {
-                live_tr!("ADB", "live_adb_reboot_failed", error = e.to_string());
-            } else {
-                live_tr!("ADB", "live_adb_reboot_sent");
-            }
-        } else {
-            live_tr!("ADB", "live_adb_no_reboot_route");
-        }
-        return Err(ltbox_core::i18n::tr("err_rollback_on_fastboot_unreachable"));
-    }
-
     // The efisp GBL download waits for the EDL ARB dump, which decides `_arb` (testkey-root)
     // vs stock (see the post-rawprogram staging block).
     let mut efisp_efi: Option<std::path::PathBuf> = None;
@@ -561,7 +470,7 @@ pub(crate) fn flash_worker(
     // Lenovo-key firmware is checked against the device key class after EDL opens.
     if fw_key_class == ltbox_patch::key_map::KeyClass::Unknown {
         live_tr!("AVB", "live_flash_vbmeta_key_unknown");
-        reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
+
         return Err(ltbox_core::i18n::tr("err_flash_vbmeta_key_unknown"));
     }
     // Region conversion is skipped for Lenovo-key firmware: its vbmeta is not in KEY_MAP, so the
@@ -577,7 +486,6 @@ pub(crate) fn flash_worker(
             live_tr!("Region", "live_region_ready");
             let Some(device_region) = cfg.device_region else {
                 let err = ltbox_core::i18n::tr("err_region_missing_device_region");
-                reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
                 return Err(err);
             };
             let target = device_region.to_region_target();
@@ -628,13 +536,205 @@ pub(crate) fn flash_worker(
                 }
                 Err(e) => {
                     let err = tr_args!("err_region_conversion_failed", error = e.to_string());
-                    reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
                     return Err(err);
                 }
             }
         } else {
             live_tr!("Region", "live_region_missing_skip");
         }
+    }
+
+    // Decrypt every shipped `.x` rawprogram in place so the catalog scan below picks up the
+    // `<stem>.xml` output (see `decrypt_rawprogram_x_files`).
+    if x_count > 0 {
+        decrypt_rawprogram_x_files(fw_dir)?;
+    }
+    let (raw_xmls, patch_xmls) =
+        match ltbox_device::edl::collect_firmware_sources_for_flash(fw_dir, false) {
+            Ok(xmls) => xmls,
+            Err(e) => {
+                return Err(tr_args!(
+                    "err_flash_xml_selection_failed",
+                    error = e.to_string()
+                ));
+            }
+        };
+    if raw_xmls.is_empty() {
+        return Err(tr_args!("err_flash_no_rawprogram_xml", path = fw_folder));
+    }
+    if !cfg.wipe && xml_count > 0 {
+        live_tr!("XML", "live_xml_keep_excludes");
+    }
+
+    if cfg.wipe {
+        live_tr!("Flash", "live_flash_data_mode_wipe");
+    }
+    if let Some(cc) = cfg.country_action.target() {
+        live_tr!("Flash", "live_flash_country_devinfo", code = cc);
+    } else if cfg.wipe && cfg.country_action.is_skipped() {
+        live_tr!("Flash", "live_flash_country_skip");
+    }
+
+    // A user-picked loader (the firmware folder shipped none) wins over the in-folder lookup.
+    let loader = match loader_override {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let loader = find_firmware_loader(fw_dir);
+            if loader.is_none() {
+                live_tr!("EDL", "live_edl_loader_missing");
+            }
+            require_firmware_loader(loader)?
+        }
+    };
+
+    preflight_loader(&loader)?;
+
+    let xiaoxin_dir = if !edl_start && xiaoxin_pro13_flash {
+        let floor_dir = ltbox_core::app_paths::work_dir_for("flash_xiaoxin_arb");
+        let _ = std::fs::remove_dir_all(&floor_dir);
+        if let Err(error) = std::fs::create_dir_all(&floor_dir) {
+            live_tr!("ARB", "err_arb_work_dir_failed", error = error);
+            return Err(ltbox_core::i18n::tr(
+                "err_flash_xiaoxin_arb_floor_unreadable",
+            ));
+        }
+        Some(floor_dir)
+    } else {
+        None
+    };
+
+    let device_abl_dir = if device_abl {
+        let dir = ltbox_core::app_paths::work_dir_for("flash_device_abl");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+        Some(dir)
+    } else {
+        None
+    };
+
+    let key_class_dir =
+        if fw_key_class == ltbox_patch::key_map::KeyClass::Lenovo && !target_is_canoe {
+            let kc_dir = ltbox_core::app_paths::work_dir_for("flash_keyclass");
+            let _ = std::fs::remove_dir_all(&kc_dir);
+            std::fs::create_dir_all(&kc_dir)
+                .map_err(|e| tr_args!("err_keyclass_work_dir_failed", error = e))?;
+            Some(kc_dir)
+        } else {
+            None
+        };
+
+    // Snapshot the rollback floor before EDL: `stored_rollback_index` is not readable past
+    // Fastboot. Probe Fastboot vars first; from ADB, bridge through `adb reboot bootloader` and
+    // retry, so PRC<->ROW flashes started from ADB do not abort on ARB=ON.
+    struct FastbootProbe {
+        rollback_floors: Option<ltbox_patch::rollback::FastbootRollbackFloors>,
+        reachable: bool,
+        active_slot: Option<String>,
+        raw_getvar_all: String,
+    }
+    let probe_fastboot = || -> Result<FastbootProbe, String> {
+        let unreachable = || FastbootProbe {
+            rollback_floors: None,
+            reachable: false,
+            active_slot: None,
+            raw_getvar_all: String::new(),
+        };
+        let Some(mut dev) = fastboot_probe_step(ltbox_device::fastboot::FastbootDevice::open())?
+        else {
+            return Ok(unreachable());
+        };
+        Ok(match fastboot_probe_step(dev.get_all_vars())? {
+            // A failed `getvar:all` leaves empty vars; that is not an answer, so keep polling and
+            // keep the `RollbackMode::On` gate closed.
+            Some(v) if v.getvar_all_ok => FastbootProbe {
+                rollback_floors: ltbox_patch::rollback::classify_fastboot_rollback_floors(
+                    &v.rollback_indices,
+                ),
+                reachable: true,
+                active_slot: v.current_slot,
+                raw_getvar_all: v.raw_getvar_all,
+            },
+            // `current-slot` is read by its own getvar and stays valid without `getvar:all`.
+            Some(v) => FastbootProbe {
+                active_slot: v.current_slot,
+                ..unreachable()
+            },
+            None => unreachable(),
+        })
+    };
+    let mut probe = probe_fastboot()?;
+    let adb_connected = matches!(conn, ConnectionStatus::Adb | ConnectionStatus::AdbRecovery);
+    let mut bridge = None;
+    if !probe.reachable && adb_connected {
+        live_tr!("Flash", "live_flash_adb_to_bootloader");
+        if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
+            // `adb reboot bootloader` often reports a disconnect/transport error although the reboot
+            // succeeded. Treat the observed Fastboot state as authoritative: always poll, and surface the
+            // reboot error only if Fastboot never appears.
+            // A disconnect can mean the reboot succeeded. Arm before polling,
+            // including selection errors and a failed getvar:all.
+            bridge = Some(AbortGuard::new((), |_| {
+                reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
+            }));
+            let reboot_err = match adb.reboot("bootloader") {
+                Ok(()) => None,
+                Err(e) => Some(e.to_string()),
+            };
+            // Poll for Fastboot up to 60s (ADB->bootloader usually takes under 8s; cold boots are
+            // slower), reusing one probe result per attempt.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while std::time::Instant::now() < deadline {
+                probe = probe_fastboot()?;
+                if probe.reachable {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            // Final probe after the loop so the full 60s deadline is covered.
+            if !probe.reachable {
+                probe = probe_fastboot()?;
+            }
+            if !probe.reachable {
+                if let Some(error) = reboot_err {
+                    live_tr!("ADB", "live_adb_reboot_failed", error = error);
+                } else {
+                    // reboot() returned Ok but Fastboot never appeared. Auto/Off continue (the EDL path
+                    // still works); log the timeout so the run is not silent.
+                    live_tr!("ADB", "live_flash_fastboot_timeout", seconds = "60");
+                }
+            }
+        }
+    }
+    let FastbootProbe {
+        rollback_floors: fastboot_rollback_floors,
+        reachable: fastboot_reachable,
+        active_slot,
+        raw_getvar_all: getvar_raw,
+    } = probe;
+    // Rollback ON without Fastboot vars has no safe index source: abort before EDL. An EDL start
+    // is exempt: the index is read over the open session (`edl_start` block below). A bootloader/ADB
+    // start with unreachable Fastboot still aborts.
+    if matches!(rb_mode, ltbox_patch::rollback::RollbackMode::On)
+        && !fastboot_reachable
+        && !edl_start
+    {
+        live_tr!("ARB", "live_arb_on_fastboot_unreachable");
+        // Best-effort reboot; failures stay in the log and the wizard still gets the Err. A device
+        // that reached Fastboot but failed `getvar:all` is rebooted from there (ADB-bridged runs
+        // only, as every other pre-EDL abort does); otherwise try ADB.
+        if !ltbox_device::fastboot::FastbootDevice::check_device() {
+            if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
+                if let Err(e) = adb.shell("reboot") {
+                    live_tr!("ADB", "live_adb_reboot_failed", error = e.to_string());
+                } else {
+                    live_tr!("ADB", "live_adb_reboot_sent");
+                }
+            } else {
+                live_tr!("ADB", "live_adb_no_reboot_route");
+            }
+        }
+        return Err(ltbox_core::i18n::tr("err_rollback_on_fastboot_unreachable"));
     }
 
     // The effective rollback mode is already shown by the `[Flash] Bypass rollback protection`
@@ -679,56 +779,20 @@ pub(crate) fn flash_worker(
     }
     // ARB analysis above is diagnostic only — flash plan unchanged.
 
-    // Decrypt every shipped `.x` rawprogram in place so the catalog scan below picks up the
-    // `<stem>.xml` output (see `decrypt_rawprogram_x_files`).
-    if x_count > 0 {
-        decrypt_rawprogram_x_files(fw_dir)?;
-    }
-    let (raw_xmls, patch_xmls) =
-        match ltbox_device::edl::collect_firmware_sources_for_flash(fw_dir, false) {
-            Ok(xmls) => xmls,
-            Err(e) => {
-                reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
-                return Err(tr_args!(
-                    "err_flash_xml_selection_failed",
-                    error = e.to_string()
-                ));
-            }
-        };
-    if raw_xmls.is_empty() {
-        reboot_fastboot_to_system_after_pre_edl_abort(started_in_fastboot);
-        return Err(tr_args!("err_flash_no_rawprogram_xml", path = fw_folder));
-    }
-    if !cfg.wipe && xml_count > 0 {
-        live_tr!("XML", "live_xml_keep_excludes");
-    }
-
-    if cfg.wipe {
-        live_tr!("Flash", "live_flash_data_mode_wipe");
-    }
-    if let Some(cc) = cfg.country_action.target() {
-        live_tr!("Flash", "live_flash_country_devinfo", code = cc);
-    } else if cfg.wipe && cfg.country_action.is_skipped() {
-        live_tr!("Flash", "live_flash_country_skip");
-    }
-
-    // A user-picked loader (the firmware folder shipped none) wins over the in-folder lookup.
-    let loader = match loader_override {
-        Some(p) => std::path::PathBuf::from(p),
-        None => {
-            let loader = find_firmware_loader(fw_dir);
-            if loader.is_none() {
-                live_tr!("EDL", "live_edl_loader_missing");
-            }
-            require_firmware_loader(loader)?
-        }
-    };
-
     // Phase 5/9 — Enter EDL and open the Firehose transport.
     live!("[Flash] {}", phases.marker(5));
     transition_to_edl(conn)?;
 
-    let mut session = open_edl_session(&loader)?;
+    if let Some(guard) = &mut bridge {
+        guard.disarm();
+    }
+    let exit = std::cell::Cell::new(None);
+    let mut guard = AbortGuard::new(open_edl_session(&loader)?, |session| {
+        if let Some(action) = pre_write_exit(&phases, edl_start, exit.get()) {
+            abort_before_writes(session, action == EdlProbeExit::ResetToEdl);
+        }
+    });
+    let session = &mut guard.transport;
 
     // Phase 6/9 — Read live device state and stage safeguards.
     live!("[Flash] {}", phases.marker(6));
@@ -741,7 +805,7 @@ pub(crate) fn flash_worker(
     // loop and the GBL overlay builder.
     let mut edl_floors: Option<(u64, u64)> = None;
     if edl_start {
-        match read_edl_start_device(&mut session, firmware_fingerprint.as_deref()) {
+        match read_edl_start_device(session, firmware_fingerprint.as_deref()) {
             Ok(probe) => {
                 device_model = probe.model_token;
                 if !xiaoxin_pro13_flash
@@ -765,7 +829,6 @@ pub(crate) fn flash_worker(
                             .unwrap_or(false);
                         if rb_mode != ltbox_patch::rollback::RollbackMode::Manual {
                             if cfg.modify_region || non_cn_country {
-                                abort_before_writes(&mut session, edl_start);
                                 return Err(tr_args!(
                                     "err_flash_prc_only",
                                     model = device_model.as_str()
@@ -774,7 +837,6 @@ pub(crate) fn flash_worker(
                             rb_mode = ltbox_patch::rollback::RollbackMode::Off;
                             live_tr!("ARB", "live_arb_device_index_none");
                         } else if cfg.modify_region || non_cn_country {
-                            abort_before_writes(&mut session, edl_start);
                             return Err(tr_args!(
                                 "err_flash_prc_only",
                                 model = device_model.as_str()
@@ -789,12 +851,7 @@ pub(crate) fn flash_worker(
                 }
             }
             Err(e) => {
-                match e.exit {
-                    EdlProbeExit::Tolerant => session.reset_tolerant(),
-                    EdlProbeExit::ResetToEdl => {
-                        let _ = session.reset_to_edl();
-                    }
-                }
+                exit.set(Some(e.exit));
                 return Err(e.message);
             }
         }
@@ -802,21 +859,11 @@ pub(crate) fn flash_worker(
 
     // TB376FC/TB390FU bootloaders expose no rollback variables: even on an ADB/Fastboot start,
     // read both floors from EDL dumps and fail closed before rawprogram writes anything.
-    if !edl_start && xiaoxin_pro13_flash {
-        let floor_dir = ltbox_core::app_paths::work_dir_for("flash_xiaoxin_arb");
-        let _ = std::fs::remove_dir_all(&floor_dir);
-        if let Err(error) = std::fs::create_dir_all(&floor_dir) {
-            live_tr!("ARB", "err_arb_work_dir_failed", error = error);
-            session.reset_tolerant();
-            return Err(ltbox_core::i18n::tr(
-                "err_flash_xiaoxin_arb_floor_unreadable",
-            ));
-        }
-        match read_device_vbmeta(&mut session, active_slot.as_deref(), &floor_dir) {
+    if let Some(floor_dir) = xiaoxin_dir {
+        match read_device_vbmeta(session, active_slot.as_deref(), &floor_dir) {
             Ok(device) => edl_floors = Some((device.boot_floor, device.vbs_floor)),
             Err(error) => {
                 ltbox_core::live!("[ARB] {error}");
-                session.reset_tolerant();
                 return Err(ltbox_core::i18n::tr(
                     "err_flash_xiaoxin_arb_floor_unreadable",
                 ));
@@ -837,11 +884,11 @@ pub(crate) fn flash_worker(
         match xiaoxin_rollback_decision(edl_floors, firmware_indices) {
             XiaoxinRollbackDecision::Proceed => {}
             XiaoxinRollbackDecision::Downgrade => {
-                session.reset_tolerant();
+                exit.set(Some(EdlProbeExit::Tolerant));
                 return Err(ltbox_core::i18n::tr("err_flash_xiaoxin_arb_downgrade"));
             }
             XiaoxinRollbackDecision::Unreadable => {
-                session.reset_tolerant();
+                exit.set(Some(EdlProbeExit::Tolerant));
                 return Err(ltbox_core::i18n::tr(
                     "err_flash_xiaoxin_arb_floor_unreadable",
                 ));
@@ -858,10 +905,7 @@ pub(crate) fn flash_worker(
                 let err = tr_args!("err_patch_arb_inspect_failed", image = image, error = error);
                 ltbox_core::live!("[ARB] {err}");
                 if xiaoxin_pro13_flash {
-                    // TB376FC/TB390FU: every unsafe case reboots to system, as the block above.
-                    session.reset_tolerant();
-                } else {
-                    abort_before_writes(&mut session, edl_start);
+                    exit.set(Some(EdlProbeExit::Tolerant));
                 }
                 return Err(err);
             }
@@ -895,11 +939,11 @@ pub(crate) fn flash_worker(
                 let floor_dir = ltbox_core::app_paths::work_dir_for("flash_manual_arb");
                 std::fs::create_dir_all(&floor_dir)
                     .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-                let device = read_device_vbmeta(&mut session, active_slot.as_deref(), &floor_dir)
+                let device = read_device_vbmeta(session, active_slot.as_deref(), &floor_dir)
                     .map_err(|error| {
-                    live!("[ARB] {error}");
-                    ltbox_core::i18n::tr("err_flash_manual_rollback_floor_unreadable")
-                })?;
+                        live!("[ARB] {error}");
+                        ltbox_core::i18n::tr("err_flash_manual_rollback_floor_unreadable")
+                    })?;
                 let floors = RollbackIndices {
                     boot: device.boot_floor,
                     vbmeta_system: device.vbs_floor,
@@ -914,7 +958,6 @@ pub(crate) fn flash_worker(
             Ok(plan) => Some(plan),
             Err(error) => {
                 live!("[ARB] {error}");
-                abort_before_writes(&mut session, edl_start);
                 return Err(error);
             }
         }
@@ -929,36 +972,22 @@ pub(crate) fn flash_worker(
     let mut abl_restore: Option<(u8, std::path::PathBuf)> = None;
     if target_is_canoe && let Some((path, _)) = &user_abl {
         let lun = ltbox_core::partition_lun::lun_for_partition("abl_a")
-            .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = "abl_a"))
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+            .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = "abl_a"))?;
         abl_restore = Some((lun, path.to_path_buf()));
     }
-    if device_abl {
+    if let Some(dir) = device_abl_dir {
         // Cross-region keep-data run with a firmware ABL that does not load
         // efisp: the region is applied by the efisp GBL, so the ABL already
         // on the device must load it. Only reads precede this check; the
         // dump is overlaid onto abl_a after rawprogram like a user-picked ABL.
-        let kept = (|| {
-            let dir = ltbox_core::app_paths::work_dir_for("flash_device_abl");
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir)
-                .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            let (lun, path) = backup_device_abl(&mut session, active_slot.as_deref(), &dir)?;
-            let load = std::fs::read(&path)
-                .map(|data| ltbox_patch::efisp_load::detect(&data))
-                .unwrap_or_default();
-            if load != ltbox_patch::efisp_load::EfispLoad::Yes {
-                return Err(ltbox_core::i18n::tr("err_flash_device_abl_no_efisp"));
-            }
-            Ok((lun, path))
-        })();
-        match kept {
-            Ok(backup) => abl_restore = Some(backup),
-            Err(error) => {
-                abort_before_writes(&mut session, edl_start);
-                return Err(error);
-            }
+        let (lun, path) = backup_device_abl(session, active_slot.as_deref(), &dir)?;
+        let load = std::fs::read(&path)
+            .map(|data| ltbox_patch::efisp_load::detect(&data))
+            .unwrap_or_default();
+        if load != ltbox_patch::efisp_load::EfispLoad::Yes {
+            return Err(ltbox_core::i18n::tr("err_flash_device_abl_no_efisp"));
         }
+        abl_restore = Some((lun, path));
     }
 
     // AVB root-of-trust gate (device side) for Lenovo-key firmware on non-GBL models (`Unknown`
@@ -967,22 +996,10 @@ pub(crate) fn flash_worker(
     // re-sign to the testkey and keep the device bootloader (testkey device, including
     // cross-region convert-then-resign); or abort (Lenovo-key device cross-region/downgrade, or
     // unknown device key).
-    if fw_key_class == ltbox_patch::key_map::KeyClass::Lenovo && !target_is_canoe {
-        let kc_dir = ltbox_core::app_paths::work_dir_for("flash_keyclass");
-        let _ = std::fs::remove_dir_all(&kc_dir);
-        std::fs::create_dir_all(&kc_dir)
-            .map_err(|e| tr_args!("err_keyclass_work_dir_failed", error = e))
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
-        let device_info = match manual_device.take() {
-            Some(device) => Ok(device),
-            None => read_device_vbmeta(&mut session, active_slot.as_deref(), &kc_dir),
-        };
-        let dev = match device_info {
-            Ok(d) => d,
-            Err(e) => {
-                abort_before_writes(&mut session, edl_start);
-                return Err(e);
-            }
+    if let Some(kc_dir) = key_class_dir {
+        let dev = match manual_device.take() {
+            Some(device) => device,
+            None => read_device_vbmeta(session, active_slot.as_deref(), &kc_dir)?,
         };
         // The device images decide the key class only. The floor follows the single rollback floor
         // rule: a Fastboot stored floor wins, else the device image floor read above.
@@ -1005,7 +1022,6 @@ pub(crate) fn flash_worker(
         let policy = lenovo_firmware_device_policy(dev.class, user_abl.is_some());
         match policy {
             LenovoFirmwareDevicePolicy::AbortUnknown => {
-                abort_before_writes(&mut session, edl_start);
                 return Err(ltbox_core::i18n::tr("err_flash_device_key_unknown"));
             }
             LenovoFirmwareDevicePolicy::KeepLenovo => {
@@ -1021,7 +1037,6 @@ pub(crate) fn flash_worker(
                         .unwrap_or(0);
                 let downgrade = fw_boot_idx < floors.boot || fw_vbs_idx < floors.vbmeta_system;
                 if (!xiaoxin_pro13_flash && cfg.modify_region) || downgrade {
-                    abort_before_writes(&mut session, edl_start);
                     // Same cause as an unresolvable signing key: this device
                     // is on firmware that closed the test-key hole.
                     return Err(ltbox_core::i18n::tr("err_device_key_lenovo"));
@@ -1030,7 +1045,6 @@ pub(crate) fn flash_worker(
                 // Unchanged Manual targets already passed the device floor gate
                 // and can retain the original signed firmware byte for byte.
                 if manual_plan.is_some_and(|plan| plan.changes_indices()) {
-                    abort_before_writes(&mut session, edl_start);
                     return Err(ltbox_core::i18n::tr(
                         "err_flash_rollback_manual_device_key_lenovo",
                     ));
@@ -1046,8 +1060,7 @@ pub(crate) fn flash_worker(
                 let arb_work_dir = ltbox_core::app_paths::work_dir_for("flash_arb");
                 let _ = std::fs::remove_dir_all(&arb_work_dir);
                 std::fs::create_dir_all(&arb_work_dir)
-                    .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))
-                    .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                    .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
 
                 // Cross-region: convert vendor_boot and rebuild a testkey vbmeta first, then re-sign the chain
                 // on top so the merged vbmeta carries the converted vendor_boot hash and the testkey chain. The
@@ -1056,7 +1069,6 @@ pub(crate) fn flash_worker(
                 let mut region_vendor_boot: Option<std::path::PathBuf> = None;
                 if cfg.modify_region {
                     let Some(device_region) = cfg.device_region else {
-                        abort_before_writes(&mut session, edl_start);
                         return Err(ltbox_core::i18n::tr("err_region_missing_device_region"));
                     };
                     let region_dir = ltbox_core::app_paths::auto_output_dir_for("region_convert");
@@ -1082,7 +1094,6 @@ pub(crate) fn flash_worker(
                             // re-sign the firmware vbmeta as in the same-region case.
                         }
                         Err(e) => {
-                            abort_before_writes(&mut session, edl_start);
                             return Err(tr_args!(
                                 "err_region_conversion_failed",
                                 error = e.to_string()
@@ -1099,17 +1110,10 @@ pub(crate) fn flash_worker(
                     true,
                     resign_base.as_deref(),
                 );
-                let (mut overlays, _need) = match built {
-                    Ok(built) => built,
-                    Err(error) => {
-                        abort_before_writes(&mut session, edl_start);
-                        return Err(error);
-                    }
-                };
+                let (mut overlays, _need) = built?;
                 if let Some(vb) = region_vendor_boot {
                     let lun = ltbox_core::partition_lun::lun_for_partition("vendor_boot_a")
-                        .ok_or_else(|| "no LUN for vendor_boot_a".to_string())
-                        .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                        .ok_or_else(|| "no LUN for vendor_boot_a".to_string())?;
                     let at = overlays.len().saturating_sub(1);
                     overlays.insert(at, ("vendor_boot_a".to_string(), lun, vb));
                 }
@@ -1117,13 +1121,11 @@ pub(crate) fn flash_worker(
                 if let Some((path, _)) = &user_abl {
                     abl_restore = Some((4, path.to_path_buf()));
                 } else {
-                    match backup_device_abl(&mut session, active_slot.as_deref(), &arb_work_dir) {
-                        Ok(backup) => abl_restore = Some(backup),
-                        Err(e) => {
-                            abort_before_writes(&mut session, edl_start);
-                            return Err(e);
-                        }
-                    }
+                    abl_restore = Some(backup_device_abl(
+                        session,
+                        active_slot.as_deref(),
+                        &arb_work_dir,
+                    )?);
                 }
                 rb_mode = ltbox_patch::rollback::RollbackMode::Off;
             }
@@ -1133,35 +1135,26 @@ pub(crate) fn flash_worker(
         // ABL without efisp cannot run the testkey/_arb GBL chain. Read-only
         // device probes are necessary to discover a downgrade, but no program
         // or erase command may precede this check, including with mode Off.
-        let checked = (|| {
-            let firmware = firmware_rollback_indices(fw_dir)?;
-            let floors = if !is_rollback_protected_model(&device_model) {
-                // Unprotected model: no floor; only Manual targets still need the testkey/_arb chain this
-                // path cannot run.
-                RollbackIndices {
-                    boot: 0,
-                    vbmeta_system: 0,
-                }
-            } else if let Some(floors) =
-                device_rollback_floors(edl_floors, fastboot_rollback_floors)
-            {
-                floors
-            } else {
-                let stage = tempfile::tempdir()
-                    .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-                let device =
-                    read_device_vbmeta(&mut session, active_slot.as_deref(), stage.path())?;
-                RollbackIndices {
-                    boot: device.boot_floor,
-                    vbmeta_system: device.vbs_floor,
-                }
-            };
-            validate_no_efisp_rollback(firmware, floors, manual_plan.map(|p| p.targets))
-        })();
-        if let Err(error) = checked {
-            abort_before_writes(&mut session, edl_start);
-            return Err(error);
-        }
+        let firmware = firmware_rollback_indices(fw_dir)?;
+        let floors = if !is_rollback_protected_model(&device_model) {
+            // Unprotected model: no floor; only Manual targets still need the testkey/_arb chain this
+            // path cannot run.
+            RollbackIndices {
+                boot: 0,
+                vbmeta_system: 0,
+            }
+        } else if let Some(floors) = device_rollback_floors(edl_floors, fastboot_rollback_floors) {
+            floors
+        } else {
+            let stage =
+                tempfile::tempdir().map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+            let device = read_device_vbmeta(session, active_slot.as_deref(), stage.path())?;
+            RollbackIndices {
+                boot: device.boot_floor,
+                vbmeta_system: device.vbs_floor,
+            }
+        };
+        validate_no_efisp_rollback(firmware, floors, manual_plan.map(|p| p.targets))?;
     } else if rb_mode == ltbox_patch::rollback::RollbackMode::Manual {
         let staged = (|| {
             let plan =
@@ -1190,16 +1183,7 @@ pub(crate) fn flash_worker(
                     .map(|overlays| (overlays, false))
             }
         })();
-        match staged {
-            Ok((overlays, needs_arb_gbl)) => {
-                arb_patched = overlays;
-                canoe_arb_need = needs_arb_gbl;
-            }
-            Err(error) => {
-                abort_before_writes(&mut session, edl_start);
-                return Err(error);
-            }
-        }
+        (arb_patched, canoe_arb_need) = staged?;
     } else if rb_mode != ltbox_patch::rollback::RollbackMode::Off
         && target_is_canoe
         && !is_rollback_protected_model(&device_model)
@@ -1217,15 +1201,13 @@ pub(crate) fn flash_worker(
         let arb_work_dir = ltbox_core::app_paths::work_dir_for("flash_arb");
         let _ = std::fs::remove_dir_all(&arb_work_dir);
         std::fs::create_dir_all(&arb_work_dir)
-            .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+            .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
         let device_floors = match device_rollback_floors(edl_floors, fastboot_rollback_floors) {
             Some(floors) => (floors.boot, floors.vbmeta_system),
             None => {
                 // Both slots: the active slot alone can miss a higher index committed on the other.
                 // The key class is not needed here, so no active slot is passed.
-                let device = read_device_vbmeta(&mut session, None, &arb_work_dir)
-                    .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                let device = read_device_vbmeta(session, None, &arb_work_dir)?;
                 (device.boot_floor, device.vbs_floor)
             }
         };
@@ -1236,16 +1218,14 @@ pub(crate) fn flash_worker(
             None,
             false,
             None,
-        )
-        .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+        )?;
         canoe_arb_need = need;
         arb_patched = overlays;
     } else if rb_mode != ltbox_patch::rollback::RollbackMode::Off {
         let arb_work_dir = ltbox_core::app_paths::work_dir_for("flash_arb");
         let _ = std::fs::remove_dir_all(&arb_work_dir);
         std::fs::create_dir_all(&arb_work_dir)
-            .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+            .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
 
         // Per-location device rollback floors by the single floor rule: a classified Fastboot stored
         // floor (after excluding recovery location 1 the lower location is vbmeta_system and the
@@ -1262,8 +1242,7 @@ pub(crate) fn flash_worker(
                     // Both slots are read: a device running `_b` can hold a higher
                     // index than the `_a` this flash is about to boot.
                     let device =
-                        read_device_vbmeta(&mut session, active_slot.as_deref(), &arb_work_dir)
-                            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                        read_device_vbmeta(session, active_slot.as_deref(), &arb_work_dir)?;
                     (Some(device.boot_floor), Some(device.vbs_floor))
                 }
             };
@@ -1290,7 +1269,7 @@ pub(crate) fn flash_worker(
                 live_tr!("ARB", "live_arb_skip_no_lun", name = log_name);
                 if xiaoxin_pro13_flash {
                     let err = tr_args!("err_no_hardcoded_lun", partition = log_name);
-                    session.reset_tolerant();
+                    exit.set(Some(EdlProbeExit::Tolerant));
                     return Err(err);
                 }
                 continue;
@@ -1306,7 +1285,6 @@ pub(crate) fn flash_worker(
                             format!("{} is missing but the rawprogram XML programs it", filename)
                     );
                     ltbox_core::live!("[ARB] {err}");
-                    abort_before_writes(&mut session, edl_start);
                     return Err(err);
                 }
                 live_tr!(
@@ -1333,7 +1311,6 @@ pub(crate) fn flash_worker(
                         error = e.to_string()
                     );
                     ltbox_core::live!("[ARB] {err}");
-                    abort_before_writes(&mut session, edl_start);
                     return Err(err);
                 }
             };
@@ -1348,7 +1325,7 @@ pub(crate) fn flash_worker(
                 continue;
             }
             if xiaoxin_pro13_flash {
-                session.reset_tolerant();
+                exit.set(Some(EdlProbeExit::Tolerant));
                 return Err(ltbox_core::i18n::tr("err_flash_xiaoxin_arb_downgrade"));
             }
             let Some(target) = loc_floor else {
@@ -1357,7 +1334,6 @@ pub(crate) fn flash_worker(
                 // flash an unpatched image that still needs a raised index.
                 let err = ltbox_core::i18n::tr("err_patch_arb_target_missing");
                 live_tr!("ARB", "live_arb_skip_unknown_device", name = log_name);
-                abort_before_writes(&mut session, edl_start);
                 return Err(err);
             };
 
@@ -1369,7 +1345,6 @@ pub(crate) fn flash_worker(
                 Err(sha) => {
                     let err = ltbox_patch::key_map::unresolved_signing_key_error(log_name, &sha);
                     ltbox_core::live!("[ARB] {err}");
-                    abort_before_writes(&mut session, edl_start);
                     return Err(err);
                 }
             };
@@ -1381,8 +1356,7 @@ pub(crate) fn flash_worker(
                 match key_from_map {
                     Some(spec) => {
                         std::fs::copy(&source, &patched)
-                            .map_err(|e| format!("copy vbmeta: {e}"))
-                            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                            .map_err(|e| format!("copy vbmeta: {e}"))?;
                         ltbox_patch::avb::resign_image(
                             &patched,
                             spec,
@@ -1398,9 +1372,7 @@ pub(crate) fn flash_worker(
                     )),
                 }
             } else if analysis.image_info.algorithm == "NONE" {
-                std::fs::copy(&source, &patched)
-                    .map_err(|e| format!("copy chained: {e}"))
-                    .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                std::fs::copy(&source, &patched).map_err(|e| format!("copy chained: {e}"))?;
                 ltbox_patch::avb::add_hash_footer(
                     &patched,
                     &analysis.image_info,
@@ -1409,9 +1381,7 @@ pub(crate) fn flash_worker(
                 )
                 .map_err(|e| format!("patch {log_name}: {e}"))
             } else if let Some(spec) = key_from_map {
-                std::fs::copy(&source, &patched)
-                    .map_err(|e| format!("copy chained: {e}"))
-                    .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+                std::fs::copy(&source, &patched).map_err(|e| format!("copy chained: {e}"))?;
                 ltbox_patch::avb::resign_image(
                     &patched,
                     spec,
@@ -1436,7 +1406,6 @@ pub(crate) fn flash_worker(
                     error = e.to_string()
                 );
                 ltbox_core::live!("[ARB] {err}");
-                abort_before_writes(&mut session, edl_start);
                 return Err(err);
             }
 
@@ -1492,7 +1461,6 @@ pub(crate) fn flash_worker(
                 // No partition writes have started. Release Firehose while
                 // preserving EDL for devices that started there for recovery.
                 live!("[Flash] {error}");
-                abort_before_writes(&mut session, edl_start);
                 return Err(error);
             }
         };
@@ -1516,24 +1484,19 @@ pub(crate) fn flash_worker(
     // Rollback and overlay planning reopen vbmeta_system by name. Recheck
     // that input and the firmware ABL before rawprogram can start writing.
     if let Some(fw) = &verified {
-        fw.check_vbmeta(fw_dir)
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+        fw.check_vbmeta(fw_dir)?;
     }
     if let Some(expected) = canoe_abl_snapshot
         && std::fs::read(fw_dir.join("abl.elf")).ok().as_deref() != Some(expected)
     {
-        abort_before_writes(&mut session, edl_start);
         return Err(ltbox_core::i18n::tr("err_abl_efisp_undetermined"));
     }
     if target_is_canoe {
-        validate_canoe_rawprogram(&raw_xmls, canoe_abl_snapshot, no_efisp_load)
-            .inspect_err(|_| abort_before_writes(&mut session, edl_start))?;
+        validate_canoe_rawprogram(&raw_xmls, canoe_abl_snapshot, no_efisp_load)?;
     }
     let abort_transfer = |session: &mut ltbox_device::edl::EdlSession| {
         if phases.writes_started() {
             restore_abl_best_effort(session, &abl_restore);
-        } else {
-            abort_before_writes(session, edl_start);
         }
     };
     let mode = if cfg.wipe {
@@ -1547,7 +1510,7 @@ pub(crate) fn flash_worker(
         })
     {
         let err = tr_args!("err_flash_firmware_failed", error = e.to_string());
-        abort_transfer(&mut session);
+        abort_transfer(session);
         return Err(err);
     }
 
@@ -1578,7 +1541,7 @@ pub(crate) fn flash_worker(
             label = e.partition,
             error = e.source.to_string()
         );
-        abort_transfer(&mut session);
+        abort_transfer(session);
         return Err(err);
     }
 
@@ -1724,7 +1687,7 @@ pub(crate) fn flash_worker(
             // dir is cleaned. Best-effort after a successful flash: a partial country failure warns but still
             // resets (don't strand the device in EDL).
             if let Err(e) = run_country_change(
-                &mut session,
+                session,
                 &work_dir,
                 critical_backup,
                 "flash_firmware",
@@ -2058,6 +2021,58 @@ mod tests {
     use super::fastboot_probe_step;
     use super::{XiaoxinRollbackDecision, xiaoxin_rollback_decision};
     use ltbox_device::fastboot::FastbootError;
+
+    #[test]
+    fn early_fastboot_error_recovers_only_an_active_bridge() {
+        for (started_in_fastboot, handed_off, expected) in [
+            (false, false, true),
+            (true, false, false),
+            (false, true, false),
+        ] {
+            let mut reboot = false;
+            let result: Result<(), ()> = (|| {
+                let mut guard = super::AbortGuard::new((), |_| {
+                    reboot = super::should_reboot_fastboot_to_system_after_pre_edl_abort(
+                        started_in_fastboot,
+                    );
+                });
+                if handed_off {
+                    guard.disarm();
+                }
+                Err(())?;
+                Ok(())
+            })();
+            assert!(result.is_err());
+            assert_eq!(reboot, expected);
+        }
+    }
+
+    #[test]
+    fn edl_error_respects_start_policy_and_first_write() {
+        use super::EdlProbeExit::{ResetToEdl, Tolerant};
+        for (edl_start, policy, write, expected) in [
+            (false, None, false, Some(Tolerant)),
+            (true, None, false, Some(ResetToEdl)),
+            (true, Some(Tolerant), false, Some(Tolerant)),
+            (false, None, true, None),
+            (true, Some(Tolerant), true, None),
+        ] {
+            let phases = super::PhaseReporter::from_labels(vec!["flash".into()]);
+            let mut action = None;
+            let result: Result<(), ()> = (|| {
+                let _guard = super::AbortGuard::new((), |_| {
+                    action = super::pre_write_exit(&phases, edl_start, policy);
+                });
+                if write {
+                    phases.mark_writes_started();
+                }
+                Err(())?;
+                Ok(())
+            })();
+            assert!(result.is_err());
+            assert_eq!(action, expected);
+        }
+    }
 
     #[test]
     fn firmware_recheck_binds_identity_and_vbmeta_bytes() {

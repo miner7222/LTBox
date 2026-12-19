@@ -571,9 +571,6 @@ pub(crate) fn dump_physical_execute(
     phases: PhaseReporter,
 ) -> Result<(), String> {
     ltbox_core::live!("[DumpPhys] {}", phases.marker(1));
-    if ensure_edl(conn, "DumpPhys").is_err() {
-        return Err(ltbox_core::i18n::tr("err_edl_transition_failed"));
-    }
     let out_dir = std::path::PathBuf::from(&output_folder);
     if let Err(e) = std::fs::create_dir_all(&out_dir) {
         let msg = tr_args!("live_dump_phys_create_output_failed", error = e.to_string());
@@ -581,10 +578,16 @@ pub(crate) fn dump_physical_execute(
         return Err(msg);
     }
 
+    let loader = std::path::PathBuf::from(&loader_path);
+    super::edl_transition::preflight_loader(&loader).inspect_err(|msg| {
+        ltbox_core::live!("[DumpPhys] {msg}");
+    })?;
+    if ensure_edl(conn, "DumpPhys").is_err() {
+        return Err(ltbox_core::i18n::tr("err_edl_transition_failed"));
+    }
     ltbox_core::live!("[DumpPhys] {}", phases.marker(2));
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let loader = std::path::PathBuf::from(&loader_path);
-    let mut session = match ltbox_device::edl::EdlSession::open(&loader) {
+    let session = match ltbox_device::edl::EdlSession::open(&loader) {
         Ok(s) => s,
         Err(e) => {
             let detail = super::edl_transition::edl_error_detail(&e);
@@ -594,6 +597,11 @@ pub(crate) fn dump_physical_execute(
         }
     };
 
+    let mut guard = super::edl_transition::AbortGuard::new(session, |session| {
+        if conn != ConnectionStatus::Edl {
+            session.reset_tolerant();
+        }
+    });
     ltbox_core::live!("[DumpPhys] {}", phases.marker(3));
     let mut failure_msgs: Vec<String> = Vec::new();
     for lun in &luns {
@@ -604,7 +612,7 @@ pub(crate) fn dump_physical_execute(
             lun = lun.to_string(),
             path = out_path.display().to_string()
         );
-        if let Err(e) = session.dump_physical_storage(*lun, &out_path) {
+        if let Err(e) = guard.transport.dump_physical_storage(*lun, &out_path) {
             let msg = tr_args!(
                 "live_dump_phys_lun_failed",
                 lun = lun.to_string(),
@@ -624,7 +632,8 @@ pub(crate) fn dump_physical_execute(
     std::thread::sleep(EDL_POST_DUMP_STABILIZE);
     ltbox_core::live!("[DumpPhys] {}", phases.marker(5));
     live_tr!("DumpPhys", "live_resetting_system");
-    session.reset_tolerant();
+    guard.transport.reset_tolerant();
+    guard.disarm();
     if !failure_msgs.is_empty() {
         let err = failure_msgs.join("; ");
         ltbox_core::live!("[DumpPhys] {err}");
