@@ -357,7 +357,7 @@ fn build_testkey_arb_overlays_from_images(
         if c.do_not_use_ab {
             c.name.clone()
         } else {
-            format!("{}_a", c.name)
+            flash_target_partition(&c.name)
         }
     };
 
@@ -431,7 +431,9 @@ fn build_testkey_arb_overlays_from_images(
         ALGO,
     )
     .map_err(|e| format!("rebuild vbmeta: {e}"))?;
-    overlays.push(("vbmeta_a".to_string(), lun_of("vbmeta_a")?, out_vbmeta));
+    let label = flash_target_partition("vbmeta");
+    let lun = lun_of(&label)?;
+    overlays.push((label, lun, out_vbmeta));
     live_tr!(
         "ARB",
         "live_arb_tb323_resigned",

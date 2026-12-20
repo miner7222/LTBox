@@ -1,6 +1,7 @@
 //! Async device-poll results, popup UI state and their parsing helpers.
 
 use crate::*;
+use ltbox_device::controller::Slot;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DevicePollResult {
@@ -224,13 +225,19 @@ pub(crate) fn arb_from_model(model: &str) -> &'static str {
     }
 }
 
-/// Normalize an optional fastboot `current-slot` to a partition suffix
-/// (`_a`/`_b`), defaulting to `_a` when unknown (e.g. EDL-start with no
-/// fastboot probe).
+/// Full flash writes slot A and calls set_active_slot_a before reset.
+pub(crate) const FLASH_TARGET_SLOT: Slot = Slot::A;
+
+pub(crate) fn flash_target_partition(name: &str) -> String {
+    format!("{name}{}", FLASH_TARGET_SLOT.suffix())
+}
+
+/// Unknown input falls back to slot A. That is a default, never evidence of
+/// the active slot, and it is kept apart from `FLASH_TARGET_SLOT`.
 pub(crate) fn active_slot_suffix(slot: Option<&str>) -> &'static str {
     match slot {
-        Some(s) if s.eq_ignore_ascii_case("_b") || s.eq_ignore_ascii_case("b") => "_b",
-        _ => "_a",
+        Some(s) if s.eq_ignore_ascii_case("_b") || s.eq_ignore_ascii_case("b") => Slot::B.suffix(),
+        _ => Slot::A.suffix(),
     }
 }
 

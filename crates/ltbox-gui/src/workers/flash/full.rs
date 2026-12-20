@@ -226,7 +226,7 @@ struct FlashPlan {
     device_abl_dir: Option<PathBuf>,
     key_class_dir: Option<PathBuf>,
     fastboot_rollback_floors: Option<ltbox_patch::rollback::FastbootRollbackFloors>,
-    active_slot: Option<String>,
+    active_slot: Option<Slot>,
     getvar_raw: String,
 }
 
@@ -878,7 +878,7 @@ fn build_flash_plan(
     struct FastbootProbe {
         rollback_floors: Option<ltbox_patch::rollback::FastbootRollbackFloors>,
         reachable: bool,
-        active_slot: Option<String>,
+        active_slot: Option<Slot>,
         raw_getvar_all: String,
     }
     let probe_fastboot = || -> Result<FastbootProbe, String> {
@@ -900,12 +900,12 @@ fn build_flash_plan(
                     &v.rollback_indices,
                 ),
                 reachable: true,
-                active_slot: v.current_slot,
+                active_slot: v.current_slot.as_deref().and_then(Slot::from_suffix),
                 raw_getvar_all: v.raw_getvar_all,
             },
             // `current-slot` is read by its own getvar and stays valid without `getvar:all`.
             Some(v) => FastbootProbe {
-                active_slot: v.current_slot,
+                active_slot: v.current_slot.as_deref().and_then(Slot::from_suffix),
                 ..unreachable()
             },
             None => unreachable(),
@@ -1114,7 +1114,7 @@ fn stage_overlays(
     let FlashPlan {
         mut xiaoxin_pro13_flash,
         fastboot_rollback_floors,
-        ref active_slot,
+        active_slot,
         ref raw_xmls,
         ref xiaoxin_dir,
         ref device_abl_dir,
@@ -1192,7 +1192,7 @@ fn stage_overlays(
     // TB376FC/TB390FU bootloaders expose no rollback variables: even on an ADB/Fastboot start,
     // read both floors from EDL dumps and fail closed before rawprogram writes anything.
     if let Some(floor_dir) = xiaoxin_dir {
-        match read_device_vbmeta(session, active_slot.as_deref(), floor_dir) {
+        match read_device_vbmeta(session, active_slot, floor_dir) {
             Ok(device) => edl_floors = Some((device.boot_floor, device.vbs_floor)),
             Err(error) => {
                 ltbox_core::live!("[ARB] {error}");
@@ -1271,8 +1271,8 @@ fn stage_overlays(
                 let floor_dir = ltbox_core::app_paths::work_dir_for("flash_manual_arb");
                 std::fs::create_dir_all(&floor_dir)
                     .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-                let device = read_device_vbmeta(session, active_slot.as_deref(), &floor_dir)
-                    .map_err(|error| {
+                let device =
+                    read_device_vbmeta(session, active_slot, &floor_dir).map_err(|error| {
                         live!("[ARB] {error}");
                         ltbox_core::i18n::tr("err_flash_manual_rollback_floor_unreadable")
                     })?;
@@ -1303,8 +1303,9 @@ fn stage_overlays(
     // or the user-supplied testkey ABL selected by the wizard.
     let mut abl_restore: Option<(u8, std::path::PathBuf)> = None;
     if target_is_canoe && let Some((path, _)) = user_abl {
-        let lun = ltbox_core::partition_lun::lun_for_partition("abl_a")
-            .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = "abl_a"))?;
+        let label = flash_target_partition("abl");
+        let lun = ltbox_core::partition_lun::lun_for_partition(&label)
+            .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = label))?;
         abl_restore = Some((lun, path.to_path_buf()));
     }
     if let Some(dir) = device_abl_dir {
@@ -1312,7 +1313,7 @@ fn stage_overlays(
         // efisp: the region is applied by the efisp GBL, so the ABL already
         // on the device must load it. Only reads precede this check; the
         // dump is overlaid onto abl_a after rawprogram like a user-picked ABL.
-        let (lun, path) = backup_device_abl(session, active_slot.as_deref(), dir)?;
+        let (lun, path) = backup_device_abl(session, active_slot, dir)?;
         let load = std::fs::read(&path)
             .map(|data| ltbox_patch::efisp_load::detect(&data))
             .unwrap_or_default();
@@ -1331,7 +1332,7 @@ fn stage_overlays(
     if let Some(kc_dir) = key_class_dir {
         let dev = match manual_device.take() {
             Some(device) => device,
-            None => read_device_vbmeta(session, active_slot.as_deref(), kc_dir)?,
+            None => read_device_vbmeta(session, active_slot, kc_dir)?,
         };
         // The device images decide the key class only. The floor follows the single rollback floor
         // rule: a Fastboot stored floor wins, else the device image floor read above.
@@ -1443,20 +1444,17 @@ fn stage_overlays(
                 );
                 let (mut overlays, _need) = built?;
                 if let Some(vb) = region_vendor_boot {
-                    let lun = ltbox_core::partition_lun::lun_for_partition("vendor_boot_a")
-                        .ok_or_else(|| "no LUN for vendor_boot_a".to_string())?;
+                    let label = flash_target_partition("vendor_boot");
+                    let lun = ltbox_core::partition_lun::lun_for_partition(&label)
+                        .ok_or_else(|| format!("no LUN for {label}"))?;
                     let at = overlays.len().saturating_sub(1);
-                    overlays.insert(at, ("vendor_boot_a".to_string(), lun, vb));
+                    overlays.insert(at, (label, lun, vb));
                 }
                 arb_patched = overlays;
                 if let Some((path, _)) = user_abl {
                     abl_restore = Some((4, path.to_path_buf()));
                 } else {
-                    abl_restore = Some(backup_device_abl(
-                        session,
-                        active_slot.as_deref(),
-                        &arb_work_dir,
-                    )?);
+                    abl_restore = Some(backup_device_abl(session, active_slot, &arb_work_dir)?);
                 }
                 rb_mode = ltbox_patch::rollback::RollbackMode::Off;
             }
@@ -1479,7 +1477,7 @@ fn stage_overlays(
         } else {
             let stage =
                 tempfile::tempdir().map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            let device = read_device_vbmeta(session, active_slot.as_deref(), stage.path())?;
+            let device = read_device_vbmeta(session, active_slot, stage.path())?;
             RollbackIndices {
                 boot: device.boot_floor,
                 vbmeta_system: device.vbs_floor,
@@ -1572,30 +1570,22 @@ fn stage_overlays(
                     live_tr!("ARB", "live_arb_edl_dump");
                     // Both slots are read: a device running `_b` can hold a higher
                     // index than the `_a` this flash is about to boot.
-                    let device =
-                        read_device_vbmeta(session, active_slot.as_deref(), &arb_work_dir)?;
+                    let device = read_device_vbmeta(session, active_slot, &arb_work_dir)?;
                     (Some(device.boot_floor), Some(device.vbs_floor))
                 }
             };
 
         // (base, on-disk filename, slot label, device floor for this location, XML programs it)
-        let label_pairs: [(&str, &str, &str, Option<u64>, bool); 2] = [
-            (
-                "boot",
-                "boot.img",
-                "boot_a",
-                boot_floor,
-                rollback_programmed[0],
-            ),
+        let label_pairs: [(&str, &str, Option<u64>, bool); 2] = [
+            ("boot", "boot.img", boot_floor, rollback_programmed[0]),
             (
                 "vbmeta_system",
                 "vbmeta_system.img",
-                "vbmeta_system_a",
                 vbs_floor,
                 rollback_programmed[1],
             ),
         ];
-        for (log_name, filename, slot_label, loc_floor, xml_programs) in label_pairs {
+        for (log_name, filename, loc_floor, xml_programs) in label_pairs {
             let Some(lun) = ltbox_core::partition_lun::lun_for_partition(log_name) else {
                 live_tr!("ARB", "live_arb_skip_no_lun", name = log_name);
                 if xiaoxin_pro13_flash {
@@ -1747,7 +1737,7 @@ fn stage_overlays(
                 path = patched.display().to_string(),
                 target = target.to_string()
             );
-            arb_patched.push((slot_label.to_string(), lun, patched));
+            arb_patched.push((flash_target_partition(log_name), lun, patched));
         }
     }
 
@@ -1956,7 +1946,7 @@ fn phase_8_apply(
     if let Some((lun, abl_img)) = abl_restore {
         live_tr!("ARB", "live_flash_abl_restore");
         phases.mark_writes_started();
-        if let Err(e) = session.flash_partition("abl_a", abl_img, 0, *lun) {
+        if let Err(e) = session.flash_partition(&flash_target_partition("abl"), abl_img, 0, *lun) {
             return Err(FlashError::AfterWrite(tr_args!(
                 "err_flash_abl_restore_failed",
                 error = e.to_string()
@@ -2021,9 +2011,11 @@ fn phase_8_apply(
     // run after rawprogram and any ARB overlays, so stock XML entries cannot put the unconverted
     // ROW pair back.
     if let Some(output) = region_pair {
+        let vendor_boot_label = flash_target_partition("vendor_boot");
+        let vbmeta_label = flash_target_partition("vbmeta");
         let overlays: [(&str, &std::path::Path); 2] = [
-            ("vendor_boot_a", output.vendor_boot.as_path()),
-            ("vbmeta_a", output.vbmeta.as_path()),
+            (&vendor_boot_label, output.vendor_boot.as_path()),
+            (&vbmeta_label, output.vbmeta.as_path()),
         ];
         let images = overlays
             .into_iter()
@@ -2224,16 +2216,17 @@ fn validate_canoe_rawprogram(
     no_efisp_load: bool,
 ) -> Result<(), String> {
     let invalid = || ltbox_core::i18n::tr("err_abl_efisp_undetermined");
+    let abl_label = flash_target_partition("abl");
     let mut found_abl = false;
     for xml in xmls {
         let doc = xml.document().map_err(|_| invalid())?;
         for node in doc.descendants() {
             let label = node.attribute("label").unwrap_or("").trim();
-            if !matches!(label, "abl_a" | "efisp") {
+            if label != abl_label && label != "efisp" {
                 continue;
             }
             let kind = node.tag_name().name();
-            if label == "abl_a" && kind.eq_ignore_ascii_case("erase") && expected_abl.is_some() {
+            if label == abl_label && kind.eq_ignore_ascii_case("erase") && expected_abl.is_some() {
                 return Err(invalid());
             }
             if !kind.eq_ignore_ascii_case("program") {
@@ -2251,7 +2244,7 @@ fn validate_canoe_rawprogram(
             if label == "efisp" && no_efisp_load {
                 return Err(ltbox_core::i18n::tr("err_abl_efisp_not_loaded"));
             }
-            if label == "abl_a"
+            if label == abl_label
                 && let Some(expected) = expected_abl
             {
                 let offset = node

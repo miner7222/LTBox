@@ -5,10 +5,11 @@
 use crate::{
     ConnectionStatus, CountryPatchProgress, FirmwareIdentity, LiveLabels, PhaseReporter,
     WorkflowConfig, build_testkey_arb_overlays_for_floors, efisp_suffix_for_vendor_boot,
-    fetch_efisp_asset, find_firmware_loader, fingerprint_token_match, is_rollback_protected_model,
-    open_edl_session, transition_to_edl,
+    fetch_efisp_asset, find_firmware_loader, fingerprint_token_match, flash_target_partition,
+    is_rollback_protected_model, open_edl_session, transition_to_edl,
 };
 use ltbox_core::{live, live_debug_tr, live_tr, tr_args};
+use ltbox_device::controller::Slot;
 
 fn require_firmware_loader(
     loader: Option<std::path::PathBuf>,
@@ -404,22 +405,17 @@ struct DeviceVbmeta {
 
 /// A failed OTA can leave newer, readable images on an unbootable slot.
 /// Even a single valid vbmeta does not prove which ABL the device used.
-fn confirmed_abl_slot(slot: Option<&str>) -> Result<&'static str, String> {
-    match slot {
-        Some("_a") => Ok("_a"),
-        Some("_b") => Ok("_b"),
-        _ => Err(ltbox_core::i18n::tr("err_flash_abl_slot_unknown")),
-    }
+fn confirmed_abl_slot(slot: Option<Slot>) -> Result<Slot, String> {
+    slot.ok_or_else(|| ltbox_core::i18n::tr("err_flash_abl_slot_unknown"))
 }
 
 fn device_key_class(
-    known_active: Option<&str>,
+    known_active: Option<Slot>,
     classes: [Option<ltbox_patch::key_map::KeyClass>; 2],
 ) -> Result<ltbox_patch::key_map::KeyClass, String> {
-    if known_active.is_some() {
-        let slot = confirmed_abl_slot(known_active)?;
-        return classes[usize::from(slot == "_b")]
-            .ok_or_else(|| format!("device vbmeta_system{slot} AVB unreadable"));
+    if let Some(slot) = known_active {
+        return classes[usize::from(slot == Slot::B)]
+            .ok_or_else(|| format!("device vbmeta_system{} AVB unreadable", slot.suffix()));
     }
     match classes {
         [Some(a), Some(b)] if a != b => Ok(ltbox_patch::key_map::KeyClass::Unknown),
@@ -432,7 +428,7 @@ fn device_key_class(
 /// policy when the active slot is known or all readable signers agree.
 fn read_device_vbmeta(
     session: &mut ltbox_device::edl::EdlSession,
-    known_active: Option<&str>,
+    known_active: Option<Slot>,
     work_dir: &std::path::Path,
 ) -> std::result::Result<DeviceVbmeta, String> {
     let vbs_lun = ltbox_core::partition_lun::lun_for_partition("vbmeta_system")
@@ -478,11 +474,11 @@ fn read_device_vbmeta(
 /// restore later targets `abl_a` (firmware always lands on `_a`).
 fn backup_device_abl(
     session: &mut ltbox_device::edl::EdlSession,
-    active_slot: Option<&str>,
+    active_slot: Option<Slot>,
     work_dir: &std::path::Path,
 ) -> std::result::Result<(u8, std::path::PathBuf), String> {
     let slot = confirmed_abl_slot(active_slot)?;
-    let abl_part = format!("abl{slot}");
+    let abl_part = format!("abl{}", slot.suffix());
     // Static LUN map (abl is mapped to LUN 4) with a GPT-scan fallback.
     let lun = session
         .lun_for(&abl_part)
@@ -505,7 +501,9 @@ fn restore_abl_best_effort(
 ) {
     if let Some((lun, abl_img)) = abl_restore {
         live_tr!("ARB", "live_flash_abl_restore");
-        if let Err(error) = session.flash_partition("abl_a", abl_img, 0, *lun) {
+        if let Err(error) =
+            session.flash_partition(&flash_target_partition("abl"), abl_img, 0, *lun)
+        {
             live_tr!("ARB", "err_flash_abl_restore_failed", error = error);
         }
     }
@@ -1571,9 +1569,10 @@ mod tests {
 
     #[test]
     fn abl_backup_requires_direct_slot_evidence_even_when_metadata_is_readable() {
+        use super::Slot;
         use ltbox_patch::key_map::KeyClass::{Lenovo, Testkey, Unknown};
         assert!(super::confirmed_abl_slot(None).is_err());
-        assert!(super::confirmed_abl_slot(Some("?")).is_err());
+        assert_eq!(Slot::from_suffix("?"), None);
         let classes = [Some(Lenovo), Some(Testkey)];
         assert_eq!(super::device_key_class(None, classes), Ok(Unknown));
         assert_eq!(
@@ -1582,10 +1581,16 @@ mod tests {
         );
         assert_eq!(super::device_key_class(None, [Some(Lenovo); 2]), Ok(Lenovo));
         for (slot, class) in [("_a", Lenovo), ("_b", Testkey)] {
-            assert_eq!(super::confirmed_abl_slot(Some(slot)), Ok(slot));
-            assert_eq!(super::device_key_class(Some(slot), classes), Ok(class));
+            assert_eq!(
+                super::confirmed_abl_slot(Slot::from_suffix(slot)).map(Slot::suffix),
+                Ok(slot)
+            );
+            assert_eq!(
+                super::device_key_class(Slot::from_suffix(slot), classes),
+                Ok(class)
+            );
         }
-        assert!(super::device_key_class(Some("_b"), [Some(Lenovo), None]).is_err());
+        assert!(super::device_key_class(Slot::from_suffix("_b"), [Some(Lenovo), None]).is_err());
     }
 
     #[test]
