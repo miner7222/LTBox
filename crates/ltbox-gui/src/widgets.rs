@@ -47,6 +47,26 @@ fn material_progress_arc(phase: f32) -> MaterialProgressArc {
     }
 }
 
+/// Fixed active arc drawn in place of the spinning one under reduced motion:
+/// a quarter turn starting at 12 o'clock.
+fn material_progress_static_arc() -> MaterialProgressArc {
+    MaterialProgressArc {
+        start_angle: -std::f32::consts::FRAC_PI_2,
+        sweep_angle: std::f32::consts::FRAC_PI_2,
+    }
+}
+
+/// Progress and loading indicators animate unless the OS asks for reduced
+/// motion. Takes the flag as a parameter so both paths stay testable.
+const fn indicator_animates(reduced_motion: bool) -> bool {
+    !reduced_motion
+}
+
+/// Whether indicators animate on this host (OS reduced-motion setting).
+pub(crate) fn indicators_animate() -> bool {
+    indicator_animates(theme_detect::reduced_motion())
+}
+
 fn material_progress_gap_angle(metrics: MaterialProgressMetrics, radius: f32) -> f32 {
     // Round caps extend half a stroke beyond each path endpoint. Add one full
     // stroke width to the token gap so the visible cap-to-cap space stays 4px.
@@ -56,6 +76,7 @@ fn material_progress_gap_angle(metrics: MaterialProgressMetrics, radius: f32) ->
 #[derive(Debug, Clone, Copy)]
 struct MaterialProgress {
     size: MaterialProgressSize,
+    animate: bool,
 }
 
 #[derive(Debug, Default)]
@@ -74,6 +95,9 @@ impl canvas::Program<Message> for MaterialProgress {
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        if !self.animate {
+            return None;
+        }
         let canvas::Event::Window(window::Event::RedrawRequested(now)) = event else {
             return None;
         };
@@ -95,47 +119,67 @@ impl canvas::Program<Message> for MaterialProgress {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let metrics = material_progress_metrics(self.size);
-        let arc = material_progress_arc(state.phase);
+        let arc = if self.animate {
+            material_progress_arc(state.phase)
+        } else {
+            material_progress_static_arc()
+        };
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let radius = (bounds.width.min(bounds.height) - metrics.stroke_width) / 2.0;
-        let gap_angle = material_progress_gap_angle(metrics, radius);
-        let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
-
-        let active_end = arc.start_angle + arc.sweep_angle;
-        let track_start = active_end + gap_angle;
-        let track_end = arc.start_angle + std::f32::consts::TAU - gap_angle;
-        let track = canvas::Path::new(|builder| {
-            builder.arc(canvas::path::Arc {
-                center,
-                radius,
-                start_angle: Radians(track_start),
-                end_angle: Radians(track_end),
-            });
-        });
-        let active = canvas::Path::new(|builder| {
-            builder.arc(canvas::path::Arc {
-                center,
-                radius,
-                start_angle: Radians(arc.start_angle),
-                end_angle: Radians(active_end),
-            });
-        });
-        let palette = pal_of(theme);
-        let stroke = canvas::Stroke::default()
-            .with_width(metrics.stroke_width)
-            .with_line_cap(canvas::LineCap::Round);
-        frame.stroke(&track, stroke.with_color(palette.surface_container_highest));
-        frame.stroke(&active, stroke.with_color(palette.primary));
+        stroke_progress_ring(&mut frame, theme, bounds, metrics, radius, arc);
         vec![frame.into_geometry()]
     }
 }
 
+/// Track plus active arc of the circular progress indicator, centred in
+/// `bounds`.
+fn stroke_progress_ring(
+    frame: &mut canvas::Frame,
+    theme: &Theme,
+    bounds: Rectangle,
+    metrics: MaterialProgressMetrics,
+    radius: f32,
+    arc: MaterialProgressArc,
+) {
+    let gap_angle = material_progress_gap_angle(metrics, radius);
+    let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+
+    let active_end = arc.start_angle + arc.sweep_angle;
+    let track_start = active_end + gap_angle;
+    let track_end = arc.start_angle + std::f32::consts::TAU - gap_angle;
+    let track = canvas::Path::new(|builder| {
+        builder.arc(canvas::path::Arc {
+            center,
+            radius,
+            start_angle: Radians(track_start),
+            end_angle: Radians(track_end),
+        });
+    });
+    let active = canvas::Path::new(|builder| {
+        builder.arc(canvas::path::Arc {
+            center,
+            radius,
+            start_angle: Radians(arc.start_angle),
+            end_angle: Radians(active_end),
+        });
+    });
+    let palette = pal_of(theme);
+    let stroke = canvas::Stroke::default()
+        .with_width(metrics.stroke_width)
+        .with_line_cap(canvas::LineCap::Round);
+    frame.stroke(&track, stroke.with_color(palette.surface_container_highest));
+    frame.stroke(&active, stroke.with_color(palette.primary));
+}
+
 pub(crate) fn material_circular_progress(size: MaterialProgressSize) -> Element<'static, Message> {
     let metrics = material_progress_metrics(size);
-    canvas::Canvas::new(MaterialProgress { size })
-        .width(Length::Fixed(metrics.diameter))
-        .height(Length::Fixed(metrics.diameter))
-        .into()
+    canvas::Canvas::new(MaterialProgress {
+        size,
+        animate: indicators_animate(),
+    })
+    .width(Length::Fixed(metrics.diameter))
+    .height(Length::Fixed(metrics.diameter))
+    .into()
 }
 
 mod loading;
@@ -144,7 +188,9 @@ mod loading;
 pub(crate) const LOADING_INDICATOR_SIZE: f32 = 48.0;
 
 #[derive(Debug, Clone, Copy)]
-struct MaterialLoadingIndicator;
+struct MaterialLoadingIndicator {
+    animate: bool,
+}
 
 impl canvas::Program<Message> for MaterialLoadingIndicator {
     type State = MaterialProgressState;
@@ -156,6 +202,9 @@ impl canvas::Program<Message> for MaterialLoadingIndicator {
         _bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
+        if !self.animate {
+            return None;
+        }
         let canvas::Event::Window(window::Event::RedrawRequested(now)) = event else {
             return None;
         };
@@ -175,6 +224,15 @@ impl canvas::Program<Message> for MaterialLoadingIndicator {
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
+        if !self.animate {
+            // Reduced motion: the circular progress ring at its own size,
+            // centred in the indicator slot, with a fixed arc.
+            let metrics = material_progress_metrics(MaterialProgressSize::Standard);
+            let radius = (metrics.diameter - metrics.stroke_width) / 2.0;
+            let arc = material_progress_static_arc();
+            stroke_progress_ring(&mut frame, theme, bounds, metrics, radius, arc);
+            return vec![frame.into_geometry()];
+        }
         let center = Point::new(bounds.width / 2.0, bounds.height / 2.0);
         // A small antialiasing inset prevents clipping at the canvas edge.
         let radius = bounds.width.min(bounds.height) / 2.0 - 1.0;
@@ -198,10 +256,12 @@ impl canvas::Program<Message> for MaterialLoadingIndicator {
 /// M3 Expressive loading indicator for short indeterminate waits (roughly 200 ms to
 /// 5 s). It conveys activity through shape and motion, and is never decorative.
 pub(crate) fn material_loading_indicator() -> Element<'static, Message> {
-    canvas::Canvas::new(MaterialLoadingIndicator)
-        .width(Length::Fixed(LOADING_INDICATOR_SIZE))
-        .height(Length::Fixed(LOADING_INDICATOR_SIZE))
-        .into()
+    canvas::Canvas::new(MaterialLoadingIndicator {
+        animate: indicators_animate(),
+    })
+    .width(Length::Fixed(LOADING_INDICATOR_SIZE))
+    .height(Length::Fixed(LOADING_INDICATOR_SIZE))
+    .into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1125,11 +1185,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionButtonRole, App, DevicePortrait, MaterialProgressSize, WIZARD_ACTION_BAR_HEIGHT,
+        ActionButtonRole, App, DevicePortrait, MaterialLoadingIndicator, MaterialProgress,
+        MaterialProgressSize, MaterialProgressState, WIZARD_ACTION_BAR_HEIGHT,
         WIZARD_LIST_CARD_HEIGHT, WIZARD_LIST_GLYPH_ICON_SIZE, WIZARD_LIST_ICON_SIZE,
-        WindowSizeClass, WizardPrimaryRole, device_portrait, material_progress_arc,
-        material_progress_gap_angle, material_progress_metrics,
+        WindowSizeClass, WizardPrimaryRole, device_portrait, indicator_animates,
+        material_progress_arc, material_progress_gap_angle, material_progress_metrics,
+        material_progress_static_arc,
     };
+    use iced::widget::canvas::{self, Program};
+    use iced::{Point, Rectangle, Size, mouse, window};
 
     #[test]
     fn tb324zc_has_its_own_portrait_handle() {
@@ -1186,6 +1250,83 @@ mod tests {
             assert!(arc.sweep_angle >= std::f32::consts::TAU * 0.12);
             assert!(arc.sweep_angle <= std::f32::consts::TAU * 0.67);
         }
+    }
+
+    fn redraw_event() -> canvas::Event {
+        canvas::Event::Window(window::Event::RedrawRequested(iced::time::Instant::now()))
+    }
+
+    fn canvas_bounds() -> Rectangle {
+        Rectangle::new(Point::ORIGIN, Size::new(48.0, 48.0))
+    }
+
+    #[test]
+    fn reduced_motion_stops_indicator_animation() {
+        assert!(indicator_animates(false));
+        assert!(!indicator_animates(true));
+    }
+
+    #[test]
+    fn reduced_motion_progress_requests_no_redraw() {
+        let still = MaterialProgress {
+            size: MaterialProgressSize::Standard,
+            animate: indicator_animates(true),
+        };
+        let mut state = MaterialProgressState::default();
+        let action = still.update(
+            &mut state,
+            &redraw_event(),
+            canvas_bounds(),
+            mouse::Cursor::Unavailable,
+        );
+        assert!(action.is_none());
+        assert_eq!(state.phase, 0.0);
+
+        let moving = MaterialProgress {
+            size: MaterialProgressSize::Standard,
+            animate: indicator_animates(false),
+        };
+        let action = moving.update(
+            &mut state,
+            &redraw_event(),
+            canvas_bounds(),
+            mouse::Cursor::Unavailable,
+        );
+        assert!(action.is_some());
+    }
+
+    #[test]
+    fn reduced_motion_loading_indicator_requests_no_redraw() {
+        let still = MaterialLoadingIndicator {
+            animate: indicator_animates(true),
+        };
+        let mut state = MaterialProgressState::default();
+        let action = still.update(
+            &mut state,
+            &redraw_event(),
+            canvas_bounds(),
+            mouse::Cursor::Unavailable,
+        );
+        assert!(action.is_none());
+        assert!(state.started_at.is_none());
+
+        let moving = MaterialLoadingIndicator {
+            animate: indicator_animates(false),
+        };
+        let action = moving.update(
+            &mut state,
+            &redraw_event(),
+            canvas_bounds(),
+            mouse::Cursor::Unavailable,
+        );
+        assert!(action.is_some());
+    }
+
+    #[test]
+    fn static_progress_arc_stays_within_the_animated_sweep_range() {
+        let arc = material_progress_static_arc();
+        assert!(arc.sweep_angle >= std::f32::consts::TAU * 0.12);
+        assert!(arc.sweep_angle <= std::f32::consts::TAU * 0.67);
     }
 
     #[test]

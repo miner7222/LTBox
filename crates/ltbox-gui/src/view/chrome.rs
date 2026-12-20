@@ -1363,7 +1363,22 @@ impl App {
         // 200 ms to 5 s band where M3 specifies the loading indicator in
         // place of an indeterminate progress ring. The busy dialog keeps
         // the ring, since a flash is not a short wait.
-        container(material_loading_indicator())
+        let indicator: Element<'_, Message> = if indicators_animate() {
+            material_loading_indicator()
+        } else {
+            // Reduced motion: a still ring alone does not say work is in
+            // progress, so the status label carries that instead.
+            row![
+                material_loading_indicator(),
+                text(self.t("status_working").to_string())
+                    .size(theme::text_size::BODY_SMALL)
+                    .style(muted_style),
+            ]
+            .spacing(12)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+        container(indicator)
             .width(Length::Fill)
             .height(48)
             .center_x(Length::Fill)
