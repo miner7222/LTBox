@@ -3025,3 +3025,28 @@ fn country_code_with_a_remembered_loader_lands_on_confirm_then_executes() {
     assert_eq!(app.operation.view(), Some(View::Advanced));
     assert!(!app.adv_wizard.is_confirm_step());
 }
+
+#[test]
+fn partition_direct_start_refuses_an_unticked_complete_erase_plan() {
+    let mut app = App::default();
+    app.flash_parts.step = FlashPartsStep::Confirm;
+    app.flash_parts.rows.push(FlashPartRow {
+        lun: 0,
+        label: "userdata".into(),
+        start_sector: 0,
+        num_sectors: 1,
+        size_bytes: 512,
+        file_path: None,
+        state: FlashRowState::Erase,
+    });
+    // The plan itself is complete; only the acknowledgement is missing.
+    assert!(app.flash_parts.input_ready());
+    assert!(app.flash_parts.erase_ack_missing());
+    assert!(!app.flash_parts.can_next());
+    assert_eq!(
+        app.update(Message::FlashParts(FlashPartsMsg::FlashPartsExecStart))
+            .units(),
+        0
+    );
+    assert!(!app.operation.is_running());
+}

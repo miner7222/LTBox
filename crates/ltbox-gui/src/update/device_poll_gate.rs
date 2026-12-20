@@ -360,7 +360,8 @@ impl Message {
                 | FlashPartsMsg::FlashPartsScanDone(..)
                 | FlashPartsMsg::FlashPartsSortBy(..)
                 | FlashPartsMsg::FlashPartsSearchInput(..)
-                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..),
+                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..)
+                | FlashPartsMsg::FlashPartsEraseAckToggled(..),
             ) => PollPolicy::Immediate,
             Self::DumpParts(DumpPartsMsg::DumpPartsNext) => PollPolicy::DumpPartsNext,
             Self::DumpParts(DumpPartsMsg::DumpPartsBack) => PollPolicy::DumpPartsBack,

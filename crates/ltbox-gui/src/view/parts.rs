@@ -373,6 +373,8 @@ impl App {
             // Scan only reads the partition table; Start writes.
             next_label_key: match wizard.step {
                 FlashPartsStep::Loader => "btn_scan",
+                // An erase cannot be undone: the button says so.
+                FlashPartsStep::Confirm if wizard.erases_any() => "btn_start_wipe",
                 FlashPartsStep::Confirm => "btn_start",
                 FlashPartsStep::Select | FlashPartsStep::Exec => "btn_next",
             },
@@ -880,6 +882,9 @@ impl App {
                     )
                 };
                 groups.push(flash_review_group(heading, entries, erase));
+                if erase {
+                    groups.push(self.flash_parts_erase_ack());
+                }
             }
         }
         let mut leading = if self.flash_parts_nav_can() {
@@ -890,6 +895,24 @@ impl App {
         leading.push(self.confirm_device_row());
         leading.extend(groups);
         self.confirm_step_frame(leading, vec![], vec![])
+    }
+
+    /// Acknowledgement under the erase group; Start waits for it. Same
+    /// checkbox as the startup disclaimer's.
+    fn flash_parts_erase_ack(&self) -> Element<'_, Message> {
+        let checked = self.flash_parts.erase_ack;
+        focus_button::actionable(
+            iced::widget::checkbox(checked)
+                .label(self.t("flash_parts_confirm_erase_ack").to_string())
+                .on_toggle(|on| Message::FlashParts(FlashPartsMsg::FlashPartsEraseAckToggled(on)))
+                .size(20.0)
+                .spacing(12.0)
+                .text_size(theme::text_size::BODY_MEDIUM)
+                .style(m3_checkbox_style),
+            Some(Message::FlashParts(
+                FlashPartsMsg::FlashPartsEraseAckToggled(!checked),
+            )),
+        )
     }
 
     /// Footer gate shared by the partition and physical tools: a step that
@@ -925,11 +948,19 @@ impl App {
         )
     }
 
+    /// The device cause shows as soon as the plan is complete, before the
+    /// erase acknowledgement is ticked.
     pub(crate) fn flash_parts_nav_block_reason(&self) -> Option<String> {
         self.edl_nav_block_reason(
-            self.flash_parts.can_next(),
+            self.flash_parts.input_ready(),
             self.flash_parts_talks_to_device(),
         )
+        .or_else(|| {
+            (self.flash_parts.input_ready()
+                && self.flash_parts.erase_ack_missing()
+                && !self.operation.is_running())
+            .then(|| self.t("start_blocked_erase_ack").to_string())
+        })
     }
 
     /// Dump Partitions' Scan and Dump both talk to the device.

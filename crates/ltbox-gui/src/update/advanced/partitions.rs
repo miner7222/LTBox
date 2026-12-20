@@ -211,6 +211,7 @@ impl App {
             FlashPartsMsg::FlashPartsToggleRow(key) => {
                 if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                     row.advance_action();
+                    self.flash_parts.plan_changed();
                 }
                 Task::none()
             }
@@ -241,12 +242,14 @@ impl App {
                     if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                         row.assign_file(p);
                     }
+                    self.flash_parts.plan_changed();
                 }
                 Task::none()
             }
             FlashPartsMsg::FlashPartsClearRowFile(key) => {
                 if let Some(row) = self.flash_parts.row_by_key_mut(&key) {
                     row.clear_file();
+                    self.flash_parts.plan_changed();
                 }
                 Task::none()
             }
@@ -312,6 +315,7 @@ impl App {
                 self.flash_parts.scanning = true;
                 self.flash_parts.scan_error = None;
                 self.flash_parts.rows.clear();
+                self.flash_parts.plan_changed();
                 self.flash_parts.search.clear();
                 self.flash_parts.set_selected_only(false);
                 let conn = self.device.connection;
@@ -333,6 +337,7 @@ impl App {
                 self.flash_parts.scanning = false;
                 self.bump_picker_epoch();
                 self.flash_parts.rows = result.rows;
+                self.flash_parts.plan_changed();
                 self.flash_parts.apply_sort();
                 self.flash_parts.scan_error =
                     self.parts_scan_outcome(result.error, self.flash_parts.rows.is_empty());
@@ -360,6 +365,16 @@ impl App {
             }
             FlashPartsMsg::FlashPartsSelectedOnlyToggled(on) => {
                 self.flash_parts.set_selected_only(on);
+                Task::none()
+            }
+            FlashPartsMsg::FlashPartsEraseAckToggled(on) => {
+                // A reply that lands after the user left Confirm must not
+                // carry a tick into the next visit.
+                if self.advanced_wizard_open.is_flash_parts()
+                    && self.flash_parts.step == FlashPartsStep::Confirm
+                {
+                    self.flash_parts.erase_ack = on;
+                }
                 Task::none()
             }
             FlashPartsMsg::FlashPartsExecStart => {
@@ -432,5 +447,127 @@ mod tests {
         assert!(app.flash_parts.scanning, "scan start must have run");
         assert!(!app.flash_parts.selected_only);
         assert!(app.flash_parts.selected_only_pinned.is_empty());
+    }
+
+    fn flash_row(label: &str, state: FlashRowState, file: Option<&str>) -> FlashPartRow {
+        FlashPartRow {
+            lun: 0,
+            label: label.to_string(),
+            start_sector: 0,
+            num_sectors: 1,
+            size_bytes: 512,
+            file_path: file.map(str::to_string),
+            state,
+        }
+    }
+
+    /// Flash Partitions open on Confirm, device in EDL, with `rows` as plan.
+    fn flash_parts_confirm_app(rows: Vec<FlashPartRow>) -> App {
+        let mut app = App {
+            advanced_wizard_open: AdvancedWizardOpen::FlashParts,
+            ..App::default()
+        };
+        app.device.connection = ConnectionStatus::Edl;
+        app.flash_parts.loader_path = Some("/tmp/prog.melf".to_string());
+        app.flash_parts.rows = rows;
+        app.flash_parts.step = FlashPartsStep::Confirm;
+        app
+    }
+
+    fn tick(app: &mut App, on: bool) {
+        drop(app.update(Message::FlashParts(
+            FlashPartsMsg::FlashPartsEraseAckToggled(on),
+        )));
+    }
+
+    #[test]
+    fn flash_parts_erase_plan_starts_only_after_the_acknowledgement() {
+        let mut app = flash_parts_confirm_app(vec![
+            flash_row("boot_a", FlashRowState::Write, Some("/tmp/boot.img")),
+            flash_row("userdata", FlashRowState::Erase, None),
+        ]);
+        assert!(app.flash_parts.input_ready());
+        assert!(app.flash_parts.erase_ack_missing());
+        assert!(!app.flash_parts.can_next());
+        assert!(!app.flash_parts_nav_can());
+
+        tick(&mut app, true);
+        assert!(app.flash_parts.erase_ack);
+        assert!(app.flash_parts.can_next());
+        assert!(app.flash_parts_nav_can());
+        assert_eq!(app.flash_parts_nav_block_reason(), None);
+
+        tick(&mut app, false);
+        assert!(!app.flash_parts.can_next());
+    }
+
+    #[test]
+    fn flash_parts_erase_gate_still_names_the_device_first() {
+        let mut app =
+            flash_parts_confirm_app(vec![flash_row("userdata", FlashRowState::Erase, None)]);
+        app.device.connection = ConnectionStatus::None;
+        assert!(!app.flash_parts_nav_can());
+        assert_eq!(
+            app.flash_parts_nav_block_reason(),
+            app.device_block_reason()
+        );
+        assert!(app.flash_parts_nav_block_reason().is_some());
+    }
+
+    #[test]
+    fn flash_parts_plan_without_erase_rows_needs_no_acknowledgement() {
+        let app = flash_parts_confirm_app(vec![flash_row(
+            "boot_a",
+            FlashRowState::Write,
+            Some("/tmp/boot.img"),
+        )]);
+        assert!(!app.flash_parts.erases_any());
+        assert!(!app.flash_parts.erase_ack_missing());
+        assert!(app.flash_parts.can_next());
+        assert!(app.flash_parts_nav_can());
+        assert_eq!(app.flash_parts_nav_block_reason(), None);
+    }
+
+    #[test]
+    fn flash_parts_erase_acknowledgement_resets_on_back_plan_change_and_reopen() {
+        let rows = || {
+            vec![
+                flash_row("boot_a", FlashRowState::Write, Some("/tmp/boot.img")),
+                flash_row("userdata", FlashRowState::Erase, None),
+            ]
+        };
+
+        // Back to Select and Next again: the tick is gone.
+        let mut app = flash_parts_confirm_app(rows());
+        tick(&mut app, true);
+        drop(app.update(Message::FlashParts(FlashPartsMsg::FlashPartsBack)));
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Select);
+        assert!(!app.flash_parts.erase_ack);
+        // A tick that arrives off Confirm is dropped.
+        tick(&mut app, true);
+        assert!(!app.flash_parts.erase_ack);
+        drop(app.update(Message::FlashParts(FlashPartsMsg::FlashPartsNext)));
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Confirm);
+        assert!(!app.flash_parts.erase_ack);
+        assert!(!app.flash_parts.can_next());
+
+        // Any change to the plan drops it.
+        let mut app = flash_parts_confirm_app(rows());
+        tick(&mut app, true);
+        let key = flash_row_key(&app.flash_parts.rows[0]);
+        drop(
+            app.update(Message::FlashParts(FlashPartsMsg::FlashPartsClearRowFile(
+                key,
+            ))),
+        );
+        assert!(!app.flash_parts.erase_ack);
+        assert!(!app.flash_parts.can_next());
+
+        // Closing and reopening starts unticked.
+        let mut app = flash_parts_confirm_app(rows());
+        tick(&mut app, true);
+        drop(app.update(Message::FlashParts(FlashPartsMsg::FlashPartsClose)));
+        assert!(!app.flash_parts.erase_ack);
+        assert_eq!(app.flash_parts.step, FlashPartsStep::Loader);
     }
 }

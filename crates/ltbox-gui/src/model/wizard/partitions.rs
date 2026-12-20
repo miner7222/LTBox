@@ -159,6 +159,10 @@ pub(crate) struct FlashPartsWizard {
     /// stay visible even if cycled back to `Skip`, so the table does not
     /// shift under the cursor mid-click. Cleared with the filter.
     pub(crate) selected_only_pinned: HashSet<FlashRowKey>,
+    /// Confirm step: the user ticked the erase acknowledgement for the plan
+    /// on screen. Transient: every step change, plan change and reset clears
+    /// it, and it is never persisted.
+    pub(crate) erase_ack: bool,
 }
 
 /// Stable row identity for the visible-set pin; survives re-sorting.
@@ -221,6 +225,44 @@ impl FlashPartsWizard {
                 .collect();
         }
         self.selected_only = on;
+    }
+
+    /// The plan erases at least one partition.
+    pub(crate) fn erases_any(&self) -> bool {
+        self.rows.iter().any(|r| r.state == FlashRowState::Erase)
+    }
+
+    /// Confirm shows the erase acknowledgement and holds Start until it is
+    /// ticked. A plan without erase rows never asks for it.
+    pub(crate) fn erase_ack_missing(&self) -> bool {
+        self.step == FlashPartsStep::Confirm && self.erases_any() && !self.erase_ack
+    }
+
+    /// The plan changed (rows, states or files): an earlier acknowledgement
+    /// no longer covers it.
+    pub(crate) fn plan_changed(&mut self) {
+        self.erase_ack = false;
+    }
+
+    /// The step's own input is complete, apart from the erase
+    /// acknowledgement. The footer names a device cause only once this holds.
+    pub(crate) fn input_ready(&self) -> bool {
+        match self.step {
+            FlashPartsStep::Loader => {
+                self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning
+            }
+            FlashPartsStep::Select | FlashPartsStep::Confirm => {
+                self.rows
+                    .iter()
+                    .all(|r| r.state != FlashRowState::Write || r.file_path.is_some())
+                    && self.rows.iter().any(|r| match r.state {
+                        FlashRowState::Write => r.file_path.is_some(),
+                        FlashRowState::Erase => true,
+                        FlashRowState::Skip => false,
+                    })
+            }
+            FlashPartsStep::Exec => false,
+        }
     }
 
     pub(crate) fn active_rows(&self) -> Vec<FlashPartRow> {
@@ -288,25 +330,12 @@ impl Wizard for FlashPartsWizard {
         self.step
     }
     fn set_step(&mut self, step: FlashPartsStep) {
+        // Leaving or entering Confirm asks for the acknowledgement again.
+        self.erase_ack = false;
         self.step = step;
     }
     fn can_next(&self) -> bool {
-        match self.step {
-            FlashPartsStep::Loader => {
-                self.loader_path.is_some() && self.loader_error.is_none() && !self.scanning
-            }
-            FlashPartsStep::Select | FlashPartsStep::Confirm => {
-                self.rows
-                    .iter()
-                    .all(|r| r.state != FlashRowState::Write || r.file_path.is_some())
-                    && self.rows.iter().any(|r| match r.state {
-                        FlashRowState::Write => r.file_path.is_some(),
-                        FlashRowState::Erase => true,
-                        FlashRowState::Skip => false,
-                    })
-            }
-            FlashPartsStep::Exec => false,
-        }
+        self.input_ready() && !self.erase_ack_missing()
     }
 }
 

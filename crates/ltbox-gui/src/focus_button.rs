@@ -301,6 +301,14 @@ impl Interaction<'_> {
         ) {
             return Some("flash-parts-selected-only".into());
         }
+        if matches!(
+            self.action,
+            Some(Message::FlashParts(
+                crate::FlashPartsMsg::FlashPartsEraseAckToggled(_)
+            ))
+        ) {
+            return Some("flash-parts-erase-ack".into());
+        }
         self.cycle
             .as_ref()
             .map(|(id, _)| id.clone())

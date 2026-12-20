@@ -467,6 +467,8 @@ pub(crate) enum FlashPartsMsg {
     FlashPartsSearchInput(String),
     /// Select-step "Selected only" view filter; changes no row state.
     FlashPartsSelectedOnlyToggled(bool),
+    /// Confirm-step acknowledgement that the erase rows cannot be recovered.
+    FlashPartsEraseAckToggled(bool),
 }
 
 #[derive(Debug, Clone)]

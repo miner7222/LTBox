@@ -304,7 +304,8 @@ impl Message {
                 | FlashPartsMsg::FlashPartsExecStart
                 | FlashPartsMsg::FlashPartsSortBy(..)
                 | FlashPartsMsg::FlashPartsSearchInput(..)
-                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..),
+                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..)
+                | FlashPartsMsg::FlashPartsEraseAckToggled(..),
             ) => UpdatePolicy::Block,
             Self::DumpParts(DumpPartsMsg::DumpPartsScanDone(..)) => UpdatePolicy::Completion,
             Self::DumpParts(
