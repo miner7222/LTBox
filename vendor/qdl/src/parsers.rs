@@ -44,6 +44,37 @@ pub fn firehose_parser_ack_nak<T: QdlChan>(
     }
 }
 
+// Only the proposed or accepted size must be sector aligned. The supported
+// limit is rounded down during negotiation.
+fn configure_size<T: QdlChan>(
+    channel: &mut T,
+    attrs: &IndexMap<String, String>,
+    key: &str,
+) -> anyhow::Result<usize> {
+    let result = parse_attr(attrs, key).and_then(|size| {
+        if key == "MaxPayloadSizeToTargetInBytes" {
+            validate_payload(size, channel.fh_config().storage_sector_size)?;
+        }
+        Ok(size)
+    });
+    match result {
+        Err(e) => Err(reset_after_configure_failure(channel, e)),
+        ok => ok,
+    }
+}
+
+/// Send the device back to EDL so a retry starts cleanly, keeping the
+/// configure failure as the error even when the reset fails too.
+fn reset_after_configure_failure<T: QdlChan>(
+    channel: &mut T,
+    error: anyhow::Error,
+) -> anyhow::Error {
+    match firehose_reset(channel, &FirehoseResetMode::ResetToEdl, 0) {
+        Ok(()) => error,
+        Err(reset) => error.context(format!("reset to EDL also failed: {reset}")),
+    }
+}
+
 /// Parse the \<configure\> response
 pub fn firehose_parser_configure_response<T: QdlChan>(
     channel: &mut T,
@@ -51,8 +82,10 @@ pub fn firehose_parser_configure_response<T: QdlChan>(
 ) -> Result<FirehoseStatus, anyhow::Error> {
     let status = firehose_parser_ack_nak(channel, attrs)?;
     if status == FirehoseStatus::Nak && !attrs.contains_key("MaxPayloadSizeToTargetInBytes") {
-        firehose_reset(channel, &FirehoseResetMode::ResetToEdl, 0)?;
-        bail!("Firehose <configure> was NAKed without a payload size");
+        return Err(reset_after_configure_failure(
+            channel,
+            anyhow::anyhow!("Firehose <configure> was NAKed without a payload size"),
+        ));
     }
     let requested = channel.fh_config().send_buffer_size;
     let sector = channel.fh_config().storage_sector_size;
@@ -62,11 +95,10 @@ pub fn firehose_parser_configure_response<T: QdlChan>(
     // linux-msm/qdl firehose.c:505-529,582-590. A NAK need only
     // supply the proposal. An ACK can advertise a larger usable size.
     let target = if status == FirehoseStatus::Nak {
-        let proposal: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytes")?;
-        validate_payload(proposal, sector)?;
+        let proposal = configure_size(channel, attrs, "MaxPayloadSizeToTargetInBytes")?;
         proposal.min(requested)
     } else {
-        let supported: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytesSupported")?;
+        let supported = configure_size(channel, attrs, "MaxPayloadSizeToTargetInBytesSupported")?;
         apply_configure_ack(channel, attrs)?;
         let target = supported.min(MAX_PAYLOAD) / sector * sector;
         // An unusable advertised limit cannot improve the accepted size.
@@ -95,8 +127,10 @@ fn accept_configure<T: QdlChan>(
     attrs: &IndexMap<String, String>,
 ) -> anyhow::Result<FirehoseStatus> {
     if firehose_parser_ack_nak(channel, attrs)? != FirehoseStatus::Ack {
-        firehose_reset(channel, &FirehoseResetMode::ResetToEdl, 0)?;
-        bail!("Firehose <configure> retry was NAKed");
+        return Err(reset_after_configure_failure(
+            channel,
+            anyhow::anyhow!("Firehose <configure> retry was NAKed"),
+        ));
     }
     apply_configure_ack(channel, attrs)?;
     Ok(FirehoseStatus::Ack)
@@ -121,8 +155,7 @@ fn apply_configure_ack<T: QdlChan>(
         );
     }
 
-    let accepted: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytes")?;
-    validate_payload(accepted, channel.fh_config().storage_sector_size)?;
+    let accepted = configure_size(channel, attrs, "MaxPayloadSizeToTargetInBytes")?;
     let config = channel.mut_fh_config();
     config.xml_buf_size = parse_attr(attrs, "MaxXMLSizeInBytes")?;
     config.send_buffer_size = accepted.min(config.send_buffer_size);

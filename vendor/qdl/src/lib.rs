@@ -574,8 +574,10 @@ pub fn firehose_get_storage_info<T: QdlChan>(
     )?;
 
     firehose_write(channel, &mut xml)?;
-
-    firehose_read::<T>(channel, firehose_parser_ack_nak).and(Ok(()))
+    if firehose_read(channel, firehose_parser_ack_nak)? == FirehoseStatus::Nak {
+        bail!("Firehose <getstorageinfo> was NAKed");
+    }
+    Ok(())
 }
 
 /// Alter Device (TODO: or Host) storage

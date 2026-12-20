@@ -866,8 +866,11 @@ fn sahara_read_packet<T: Read>(channel: &mut T, verbose: bool) -> Result<SaharaP
     const MAX_PACKET_LEN: usize = 4096;
 
     let mut header = [0u8; HEADER_LEN];
-    channel.read_exact(&mut header)?;
-
+    channel.read_exact(&mut header[..4])?;
+    if header[..4] == (SaharaCmd::SaharaXML as u32).to_le_bytes() {
+        bail!("Device is already in Firehose mode");
+    }
+    channel.read_exact(&mut header[4..])?;
     let packet_len = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
     if !(HEADER_LEN..=MAX_PACKET_LEN).contains(&packet_len) {
         bail!("Invalid Sahara packet length {packet_len}");
@@ -1000,11 +1003,6 @@ pub fn sahara_run<T: QdlChan>(
             }
             // This loop never sends RESET, so an acknowledgement cannot signal success.
             SaharaCmd::SaharaResetResp => bail!("Unexpected Sahara RESET_RESP"),
-            SaharaCmd::SaharaXML => {
-                // Todo: make this optionally "fine"
-                println!("Device booted into the loader already");
-                return Ok(vec![]);
-            }
             _ => bail!("Got unexpected packet {:?}", pkt),
         }
     }
@@ -1068,10 +1066,7 @@ fn sahara_parse_packet(buf: &[u8], verbose: bool) -> Result<SaharaPacket> {
                 ReadData64Req::from_le_bytes(args)
                     .with_context(|| format!("Malformed {cmd:?} packet body"))?,
             ),
-            SaharaCmd::SaharaXML => bail!(
-                "Got Firehose command while expecting Sahara command: {:?}",
-                String::from_utf8_lossy(buf)
-            ),
+            SaharaCmd::SaharaXML => bail!("Device is already in Firehose mode"),
             _ => bail!("Got unimplemented command: {:?}", buf),
         },
     };

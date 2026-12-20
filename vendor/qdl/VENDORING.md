@@ -173,6 +173,13 @@ carrying the minimal patches we need.
   must be ACKed, and a NAK to that resets to EDL. The post-reset log drain
   stops after 1 s or 1 MiB. Deadlines read an injectable clock so tests do
   not wait.
+- **Fail clearly on the last unchecked replies** (`src/lib.rs`,
+  `src/parsers.rs`, `src/sahara.rs`). A getstorageinfo NAK is an error, not
+  Ok. A configure reply with an unusable size attribute resets the device to
+  EDL like the other configure failures, and a failed reset is added to the
+  original error instead of replacing it. XML where a Sahara packet is
+  expected means a Firehose programmer is already running; say so instead of
+  reporting a bogus packet length (the dead `SaharaXML` success arm is gone).
 
 ## Updating
 

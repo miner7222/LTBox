@@ -287,6 +287,52 @@ fn configure_reply(status: &str, size: usize, supported: Option<usize>) -> Strin
 }
 
 #[test]
+fn sahara_rejects_running_firehose_without_reply() {
+    let mut ch = LoopingChannel::new(br#"<?xml version="1.0"?><data/>"#);
+    ch.split_at = 3;
+    let err = qdl::sahara::sahara_run(
+        &mut ch,
+        qdl::sahara::SaharaMode::WaitingForImage,
+        None,
+        &mut [],
+        vec![],
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("already in Firehose mode"),
+        "{err}"
+    );
+    assert!(ch.writes.is_empty());
+}
+
+#[test]
+fn storage_info_rejects_nak() {
+    let mut ch = LoopingChannel::new(br#"<data><response value="NAK"/></data>"#);
+    assert!(qdl::firehose_get_storage_info(&mut ch, 0).is_err());
+}
+
+#[test]
+fn invalid_configure_payload_resets_to_edl() {
+    let invalid_ack = configure_reply("ACK", 1, Some(4096));
+    for reply in [
+        configure_reply("NAK", 0, None),
+        invalid_ack.clone(),
+        configure_reply("NAK", 4096, None) + &invalid_ack,
+        configure_reply("NAK", 1, None).replace(r#"Bytes="1""#, r#"Bytes="bad""#),
+        configure_reply("ACK", 4096, Some(1)).replace(r#"Supported="1""#, r#"Supported="bad""#),
+    ] {
+        let mut ch =
+            LoopingChannel::new((reply + r#"<data><response value="ACK"/></data>"#).as_bytes());
+        qdl::firehose_configure(&mut ch, false).unwrap();
+        let result = qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response);
+        assert!(result.is_err());
+        assert_eq!(power_requests(&ch.writes), 1);
+        assert!(String::from_utf8_lossy(&ch.writes).contains("reset_to_edl"));
+    }
+}
+
+#[test]
 fn configure_confirms_nak_proposal_without_supported() {
     for skip in [false, true] {
         let mut ch = LoopingChannel::new(

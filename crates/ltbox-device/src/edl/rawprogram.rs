@@ -1010,6 +1010,7 @@ impl EdlSession {
                         image_path.display()
                     )));
                 }
+                super::refuse_sparse_image(&mut file, file_len, &label, &image_path)?;
                 if byte_offset > 0 {
                     file.seek(SeekFrom::Start(byte_offset))?;
                 }
@@ -1786,6 +1787,39 @@ mod tests {
                 &mut total,
             )
             .map(|steps| steps.len())
+    }
+
+    #[test]
+    fn transfer_rejects_same_size_sparse_replacement_before_program() {
+        let fw = TempFirmwareDir::new();
+        fw.write_bytes("raw.img", &[0; 1024]);
+        let doc = ltbox_core::xml::parse(
+            r#"<data><program label="boot" filename="raw.img" file_sector_offset="1" num_partition_sectors="1" physical_partition_number="0" start_sector="1"/></data>"#,
+        )
+        .unwrap();
+        let (mut session, commands) = fake_session(Some(gpt_header_sector()));
+        let mut steps = session
+            .plan_steps(
+                &fw.path().join("rawprogram0.xml"),
+                &doc,
+                RawprogramMode::Verbatim,
+                &[],
+                None,
+                &mut 0,
+            )
+            .unwrap();
+        let Step::Program(plan) = steps.pop().unwrap() else {
+            panic!("expected a program step");
+        };
+        let mut replacement = [0; 1024];
+        replacement[..4].copy_from_slice(&super::super::SPARSE_MAGIC);
+        fw.write_bytes("raw.img", &replacement);
+        let before = commands.lock().unwrap().len();
+        let err = session
+            .flash_program_node(plan, &mut || panic!("unexpected mutation"))
+            .unwrap_err();
+        assert!(err.to_string().contains("sparse"), "{err}");
+        assert_eq!(commands.lock().unwrap().len(), before);
     }
 
     #[test]
