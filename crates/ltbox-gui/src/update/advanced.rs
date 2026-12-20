@@ -11,8 +11,7 @@ impl App {
     /// Device a picker opened now is bound to.
     pub(crate) fn picker_origin(&self) -> PickerOrigin {
         PickerOrigin {
-            connection: self.device.connection,
-            serial: self.device.serial.clone(),
+            device: self.device.identity(),
             epoch: self.picker_epoch,
         }
     }

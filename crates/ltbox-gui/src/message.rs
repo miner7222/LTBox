@@ -9,12 +9,38 @@ use crate::{
     ThemeChoice, ThemeSeed, UnrootType, VerChoice, View,
 };
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DeviceIdentity {
+    pub(crate) connection: ConnectionStatus,
+    pub(crate) serial: String,
+}
+
+impl crate::DeviceSnapshot {
+    pub(crate) fn identity(&self) -> DeviceIdentity {
+        DeviceIdentity {
+            connection: self.connection,
+            serial: self.serial.clone(),
+        }
+    }
+}
+
+impl DeviceIdentity {
+    /// Whether a poll still shows the device this identity was taken from.
+    /// The connection must match. The serial is not compared in EDL, which
+    /// reports none reliably, or when this identity was stored without one.
+    pub(crate) fn matches_poll(&self, result: &DevicePollResult) -> bool {
+        self.connection == result.status
+            && (result.status == ConnectionStatus::Edl
+                || self.serial.is_empty()
+                || self.serial == result.serial)
+    }
+}
+
 /// Device a non-modal picker was opened for. A reply that arrives after the
 /// connection or serial changed is stale and must not act on the new device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PickerOrigin {
-    pub(crate) connection: ConnectionStatus,
-    pub(crate) serial: String,
+    pub(crate) device: DeviceIdentity,
     /// `App::picker_epoch` when the picker opened; any wizard reopen, rescan or
     /// device context change since then makes the reply stale.
     pub(crate) epoch: u64,

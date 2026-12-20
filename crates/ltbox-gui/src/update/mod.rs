@@ -498,8 +498,7 @@ impl App {
             && device_poll_gate::defers_message(self, &msg)
         {
             if self.queries.poll_deferred.is_empty() {
-                self.queries.poll_deferred_identity =
-                    Some((self.device.connection, self.device.serial.clone()));
+                self.queries.poll_deferred_identity = Some(self.device.identity());
             }
             self.queries.poll_deferred.push_back(msg);
             return Task::none();

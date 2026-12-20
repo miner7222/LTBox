@@ -1,7 +1,7 @@
 //! Session caches and request ownership for device polling and Lenovo lookups.
 use std::collections::{HashMap, VecDeque};
 
-use crate::{Message, QfilPopupState};
+use crate::{DeviceIdentity, Message, QfilPopupState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum LookupKind {
@@ -110,7 +110,7 @@ pub(crate) struct DeviceQueries {
     pub(crate) poll_deferred: VecDeque<Message>,
     /// Connection and serial shown when the first message of
     /// `poll_deferred` was queued; replay requires the device to still read so.
-    pub(crate) poll_deferred_identity: Option<(crate::ConnectionStatus, String)>,
+    pub(crate) poll_deferred_identity: Option<DeviceIdentity>,
     pub(crate) region_pending: Option<u64>,
     pub(crate) info_cache: HashMap<String, ltbox_core::lenovo_info::MachineInfo>,
     pub(crate) ota_cache: HashMap<(String, String), Option<ltbox_core::lenovo_ota::OtaUpdate>>,

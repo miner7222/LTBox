@@ -2729,8 +2729,10 @@ fn reboot_edl_loader_reply_is_dropped_once_the_device_left_edl() {
     // The origin still says Edl but the live connection no longer does.
     let mut app = App::default();
     let stale = PickerOrigin {
-        connection: ConnectionStatus::Edl,
-        serial: String::new(),
+        device: DeviceIdentity {
+            connection: ConnectionStatus::Edl,
+            serial: String::new(),
+        },
         epoch: app.picker_epoch,
     };
     let _ = app.update(reply(stale));

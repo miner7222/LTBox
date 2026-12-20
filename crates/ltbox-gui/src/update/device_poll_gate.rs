@@ -508,13 +508,8 @@ impl App {
         let apply = self.device_free_for_poll();
         // The snapshot merges partial polls and keeps the last serial, so the
         // result itself must name the device queued input was meant for.
-        if let (Some((connection, serial)), Some(result)) =
-            (&self.queries.poll_deferred_identity, &result)
-            && (result.status != *connection
-                // EDL reports no serial; the snapshot keeps the last one.
-                || (result.status != ConnectionStatus::Edl
-                    && !serial.is_empty()
-                    && result.serial != *serial))
+        if let (Some(identity), Some(result)) = (&self.queries.poll_deferred_identity, &result)
+            && !identity.matches_poll(result)
         {
             self.drop_queued_device_work();
         }
@@ -550,7 +545,7 @@ impl App {
         // mode and serial. EDL reports no serial, so two EDL devices of one
         // model remain indistinguishable here.
         if let Some(identity) = self.queries.poll_deferred_identity.take()
-            && identity != (self.device.connection, self.device.serial.clone())
+            && identity != self.device.identity()
         {
             self.drop_queued_device_work();
         }
@@ -569,8 +564,7 @@ impl App {
         // Input still waiting (a replayed message started another poll) was
         // checked against the device shown now.
         if !self.queries.poll_deferred.is_empty() {
-            self.queries.poll_deferred_identity =
-                Some((self.device.connection, self.device.serial.clone()));
+            self.queries.poll_deferred_identity = Some(self.device.identity());
         }
         Task::batch(tasks)
     }
@@ -661,6 +655,54 @@ mod tests {
             assert_eq!(
                 (defers_message(&app, &message), blocks_message(&message)),
                 (defer, block),
+                "{message:?}"
+            );
+        }
+
+        // At 70110250 each of these steps both deferred navigation during
+        // a poll and blocked it during a self-update.
+        type StepCase = (Message, fn(&mut App));
+        let cases: &[StepCase] = &[
+            (Flash(FlashMsg::FlashNext), |app| {
+                app.flash.set_step(FlashStep::Confirm)
+            }),
+            (Unroot(UnrootMsg::UnrootNext), |app| {
+                app.unroot.step = UnrootStep::Confirm
+            }),
+            (Sys(SysMsg::SysNext), |app| {
+                app.sysupdate.set_step(SysUpdateStep::Confirm)
+            }),
+            (DumpParts(DumpPartsMsg::DumpPartsNext), |app| {
+                app.dump_parts.step = DumpPartsStep::Loader
+            }),
+            (DumpParts(DumpPartsMsg::DumpPartsBack), |app| {
+                app.dump_parts.step = DumpPartsStep::Select
+            }),
+            (FlashPhys(FlashPhysMsg::FlashPhysNext), |app| {
+                app.flash_phys.step = FlashPhysStep::Confirm
+            }),
+            (SimpleFlash(SimpleFlashMsg::SimpleFlashNext), |app| {
+                app.simple_flash.step = SimpleFlashStep::Confirm
+            }),
+            (KonaBess(KonaBessMsg::KonaBessBack), |app| {
+                app.konabess.step = KonaBessStep::Table;
+                app.konabess.prepared = Some(KonaBessPrepared {
+                    work_dir: Default::default(),
+                    vendor_boot: Default::default(),
+                    vbmeta: Default::default(),
+                    backup_dir: Default::default(),
+                    slot_suffix: "_a".into(),
+                    probable_dtb_index: None,
+                    device_model: "TB323FU".into(),
+                });
+            }),
+        ];
+        for (message, set_step) in cases {
+            let mut app = App::default();
+            set_step(&mut app);
+            assert_eq!(
+                (defers_message(&app, message), blocks_message(message)),
+                (true, true),
                 "{message:?}"
             );
         }
