@@ -107,8 +107,9 @@ pub(crate) fn unroot_worker(
     // Slot resolution must succeed: unroot writes the root target + vbmeta_<slot> from the backup
     // folder, and defaulting to `_a` on a `_b` device would restore stale stock blobs to the wrong
     // slot and leave the active slot rooted.
-    let slot = ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
-        .map_err(|e| tr_args!("err_unroot_slot_resolve_failed", error = e))?;
+    let observation =
+        ltbox_device::controller::poll_active_slot_observed(std::time::Duration::from_secs(30))
+            .map_err(|e| tr_args!("err_unroot_slot_resolve_failed", error = e))?;
 
     // An explicit picker or remembered choice takes priority. Fall back to
     // scanning the backup folder only when no override was set, for users
@@ -128,6 +129,7 @@ pub(crate) fn unroot_worker(
     // The root image + vbmeta resolve through the static LUN map; GPT-by-name reads the slot's start
     // sector from the device. No rawprogram parse is needed; the loader's parent dir may hold no
     // firmware XML.
+    let slot = observation.slot.suffix();
     let root_image_label = format!("{base_part}{slot}");
     let vbm_label = backup
         .vbmeta_owner
@@ -159,8 +161,8 @@ pub(crate) fn unroot_worker(
     }
 
     live!("[Unroot] {}", phases.marker(2));
-    let expected =
-        transition_to_edl_for_slot(conn, &slot).inspect_err(|_| crate::reset_if_in_edl(&loader))?;
+    let expected = transition_to_edl_for_slot(conn, observation)
+        .inspect_err(|_| crate::reset_if_in_edl(&loader))?;
 
     live!("[Unroot] {}", phases.marker(3));
     let mut session = open_edl_session(&loader)?;
@@ -186,7 +188,7 @@ pub(crate) fn unroot_worker(
             match verify_against_device(
                 &mut session,
                 backup,
-                &slot,
+                observation.slot,
                 &root_image_path,
                 vbmeta_path.as_deref(),
             ) {
@@ -350,11 +352,12 @@ fn unroot_prep(
 fn verify_against_device(
     session: &mut ltbox_device::edl::EdlSession,
     backup: BackupContents,
-    slot: &str,
+    slot: ltbox_device::controller::Slot,
     root_image_path: &Path,
     vbmeta_path: Option<&Path>,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
     let base = backup.root_target.partition_base();
+    let slot = slot.suffix();
     let device_label = format!("{base}{slot}");
     let lun = ltbox_core::partition_lun::lun_for_partition(base)
         .ok_or_else(|| tr_args!("err_no_hardcoded_lun", partition = base))?;

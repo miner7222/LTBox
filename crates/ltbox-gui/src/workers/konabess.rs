@@ -6,6 +6,7 @@ use crate::{
     prepare_canoe_efisp, provision_canoe_efisp, transition_to_edl_for_slot,
 };
 use ltbox_core::{live, live_tr, tr_args};
+use ltbox_device::controller::{Slot, SlotObservation};
 use ltbox_patch::konabess::{GpuTable, KonaBessAvbOutput, KonaBessBuildStage, VendorBootDtbInfo};
 use std::path::{Path, PathBuf};
 
@@ -82,13 +83,13 @@ fn image_identity(fingerprint: Option<&str>, device_model: &str) -> ImageIdentit
 }
 
 trait KonaBessInspectionBackend {
-    fn resolve_active_slot(&mut self) -> Result<String, String>;
+    fn resolve_active_slot(&mut self) -> Result<SlotObservation, String>;
     fn resolve_probable_dtb_index(&mut self) -> Option<usize>;
-    fn enter_edl(&mut self, slot: &str) -> Result<(), String>;
+    fn enter_edl(&mut self, observation: SlotObservation) -> Result<(), String>;
     fn dump_partition(&mut self, partition: &str, destination: &Path) -> Result<(), String>;
     fn run_exploit_gate(
         &mut self,
-        slot_suffix: &str,
+        slot: Slot,
         vendor_boot: &Path,
         vbmeta: &Path,
         work_dir: &Path,
@@ -123,8 +124,8 @@ impl DeviceBackend<'_> {
 }
 
 impl KonaBessInspectionBackend for DeviceBackend<'_> {
-    fn resolve_active_slot(&mut self) -> Result<String, String> {
-        ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
+    fn resolve_active_slot(&mut self) -> Result<SlotObservation, String> {
+        ltbox_device::controller::poll_active_slot_observed(std::time::Duration::from_secs(30))
             .map_err(|error| error.to_string())
     }
 
@@ -137,8 +138,8 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
             .ok()
     }
 
-    fn enter_edl(&mut self, slot: &str) -> Result<(), String> {
-        let expected = transition_to_edl_for_slot(self.conn, slot)?;
+    fn enter_edl(&mut self, observation: SlotObservation) -> Result<(), String> {
+        let expected = transition_to_edl_for_slot(self.conn, observation)?;
         self.session = Some(open_edl_session(self.loader)?);
         let session = self.session()?;
         crate::verify_edl_slot(expected, || session.active_slot_suffix())
@@ -159,7 +160,7 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
 
     fn run_exploit_gate(
         &mut self,
-        slot_suffix: &str,
+        slot: Slot,
         vendor_boot: &Path,
         vbmeta: &Path,
         work_dir: &Path,
@@ -192,7 +193,7 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
                 let efi_dir = work_dir.join("efisp_gbl");
                 let staged = prepare_canoe_efisp(
                     self.session()?,
-                    slot_suffix,
+                    slot.suffix(),
                     Some(vendor_boot),
                     work_dir,
                     &efi_dir,
@@ -267,13 +268,14 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
 
     // This probe is intentionally the first device operation. EDL cannot
     // report an active Android slot, and failure must not fall back to `_a`.
-    let slot_suffix = backend.resolve_active_slot()?;
+    let observation = backend.resolve_active_slot()?;
     // Upstream KonaBess uses this Android-only property as a selection hint.
     // Missing or malformed values are normal and must not block inspection.
     let probable_dtb_index = backend.resolve_probable_dtb_index();
-    backend.enter_edl(&slot_suffix)?;
+    backend.enter_edl(observation)?;
 
     live!("[KonaBess] {}", phases.marker(2));
+    let slot_suffix = observation.slot.suffix();
     let vendor_boot_partition = format!("vendor_boot{slot_suffix}");
     let vbmeta_partition = format!("vbmeta{slot_suffix}");
     let vendor_boot = paths.work_dir.join("vendor_boot.img");
@@ -283,7 +285,7 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
 
     // Gate only after both source images exist. GBL-route models (TB323FU) take the shared efisp
     // path; every other model resolves vbmeta through KEY_MAP and permits an absent key as unsigned.
-    backend.run_exploit_gate(&slot_suffix, &vendor_boot, &vbmeta, &paths.work_dir)?;
+    backend.run_exploit_gate(observation.slot, &vendor_boot, &vbmeta, &paths.work_dir)?;
 
     live!("[KonaBess] {}", phases.marker(3));
     let candidates = backend.inspect_gpu_candidates(&vendor_boot)?;
@@ -302,7 +304,7 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
         "konabess",
         &paths.device_model,
         fingerprint.as_deref(),
-        Some(&slot_suffix),
+        Some(slot_suffix),
     ) {
         live_tr!("Backup", "log_backup_manifest_failed", error = error);
     }
@@ -313,7 +315,7 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
             vendor_boot,
             vbmeta,
             backup_dir,
-            slot_suffix,
+            slot_suffix: slot_suffix.to_owned(),
             probable_dtb_index,
             device_model: paths.device_model.clone(),
         },
@@ -694,9 +696,12 @@ mod tests {
     }
 
     impl KonaBessInspectionBackend for FakeBackend {
-        fn resolve_active_slot(&mut self) -> Result<String, String> {
+        fn resolve_active_slot(&mut self) -> Result<SlotObservation, String> {
             self.events.push("slot".into());
-            Ok("_b".into())
+            Ok(SlotObservation {
+                slot: Slot::B,
+                source: ltbox_device::controller::SlotSource::Fastboot,
+            })
         }
 
         fn resolve_probable_dtb_index(&mut self) -> Option<usize> {
@@ -704,8 +709,8 @@ mod tests {
             self.probable_dtb_index
         }
 
-        fn enter_edl(&mut self, slot: &str) -> Result<(), String> {
-            assert_eq!(slot, "_b");
+        fn enter_edl(&mut self, observation: SlotObservation) -> Result<(), String> {
+            assert_eq!(observation.slot, Slot::B);
             self.events.push("edl".into());
             Ok(())
         }
@@ -717,7 +722,7 @@ mod tests {
 
         fn run_exploit_gate(
             &mut self,
-            _slot_suffix: &str,
+            _slot: Slot,
             _vendor_boot: &Path,
             _vbmeta: &Path,
             _work_dir: &Path,

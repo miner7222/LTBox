@@ -373,8 +373,8 @@ pub(crate) fn root_worker(
     // Slot detection must succeed: root flashes the resolved target + vbmeta_<slot>, and defaulting
     // to `_a` would write the wrong slot on a `_b` device. Poll ADB + Fastboot up to 30 s; on failure
     // the helper's diagnostic names the transport that last failed and what to do.
-    let slot_suffix =
-        ltbox_device::controller::poll_active_slot(std::time::Duration::from_secs(30))
+    let observation =
+        ltbox_device::controller::poll_active_slot_observed(std::time::Duration::from_secs(30))
             .map_err(|e| e.to_string())?;
     // The kernel version probe (KSU LKM) needs an ADB shell and runs only when ADB is usable, so
     // the Fastboot-resolved-slot path doesn't wait 30 s for a shell that won't come.
@@ -411,6 +411,7 @@ pub(crate) fn root_worker(
         return Err(tr("err_ksu_lkm_kernel_version_required"));
     }
 
+    let slot_suffix = observation.slot.suffix();
     let mut manager_cfg = RootPipelineConfig {
         local_ksu,
         family: pipe_family,
@@ -422,7 +423,7 @@ pub(crate) fn root_worker(
         work_dir: work_dir.clone(),
         output_dir: output_dir.clone(),
         loader: loader.clone(),
-        slot_suffix: slot_suffix.clone(),
+        slot_suffix: slot_suffix.to_owned(),
         preinit_device,
         kernel_version: kernel_version.clone(),
         kernel_gki_branch: kernel_gki_branch.clone(),
@@ -498,7 +499,7 @@ pub(crate) fn root_worker(
     // A failed slot check leaves Android running. Only attempt EDL
     // recovery once the transition has succeeded.
     live!("[Root] {}", phases.marker(3));
-    let expected = transition_to_edl_for_slot(conn, &slot_suffix)
+    let expected = transition_to_edl_for_slot(conn, observation)
         .inspect_err(|_| crate::reset_if_in_edl(&loader))?;
     let device_phase_result: std::result::Result<(), String> =
         (|| -> std::result::Result<(), String> {
@@ -658,7 +659,7 @@ pub(crate) fn root_worker(
                 if uses_gbl {
                     let efi_dir = ltbox_core::app_paths::work_dir_for("root_efisp");
                     root_efisp_efi =
-                        prepare_canoe_efisp(&mut session, &slot_suffix, None, &work_dir, &efi_dir)?;
+                        prepare_canoe_efisp(&mut session, slot_suffix, None, &work_dir, &efi_dir)?;
                 }
                 // Stock-image safety net for Unroot, captured before the irreversible patch + flash. A copy
                 // failure aborts the run. A fresh directory per root operation means no earlier backup is
@@ -699,7 +700,7 @@ pub(crate) fn root_worker(
                     "root",
                     device_model,
                     Some(root_image_fingerprint.as_str()).filter(|fp| !fp.is_empty()),
-                    Some(slot_suffix.as_str()),
+                    Some(slot_suffix),
                 ) {
                     live_tr!("Backup", "log_backup_manifest_failed", error = error);
                 }

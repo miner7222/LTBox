@@ -4,6 +4,7 @@
 use crate::{ConnectionStatus, EdlEntryAction, edl_entry_action};
 use ltbox_core::tr_args;
 use ltbox_device::adb::AdbError;
+use ltbox_device::controller::{Slot, SlotObservation};
 use ltbox_device::fastboot::FastbootError;
 use ltbox_device::selection::{DeviceMode, UsbSelectionError};
 
@@ -161,17 +162,19 @@ pub(crate) fn wait_for_manual_edl(tag: &str) -> Result<(), ()> {
     wait_for_edl_ready(tag)
 }
 
-fn verify_slot(expected: &str, observed: Option<&str>) -> Result<(), String> {
-    match observed {
-        Some(slot @ ("_a" | "_b")) if slot == expected => Ok(()),
+fn verify_slot(expected: Slot, observed: Option<&str>) -> Result<(), String> {
+    let Some(raw) = observed else {
+        return Err(ltbox_core::i18n::tr("slot_err_adb_empty"));
+    };
+    match Slot::from_suffix(raw) {
+        Some(slot) if slot == expected => Ok(()),
         // A failed pending slot fell back while Android booted.
-        Some(slot @ ("_a" | "_b")) => Err(tr_args!(
+        Some(slot) => Err(tr_args!(
             "err_edl_slot_mismatch",
-            expected = expected,
-            actual = slot
+            expected = expected.suffix(),
+            actual = slot.suffix()
         )),
-        Some(slot) => Err(tr_args!("slot_err_adb_unexpected", slot = slot)),
-        None => Err(ltbox_core::i18n::tr("slot_err_adb_empty")),
+        None => Err(tr_args!("slot_err_adb_unexpected", slot = raw)),
     }
 }
 
@@ -180,35 +183,35 @@ fn verify_slot(expected: &str, observed: Option<&str>) -> Result<(), String> {
 fn slot_entry(
     conn: ConnectionStatus,
     live: ConnectionStatus,
-    slot: &str,
-) -> (EdlEntryAction, Option<&str>) {
+    slot: Slot,
+) -> (EdlEntryAction, Option<Slot>) {
     let expected =
         (conn == ConnectionStatus::Fastboot || live == ConnectionStatus::Fastboot).then_some(slot);
     (edl_entry_action(live), expected)
 }
 
 pub(crate) fn verify_edl_slot(
-    expected: Option<&str>,
+    expected: Option<Slot>,
     read: impl FnOnce() -> Result<Option<&'static str>, ltbox_device::edl::EdlError>,
 ) -> Result<(), String> {
     let Some(expected) = expected else {
         return Ok(());
     };
     let error = match read() {
-        Ok(Some(actual)) if actual == expected => return Ok(()),
+        Ok(Some(actual)) if Slot::from_suffix(actual) == Some(expected) => return Ok(()),
         Ok(Some(actual)) => tr_args!(
             "err_edl_slot_mismatch",
-            expected = expected,
+            expected = expected.suffix(),
             actual = actual
         ),
         Ok(None) => tr_args!(
             "err_edl_slot_unconfirmed",
-            expected = expected,
+            expected = expected.suffix(),
             error = "boot_a/boot_b ACTIVE"
         ),
         Err(error) => tr_args!(
             "err_edl_slot_unconfirmed",
-            expected = expected,
+            expected = expected.suffix(),
             error = edl_error_detail(&error)
         ),
     };
@@ -229,7 +232,7 @@ pub(crate) fn reset_if_in_edl(loader: &std::path::Path) {
 fn reboot_adb_to_edl(
     tag: &str,
     mgr: &mut ltbox_device::adb::AdbManager,
-    expected: Option<&str>,
+    expected: Option<Slot>,
     verified: &mut bool,
 ) -> Result<(), ()> {
     // The command echo (`adb reboot edl`) is suppressed; the user only sees the outcome (waiting /
@@ -317,7 +320,7 @@ fn reboot_adb_to_edl(
 
 fn fastboot_reboot_then_adb_edl(
     tag: &str,
-    expected: Option<&str>,
+    expected: Option<Slot>,
     verified: &mut bool,
 ) -> Result<(), ()> {
     // The device boots into the OS so ADB comes up for the following `adb reboot edl`. `oem edl` is
@@ -391,15 +394,17 @@ fn fastboot_reboot_then_adb_edl(
 
 pub(crate) fn transition_to_edl_for_slot(
     conn: ConnectionStatus,
-    slot: &str,
-) -> Result<Option<&str>, String> {
+    observation: SlotObservation,
+) -> Result<Option<Slot>, String> {
     ltbox_device::selection::ensure_unambiguous_target().map_err(|e| {
         let error = tr_args!("log_operation_error", error = e.to_string());
         ltbox_core::live!("[EDL] {error}");
         e.to_string()
     })?;
     let live = crate::probe_connection_for_edl().unwrap_or(conn);
-    let (action, expected) = slot_entry(conn, live, slot);
+    // Carry the probe source for future diagnostics. Only the starting and live
+    // connections determine whether Fastboot slot confirmation is required.
+    let (action, expected) = slot_entry(conn, live, observation.slot);
     let mut verified = false;
     ensure_edl_inner(action, "EDL", expected, &mut verified)
         .map_err(|()| ltbox_core::i18n::tr("err_edl_transition_failed"))?;
@@ -407,7 +412,7 @@ pub(crate) fn transition_to_edl_for_slot(
 }
 
 /// Only a slot the ADB hop did not confirm is left for the GPT check in EDL.
-fn slot_left_for_edl(expected: Option<&str>, verified_on_adb: bool) -> Option<&str> {
+fn slot_left_for_edl(expected: Option<Slot>, verified_on_adb: bool) -> Option<Slot> {
     expected.filter(|_| !verified_on_adb)
 }
 
@@ -418,7 +423,7 @@ pub(crate) fn ensure_edl(conn: ConnectionStatus, tag: &str) -> Result<(), ()> {
 fn ensure_edl_inner(
     action: EdlEntryAction,
     tag: &str,
-    expected: Option<&str>,
+    expected: Option<Slot>,
     verified: &mut bool,
 ) -> Result<(), ()> {
     if let Err(error) = ltbox_device::selection::ensure_unambiguous_target() {
@@ -443,19 +448,19 @@ fn ensure_edl_inner(
 
 #[test]
 fn fastboot_slot_requires_matching_adb_evidence() {
-    assert!(verify_slot("_b", Some("_b")).is_ok());
-    assert!(verify_slot("_a", Some("_a")).is_ok());
-    assert!(verify_slot("_b", Some("_a")).is_err());
-    assert!(verify_slot("_a", Some("_b")).is_err());
-    assert!(verify_slot("_b", None).is_err());
+    assert!(verify_slot(Slot::B, Some("_b")).is_ok());
+    assert!(verify_slot(Slot::A, Some("_a")).is_ok());
+    assert!(verify_slot(Slot::B, Some("_a")).is_err());
+    assert!(verify_slot(Slot::A, Some("_b")).is_err());
+    assert!(verify_slot(Slot::B, None).is_err());
 }
 
 #[test]
 fn adb_confirmed_slot_skips_the_gpt_check() {
-    assert_eq!(slot_left_for_edl(Some("_b"), true), None);
-    assert_eq!(slot_left_for_edl(Some("_b"), false), Some("_b"));
+    assert_eq!(slot_left_for_edl(Some(Slot::B), true), None);
+    assert_eq!(slot_left_for_edl(Some(Slot::B), false), Some(Slot::B));
     assert_eq!(slot_left_for_edl(None, false), None);
-    assert!(verify_slot("_b", Some("_a")).unwrap_err().contains("_a"));
+    assert!(verify_slot(Slot::B, Some("_a")).unwrap_err().contains("_a"));
 }
 
 #[test]
@@ -468,8 +473,8 @@ fn fastboot_manual_entry_retains_slot_for_gpt_check() {
         (ConnectionStatus::Edl, EdlEntryAction::AlreadyEdl),
     ] {
         assert_eq!(
-            slot_entry(ConnectionStatus::Fastboot, live, "_b"),
-            (action, Some("_b"))
+            slot_entry(ConnectionStatus::Fastboot, live, Slot::B),
+            (action, Some(Slot::B))
         );
     }
 }
@@ -482,10 +487,10 @@ fn edl_slot_guard_stops_before_dump_without_matching_evidence() {
         Err(ltbox_device::edl::EdlError::PortNotFound),
     ] {
         let mut dumped = false;
-        let result = verify_edl_slot(Some("_b"), || observed).map(|()| dumped = true);
+        let result = verify_edl_slot(Some(Slot::B), || observed).map(|()| dumped = true);
         assert!(result.is_err());
         assert!(!dumped);
     }
-    assert!(verify_edl_slot(Some("_b"), || Ok(Some("_b"))).is_ok());
+    assert!(verify_edl_slot(Some(Slot::B), || Ok(Some("_b"))).is_ok());
     assert!(verify_edl_slot(None, || panic!("ADB start needs no GPT probe")).is_ok());
 }
