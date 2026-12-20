@@ -226,6 +226,8 @@ pub fn extract_image_avb_info(image_path: &Path) -> Result<AvbImageInfo> {
                 hash_algorithm,
                 partition_name: pn,
                 salt: s,
+                flags: hash_flags,
+                digest,
                 ..
             } => {
                 hash_descriptor_count += 1;
@@ -235,6 +237,18 @@ pub fn extract_image_avb_info(image_path: &Path) -> Result<AvbImageInfo> {
                 if partition_name.is_none() {
                     partition_name = Some(pn.clone());
                     salt = Some(s.clone());
+                }
+                // A re-added footer cannot keep these: a persistent digest lives in
+                // device storage the patched payload no longer matches, and
+                // DO_NOT_USE_AB changes which partition libavb verifies. Refuse
+                // them rather than silently clear them.
+                // libavb AVB_HASH_DESCRIPTOR_FLAGS_DO_NOT_USE_AB.
+                if *hash_flags & 1 != 0 {
+                    unreproducible_descriptor_kinds.push("Hash with DO_NOT_USE_AB".to_string());
+                }
+                if digest.is_empty() {
+                    unreproducible_descriptor_kinds
+                        .push("Hash with a persistent digest".to_string());
                 }
             }
             avbtool_rs::info::DescriptorInfo::Hashtree {
@@ -900,6 +914,47 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn refooter_refuses_hash_descriptor_ab_flag_and_persistent_digest() {
+        for (do_not_use_ab, persistent) in [(true, false), (false, true), (true, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let stock = temp.path().join("stock.img");
+            let output = temp.path().join("output.img");
+            fs::write(&stock, vec![0x41; 4096]).unwrap();
+            avbtool_rs::footer::add_hash_footer(
+                &stock,
+                &avbtool_rs::footer::HashFooterArgs {
+                    partition_size: Some(128 * 1024),
+                    dynamic_partition_size: false,
+                    partition_name: "vendor_boot".to_string(),
+                    hash_algorithm: "sha256".to_string(),
+                    salt: Some(vec![0x11, 0x22]),
+                    chain_partitions: Vec::new(),
+                    algorithm_name: "NONE".to_string(),
+                    key_spec: None,
+                    public_key_metadata: None,
+                    rollback_index: 0,
+                    flags: 0,
+                    rollback_index_location: 0,
+                    properties: Vec::new(),
+                    kernel_cmdlines: Vec::new(),
+                    include_descriptors_from_images: Vec::new(),
+                    release_string: None,
+                    append_to_release_string: None,
+                    output_vbmeta_image: None,
+                    do_not_append_vbmeta_image: false,
+                    use_persistent_digest: persistent,
+                    do_not_use_ab,
+                },
+            )
+            .unwrap();
+            let info = extract_image_avb_info(&stock).unwrap();
+            fs::write(&output, vec![0x42; 4096]).unwrap();
+            let error = add_hash_footer(&output, &info, None, None).unwrap_err();
+            assert!(error.to_string().contains("Hash with"), "{error}");
+        }
     }
 
     #[test]
