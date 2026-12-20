@@ -42,6 +42,18 @@ fn format_exec_duration(duration: std::time::Duration) -> String {
     }
 }
 
+/// Label key and role of the Confirm step's start button. Disable and Enable
+/// OTA undo each other, so they read as a normal action named after itself;
+/// Boot Recovery rewrites vendor_boot and keeps the destructive Start.
+fn sysupdate_start_button(action: Option<SysUpdateAction>) -> (&'static str, WizardPrimaryRole) {
+    match action {
+        Some(action @ (SysUpdateAction::Disable | SysUpdateAction::Enable)) => {
+            (action.label_key(), WizardPrimaryRole::Primary)
+        }
+        Some(SysUpdateAction::Rescue) | None => ("btn_start", WizardPrimaryRole::Destructive),
+    }
+}
+
 impl App {
     pub(crate) fn view_sysupdate_wizard(&self) -> Element<'_, Message> {
         // Log popup overlay for the exec card's "Show log" button.
@@ -79,17 +91,13 @@ impl App {
         // The exec step has no nav row.
         let nav = if !is_exec {
             let is_start = self.sysupdate.is_on_confirm_step();
-            let label_owned = if is_start {
-                self.t("btn_start").to_string()
+            let (label_key, primary_role) = if is_start {
+                sysupdate_start_button(self.sysupdate.action)
             } else {
-                self.t("btn_next").to_string()
+                ("btn_next", WizardPrimaryRole::Primary)
             };
+            let label_owned = self.t(label_key).to_string();
             let can = self.sysupdate_nav_can();
-            let primary_role = if is_start {
-                WizardPrimaryRole::Destructive
-            } else {
-                WizardPrimaryRole::Primary
-            };
             wizard_nav(
                 WizardLeadingAction::back_if(self.sysupdate.step() != SysUpdateStep::Action),
                 &label_owned,
@@ -763,7 +771,24 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{cumulative_flash_percent, current_partition_size};
+    use super::{cumulative_flash_percent, current_partition_size, sysupdate_start_button};
+    use crate::{SysUpdateAction, WizardPrimaryRole};
+
+    #[test]
+    fn ota_toggles_start_as_primary_named_actions_and_rescue_stays_destructive() {
+        assert_eq!(
+            sysupdate_start_button(Some(SysUpdateAction::Disable)),
+            ("sysupdate_disable", WizardPrimaryRole::Primary)
+        );
+        assert_eq!(
+            sysupdate_start_button(Some(SysUpdateAction::Enable)),
+            ("sysupdate_enable", WizardPrimaryRole::Primary)
+        );
+        assert_eq!(
+            sysupdate_start_button(Some(SysUpdateAction::Rescue)),
+            ("btn_start", WizardPrimaryRole::Destructive)
+        );
+    }
 
     #[test]
     fn overall_flash_percent_uses_operation_bytes_not_current_partition() {
