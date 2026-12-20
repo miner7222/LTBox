@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image} の署名鍵を選択：公開鍵 {sha1} → 内蔵鍵 {key}",
   "log_avb_unsigned_skip_key": "{image} の署名鍵を省略（署名なし）",
   "log_avb_vbmeta_chained_untouched": "vbmeta が {partition} をチェーン参照しているため、イメージのフッターが基準です — vbmeta は変更しません",
-  "log_avb_vbmeta_unsigned_copied": "署名のない純正 {image} をコピー → {path}（アルゴリズム：NONE）",
   "log_backup_manifest_failed": "バックアップ情報の保存に失敗：{error}",
   "log_driver_udev_current": "udev ルールは更新済み",
   "log_driver_udev_installed": "udev ルールのインストール完了",

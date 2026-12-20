@@ -823,14 +823,26 @@ pub fn build_patched_artifacts(
                     );
                 }
                 None => {
-                    // Unsigned vbmeta is copied as is; a stale Hash/Hashtree
-                    // descriptor is fine because NONE-algorithm vbmeta is not verified.
-                    fs::copy(&vbmeta_src, &final_vbmeta)?;
+                    // Unsigned parents still need current payload descriptors.
+                    // The owner was chosen for its descriptor, so a copy would be a bug.
+                    if !avb::rebuild_unsigned_owner(
+                        &final_vbmeta,
+                        &vbmeta_src,
+                        &final_root_image,
+                        cfg.root_image_target.partition_base(),
+                    )? {
+                        return Err(LtboxError::Avb(format!(
+                            "{owner_name} does not describe {}",
+                            cfg.root_image_target.partition_base()
+                        )));
+                    }
                     live_tr!(
                         "AVB",
-                        "log_avb_vbmeta_unsigned_copied",
+                        "log_avb_rebuilt_vbmeta_from_partition_image",
                         image = owner_name,
-                        path = final_vbmeta.display()
+                        root_image = stock_filename,
+                        path = final_vbmeta.display(),
+                        key = "NONE"
                     );
                 }
             }

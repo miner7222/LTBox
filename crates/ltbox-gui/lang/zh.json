@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image} 签名密钥：公钥 {sha1} → 内置密钥 {key}",
   "log_avb_unsigned_skip_key": "跳过 {image} 签名密钥（未签名）",
   "log_avb_vbmeta_chained_untouched": "vbmeta 以链分区方式引用 {partition}，因此以镜像尾部为准——vbmeta 保持不变",
-  "log_avb_vbmeta_unsigned_copied": "未签名的原厂 {image} 已复制 → {path}（算法：NONE）",
   "log_backup_manifest_failed": "备份信息保存失败：{error}",
   "log_driver_udev_current": "udev 规则已是最新",
   "log_driver_udev_installed": "udev 规则安装完成",

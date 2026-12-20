@@ -499,7 +499,6 @@ pub(crate) fn flash_worker(
                 fw_dir,
                 &output_dir,
                 target,
-                &ltbox_patch::region::RegionPatternSet::default(),
                 None,
             ) {
                 Ok(ltbox_patch::region::RegionAvbBuild::Built(output)) => {
@@ -1076,7 +1075,6 @@ pub(crate) fn flash_worker(
                         fw_dir,
                         &region_dir,
                         device_region.to_region_target(),
-                        &ltbox_patch::region::RegionPatternSet::default(),
                         Some("testkey_rsa4096"),
                     ) {
                         Ok(ltbox_patch::region::RegionAvbBuild::Built(output)) => {

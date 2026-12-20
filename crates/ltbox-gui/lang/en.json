@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image}: public key {sha1} → bundled key {key}",
   "log_avb_unsigned_skip_key": "Signing key skipped: {image} is unsigned",
   "log_avb_vbmeta_chained_untouched": "vbmeta chains {partition}, so the image footer is authoritative — vbmeta left untouched",
-  "log_avb_vbmeta_unsigned_copied": "Unsigned {image} preserved → {path} (algorithm: NONE)",
   "log_backup_manifest_failed": "Backup metadata could not be saved: {error}",
   "log_driver_udev_current": "udev rules are already up to date",
   "log_driver_udev_installed": "udev rules installed",

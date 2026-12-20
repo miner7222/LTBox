@@ -1,4 +1,4 @@
-//! Region patching — binary pattern replacement for PRC↔ROW conversion.
+//! Region patching — DTB property edits for PRC↔ROW conversion.
 //!
 //! Patches vendor_boot.img and the proinfo channel field. Country codes live in
 //! [`crate::country`].
@@ -82,77 +82,295 @@ pub enum RegionTarget {
     Row,
 }
 
-/// Detect a firmware's region from the `product_region` node in its vendor_boot
-/// device-tree. Some models (e.g. TB323FU) have no `_PRC`/`_ROW` token in the
-/// AVB fingerprint, but the DTB has a `product_region` node whose properties
-/// carry a `PRC` / `ROW` value. The node is laid out as
-/// `FDT_BEGIN_NODE "product_region\0"` (padded) followed by `FDT_PROP` entries
-/// (`token, len, nameoff, value`); this walks them and returns the first
-/// `PRC` / `ROW` value. The same string in the strings block is not followed by
-/// an `FDT_PROP` token and is skipped. Returns `None` when absent or unreadable.
-pub fn detect_product_region(vendor_boot_path: &Path) -> Option<RegionTarget> {
-    const FDT_PROP: u32 = 0x0000_0003;
-    let data = fs::read(vendor_boot_path).ok()?;
-    let name = b"product_region\0";
-    let be32 = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-    let mut from = 0usize;
-    while let Some(rel) = find_subslice(&data[from..], name) {
-        let node_name_start = from + rel;
-        // Walk the node's FDT_PROP entries from just past the (4-aligned) name.
-        let mut pos = (node_name_start + name.len() + 3) & !3;
-        for _ in 0..16 {
-            if pos + 8 > data.len() || be32(&data[pos..]) != FDT_PROP {
-                break; // END_NODE / nested BEGIN_NODE / strings block -> stop
-            }
-            let len = be32(&data[pos + 4..]) as usize;
-            let value_start = pos + 12; // token + len + nameoff
-            if value_start + len > data.len() {
-                break;
-            }
-            let value = &data[value_start..value_start + len];
-            match value.split(|&b| b == 0).next().unwrap_or(value) {
-                b"PRC" => return Some(RegionTarget::Prc),
-                b"ROW" => return Some(RegionTarget::Row),
-                _ => {}
-            }
-            pos = (value_start + len + 3) & !3;
-        }
-        from = node_name_start + name.len();
-    }
-    None
-}
-
-/// First offset of `needle` in `haystack`, if present.
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return None;
-    }
-    haystack.windows(needle.len()).position(|w| w == needle)
-}
-
-/// Vendor-boot region markers. `prc_patterns` are applied when the target is
-/// ROW (PRC -> ROW); `row_patterns` are applied when the target is PRC
-/// (ROW -> PRC).
-#[derive(Debug, Clone)]
-pub struct RegionPatternSet {
-    pub prc_patterns: Vec<(Vec<u8>, Vec<u8>)>,
-    pub row_patterns: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-impl Default for RegionPatternSet {
-    fn default() -> Self {
-        let prc_dot = b".PRC".to_vec();
-        let prc_i = b"IPRC".to_vec();
-        let row_dot = b".ROW".to_vec();
-        let row_i = b"IROW".to_vec();
-        Self {
-            prc_patterns: vec![
-                (prc_dot.clone(), row_dot.clone()),
-                (prc_i.clone(), row_i.clone()),
-            ],
-            row_patterns: vec![(row_dot, prc_dot), (row_i, prc_i)],
+impl RegionTarget {
+    fn parse(value: &[u8]) -> Option<Self> {
+        match value {
+            b"PRC\0" => Some(Self::Prc),
+            b"ROW\0" => Some(Self::Row),
+            _ => None,
         }
     }
+
+    fn bytes(self) -> &'static [u8; 4] {
+        match self {
+            Self::Prc => b"PRC\0",
+            Self::Row => b"ROW\0",
+        }
+    }
+}
+
+#[derive(Default)]
+struct Regions {
+    values: Vec<(usize, RegionTarget)>,
+    product: Option<RegionTarget>,
+}
+
+impl Regions {
+    fn detected(&self) -> DetectedRegion {
+        match (
+            self.values.iter().any(|v| v.1 == RegionTarget::Prc),
+            self.values.iter().any(|v| v.1 == RegionTarget::Row),
+        ) {
+            (true, false) => DetectedRegion::Prc,
+            (false, true) => DetectedRegion::Row,
+            (true, true) => DetectedRegion::Mixed,
+            (false, false) => DetectedRegion::Unknown,
+        }
+    }
+}
+
+fn invalid() -> LtboxError {
+    LtboxError::Patch("Invalid vendor_boot layout or flattened device tree".into())
+}
+
+fn word(data: &[u8], offset: usize) -> Result<[u8; 4]> {
+    data.get(offset..)
+        .and_then(|tail| tail.first_chunk())
+        .copied()
+        .ok_or_else(invalid)
+}
+
+fn dtb_section(data: &[u8]) -> Result<std::ops::Range<usize>> {
+    let field = |offset| word(data, offset).map(|bytes| u32::from_le_bytes(bytes) as usize);
+    let version = field(8)?;
+    let page = field(12)?;
+    let header = field(2096)?;
+    if !data.starts_with(b"VNDRBOOT")
+        || version < 3
+        || !page.is_power_of_two()
+        || header < if version == 3 { 2112 } else { 2128 }
+        || header > page
+    {
+        return Err(invalid());
+    }
+    let advance = |start: usize, size: usize| {
+        start
+            .checked_add(size)
+            .and_then(|end| end.checked_next_multiple_of(page))
+            .ok_or_else(invalid)
+    };
+    let start = advance(page, field(24)?)?;
+    let size = field(2100)?;
+    let mut end = advance(start, size)?;
+    if version >= 4 {
+        end = advance(advance(end, field(2112)?)?, field(2124)?)?;
+    }
+    if size == 0 || end > data.len() {
+        return Err(invalid());
+    }
+    Ok(start..start + size)
+}
+
+fn c_string(bytes: &[u8]) -> Result<&[u8]> {
+    let end = bytes.iter().position(|&b| b == 0).ok_or_else(invalid)?;
+    Ok(&bytes[..end])
+}
+
+fn scan_tree(tree: &[u8], base: usize, result: &mut Regions) -> Result<()> {
+    let field = |offset| word(tree, offset).map(|bytes| u32::from_be_bytes(bytes) as usize);
+    // Version 17 is the only layout whose header carries size_dt_struct.
+    if field(20)? < 17 || field(24)? > 17 {
+        return Err(invalid());
+    }
+    let start = field(8)?;
+    let names = field(12)?;
+    let structure = tree
+        .get(start..)
+        .and_then(|tail| tail.get(..field(36).ok()?))
+        .ok_or_else(invalid)?;
+    let strings = tree
+        .get(names..)
+        .and_then(|tail| tail.get(..field(32).ok()?))
+        .ok_or_else(invalid)?;
+    if start < 40 || start + structure.len() > names {
+        return Err(invalid());
+    }
+    let mut cursor = 0;
+    let mut depth = 0usize;
+    let mut product = false;
+    let mut root = false;
+    // All padding is relative to this structure, even when the preceding DTB has odd size.
+    loop {
+        let token = u32::from_be_bytes(word(structure, cursor)?);
+        cursor += 4;
+        match token {
+            1 => {
+                let name = c_string(&structure[cursor..])?;
+                if depth == 0 {
+                    if root || !name.is_empty() {
+                        return Err(invalid());
+                    }
+                    root = true;
+                } else if depth == 1 {
+                    product = name == b"product_region";
+                }
+                depth += 1;
+                cursor = (cursor + name.len() + 1).next_multiple_of(4);
+            }
+            2 => depth = depth.checked_sub(1).ok_or_else(invalid)?,
+            3 if depth > 0 => {
+                let len = u32::from_be_bytes(word(structure, cursor)?) as usize;
+                let nameoff = u32::from_be_bytes(word(structure, cursor + 4)?) as usize;
+                let name = c_string(strings.get(nameoff..).ok_or_else(invalid)?)?;
+                cursor += 8;
+                let value = structure[cursor..].get(..len).ok_or_else(invalid)?;
+                if let Some(region) = RegionTarget::parse(value) {
+                    if depth == 1 && name == b"region_country" {
+                        result.values.push((base + start + cursor, region));
+                    } else if depth == 2 && product && name == b"build_region" {
+                        result.product.get_or_insert(region);
+                    }
+                }
+                cursor = (cursor + len).next_multiple_of(4);
+            }
+            4 => {}
+            9 if root && depth == 0 && structure[cursor..].iter().all(|&b| b == 0) => return Ok(()),
+            _ => return Err(invalid()),
+        }
+    }
+}
+
+fn scan(data: &[u8]) -> Result<Regions> {
+    let section = dtb_section(data)?;
+    let mut result = Regions::default();
+    let mut base = section.start;
+    while base < section.end {
+        let tail = &data[base..section.end];
+        let size = u32::from_be_bytes(word(tail, 4)?) as usize;
+        if !tail.starts_with(&0xd00dfeedu32.to_be_bytes()) || size < 40 {
+            return Err(invalid());
+        }
+        scan_tree(tail.get(..size).ok_or_else(invalid)?, base, &mut result)?;
+        base += size;
+    }
+    Ok(result)
+}
+
+/// Read the detection-only /product_region/build_region property.
+/// `Ok(None)` means a valid vendor_boot without the property; an unreadable or
+/// malformed image is an error, never "no marker".
+pub fn detect_product_region(vendor_boot_path: &Path) -> Result<Option<RegionTarget>> {
+    let data = fs::read(vendor_boot_path).map_err(|e| {
+        LtboxError::Patch(format!("Cannot read {}: {e}", vendor_boot_path.display()))
+    })?;
+    Ok(scan(&data)?.product)
+}
+
+struct VendorBoot {
+    data: Vec<u8>,
+    info: AvbImageInfo,
+    size: usize,
+    regions: Regions,
+}
+
+impl VendorBoot {
+    fn read(path: &Path) -> Result<Self> {
+        let (info, size) = avb::vendor_boot_info(path)?;
+        let data = fs::read(path)
+            .map_err(|e| LtboxError::Patch(format!("Cannot read {}: {e}", path.display())))?;
+        let size = usize::try_from(size).map_err(|_| invalid())?;
+        let footer_start = data
+            .len()
+            .checked_sub(avbtool_rs::parser::AVB_FOOTER_SIZE as usize)
+            .ok_or_else(invalid)?;
+        let footer = avbtool_rs::parser::AvbFooter::from_reader(&data[footer_start..])
+            .map_err(|e| LtboxError::Avb(format!("Invalid vendor_boot footer: {e}")))?;
+        if data.len() as u64 != info.partition_size
+            || footer.original_image_size != size as u64
+            || footer.original_image_size > footer.vbmeta_offset
+            || footer
+                .vbmeta_offset
+                .checked_add(footer.vbmeta_size)
+                .is_none_or(|end| end > footer_start as u64)
+        {
+            return Err(invalid());
+        }
+        let regions = scan(&data[..size])?;
+        Ok(Self {
+            data,
+            info,
+            size,
+            regions,
+        })
+    }
+
+    fn patch(&self, output: &Path, target: RegionTarget) -> Result<usize> {
+        if self.regions.values.is_empty() {
+            return Err(LtboxError::Patch(
+                "vendor_boot has no region_country property to convert".into(),
+            ));
+        }
+        let mut patched = self.data.clone();
+        let mut count = 0;
+        for &(offset, old) in &self.regions.values {
+            if old != target {
+                patched[offset..offset + 4].copy_from_slice(target.bytes());
+                count += 1;
+            }
+        }
+        let mut cursor = 0;
+        let mut expected = 0;
+        for &(offset, old) in &self.regions.values {
+            if old != target {
+                if patched[cursor..offset] != self.data[cursor..offset]
+                    || &patched[offset..offset + 4] != target.bytes()
+                {
+                    return Err(LtboxError::Patch(
+                        "Unexpected vendor_boot region edit".into(),
+                    ));
+                }
+                cursor = offset + 4;
+                expected += 1;
+            }
+        }
+        let after = scan(&patched[..self.size])?;
+        if patched[cursor..] != self.data[cursor..]
+            || count != expected
+            || after.values.len() != self.regions.values.len()
+            || !after.detected().matches_target(target)
+        {
+            return Err(LtboxError::Patch(
+                "vendor_boot region verification failed".into(),
+            ));
+        }
+        fs::write(output, patched)
+            .map_err(|e| LtboxError::Patch(format!("Cannot write {}: {e}", output.display())))?;
+        Ok(count)
+    }
+}
+
+/// Re-read a converted, re-footered `output` and prove that its payload differs
+/// from `source` only inside the source's region values and now reads `target`.
+pub fn verify_converted_vendor_boot(
+    source: &Path,
+    output: &Path,
+    target: RegionTarget,
+) -> Result<()> {
+    let before = VendorBoot::read(source)?;
+    let after = VendorBoot::read(output)?;
+    let failed = || LtboxError::Patch("converted vendor_boot verification failed".into());
+    if after.size != before.size || after.regions.values.len() != before.regions.values.len() {
+        return Err(failed());
+    }
+    let mut cursor = 0;
+    for &(offset, _) in &before.regions.values {
+        if after.data[cursor..offset] != before.data[cursor..offset] {
+            return Err(failed());
+        }
+        cursor = offset + 4;
+    }
+    if after.data[cursor..after.size] != before.data[cursor..before.size]
+        || !after.regions.detected().matches_target(target)
+    {
+        return Err(failed());
+    }
+    Ok(())
+}
+
+/// Inspect root region_country properties and return the number of recognized values.
+pub fn detect_vendor_boot_region(path: &Path) -> Result<(DetectedRegion, usize)> {
+    let image = VendorBoot::read(path)?;
+    Ok((image.regions.detected(), image.regions.values.len()))
 }
 
 /// Region markers currently present in `vendor_boot.img`.
@@ -211,14 +429,12 @@ pub fn build_region_converted_avb_images(
     firmware_dir: &Path,
     output_dir: &Path,
     target: RegionTarget,
-    patterns: &RegionPatternSet,
     key_override: Option<&str>,
 ) -> Result<RegionAvbBuild> {
     build_region_converted_avb_images_with_progress(
         firmware_dir,
         output_dir,
         target,
-        patterns,
         key_override,
         |_| {},
     )
@@ -229,7 +445,6 @@ pub fn build_region_converted_avb_images_with_progress(
     firmware_dir: &Path,
     output_dir: &Path,
     target: RegionTarget,
-    patterns: &RegionPatternSet,
     key_override: Option<&str>,
     mut on_stage: impl FnMut(RegionBuildStage),
 ) -> Result<RegionAvbBuild> {
@@ -264,10 +479,8 @@ pub fn build_region_converted_avb_images_with_progress(
     }
 
     on_stage(RegionBuildStage::Inspect);
-    let vendor_boot_data = fs::read(&vendor_boot_src).map_err(|e| {
-        LtboxError::Patch(format!("Cannot read {}: {e}", vendor_boot_src.display()))
-    })?;
-    let source_region = detect_region_in_data(&vendor_boot_data, patterns);
+    let image = VendorBoot::read(&vendor_boot_src)?;
+    let source_region = image.regions.detected();
     info!("Region source={source_region:?}, target={target:?}");
     if source_region.matches_target(target) {
         info!("Source already matches target; output folder left empty");
@@ -279,24 +492,17 @@ pub fn build_region_converted_avb_images_with_progress(
 
     on_stage(RegionBuildStage::PatchVendorBoot);
     let vendor_boot_out = output_dir.join("vendor_boot.img");
-    let replacement_count = patch_vendor_boot(
-        &vendor_boot_src,
-        &vendor_boot_out,
-        target,
-        &patterns.prc_patterns,
-        &patterns.row_patterns,
-    )?;
-    info!("Region replacements: {replacement_count}");
-    if replacement_count == 0 {
-        let _ = fs::remove_file(&vendor_boot_out);
+    if image.regions.values.is_empty() {
         return Err(LtboxError::Patch(format!(
             "No region patterns were replaced in {} (source={source_region:?}, target={target:?})",
             vendor_boot_src.display()
         )));
     }
 
-    let vendor_boot_info = avb::extract_image_avb_info(&vendor_boot_src)?;
-    avb::add_hash_footer(&vendor_boot_out, &vendor_boot_info, None, None)?;
+    let replacement_count = image.patch(&vendor_boot_out, target)?;
+    info!("Region replacements: {replacement_count}");
+    avb::add_hash_footer(&vendor_boot_out, &image.info, None, None)?;
+    verify_converted_vendor_boot(&vendor_boot_src, &vendor_boot_out, target)?;
     info!(
         "Added AVB hash footer to vendor_boot: {}",
         vendor_boot_out.display()
@@ -315,30 +521,29 @@ pub fn build_region_converted_avb_images_with_progress(
                 LtboxError::Avb(key_map::unresolved_signing_key_error("vbmeta.img", &key))
             })?,
     };
-    match resolved {
-        Some(key_spec) => {
-            // An override key may differ in size from the source vbmeta's, so take
-            // the algorithm from it; avbtool rejects a key/algorithm mismatch.
+    let signing = match resolved {
+        Some(key) => {
+            // The override may use a different key size from the stock key.
             let algorithm = match key_override {
                 Some(spec) => avb::algorithm_for_key_spec(spec).ok_or_else(|| {
                     LtboxError::Avb(format!("unknown AVB algorithm for key override {spec}"))
                 })?,
-                None => vbmeta_info.algorithm.clone(),
+                None => vbmeta_info.algorithm,
             };
-            avb::rebuild_vbmeta_with_partition_descriptors(
-                &vbmeta_out,
-                &vbmeta_src,
-                &[vendor_boot_out.as_path()],
-                key_spec,
-                Some(algorithm.as_str()),
-            )?;
-            info!("Refreshed vbmeta descriptors: {}", vbmeta_out.display());
+            Some((key, algorithm))
         }
-        None => {
-            fs::copy(&vbmeta_src, &vbmeta_out)?;
-            info!("vbmeta is unsigned; copied stock blob");
-        }
-    }
+        None => None,
+    };
+    rebuild_region_vbmeta(
+        &vbmeta_out,
+        &vbmeta_src,
+        &vendor_boot_out,
+        &image.info,
+        signing
+            .as_ref()
+            .map(|(key, algorithm)| (*key, algorithm.as_str())),
+    )?;
+    info!("Refreshed vbmeta descriptors: {}", vbmeta_out.display());
 
     Ok(RegionAvbBuild::Built(RegionAvbOutput {
         vendor_boot: vendor_boot_out,
@@ -349,56 +554,75 @@ pub fn build_region_converted_avb_images_with_progress(
     }))
 }
 
-/// Patch vendor_boot.img for region conversion.
-/// Returns the number of pattern replacements made.
-pub fn patch_vendor_boot(
-    input: &Path,
+/// Rebuild the parent and check its descriptor against the actual payload, including slot dumps.
+pub fn rebuild_region_vbmeta(
     output: &Path,
-    target: RegionTarget,
-    prc_patterns: &[(Vec<u8>, Vec<u8>)],
-    row_patterns: &[(Vec<u8>, Vec<u8>)],
-) -> Result<usize> {
-    let mut data = fs::read(input)
-        .map_err(|e| LtboxError::Patch(format!("Cannot read {}: {e}", input.display())))?;
+    source: &Path,
+    vendor_boot: &Path,
+    original: &AvbImageInfo,
+    signing: Option<(&str, &str)>,
+) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, BufReader, Read};
 
-    let replacements: &[(Vec<u8>, Vec<u8>)] = match target {
-        RegionTarget::Row => prc_patterns,
-        RegionTarget::Prc => row_patterns,
-    };
+    let (_, size) = avb::vendor_boot_info(vendor_boot)?;
+    if Some(size) != original.original_image_size {
+        return Err(LtboxError::Avb(
+            "vendor_boot original image size changed".into(),
+        ));
+    }
+    if let Some((key, algorithm)) = signing {
+        avb::rebuild_vbmeta_with_partition_descriptors(
+            output,
+            source,
+            &[vendor_boot],
+            key,
+            Some(algorithm),
+        )?;
+    } else if !avb::rebuild_unsigned_owner(output, source, vendor_boot, "vendor_boot")? {
+        // An unsigned parent without a vendor_boot descriptor pins nothing to check.
+        info!("Unsigned vbmeta has no vendor_boot descriptor; copied as is");
+        return Ok(());
+    }
 
-    let mut total_count = 0;
-    for (from, to) in replacements {
-        let count = replace_in_place(&mut data, from, to)?;
-        if count > 0 {
-            info!("Replacing pattern {} ({count} occurrences)", hex_str(from));
-            total_count += count;
+    // The upstream verifier looks up vendor_boot.img by name, which could
+    // verify a different file for a slot-specific rescue dump.
+    let descriptor = avb::hash_descriptor(output, "vendor_boot")?;
+    if descriptor == avb::hash_descriptor(vendor_boot, "vendor_boot")?
+        && let avbtool_rs::info::DescriptorInfo::Hash {
+            image_size,
+            hash_algorithm,
+            salt,
+            digest,
+            ..
+        } = descriptor
+        && image_size == size
+        && hash_algorithm == "sha256"
+    {
+        let mut hash = Sha256::new();
+        hash.update(salt);
+        let mut payload = BufReader::new(fs::File::open(vendor_boot)?).take(size);
+        loop {
+            let chunk = payload.fill_buf()?;
+            let len = chunk.len();
+            if len == 0 {
+                break;
+            }
+            hash.update(chunk);
+            payload.consume(len);
+        }
+        if payload.limit() == 0 && hash.finalize()[..] == digest {
+            return Ok(());
         }
     }
-
-    fs::write(output, &data)
-        .map_err(|e| LtboxError::Patch(format!("Cannot write {}: {e}", output.display())))?;
-
-    Ok(total_count)
+    Err(LtboxError::Avb(
+        "Rebuilt vendor_boot hash descriptor mismatch".into(),
+    ))
 }
 
-fn detect_region_in_data(data: &[u8], patterns: &RegionPatternSet) -> DetectedRegion {
-    let prc_count: usize = patterns
-        .prc_patterns
-        .iter()
-        .map(|(from, _)| count_occurrences(data, from))
-        .sum();
-    let row_count: usize = patterns
-        .row_patterns
-        .iter()
-        .map(|(from, _)| count_occurrences(data, from))
-        .sum();
-
-    match (prc_count > 0, row_count > 0) {
-        (true, false) => DetectedRegion::Prc,
-        (false, true) => DetectedRegion::Row,
-        (true, true) => DetectedRegion::Mixed,
-        (false, false) => DetectedRegion::Unknown,
-    }
+/// Patch root region_country values, retaining the old footer until the caller rebuilds it.
+pub fn patch_vendor_boot(input: &Path, output: &Path, target: RegionTarget) -> Result<usize> {
+    VendorBoot::read(input)?.patch(output, target)
 }
 
 /// Replace the Xiaoxin Pro 13 / Idea Tab Pro Gen 2 `proinfo` channel field
@@ -456,52 +680,6 @@ pub fn patch_proinfo_channel(input: &Path, output: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
-    if needle.is_empty() || needle.len() > haystack.len() {
-        return 0;
-    }
-    haystack
-        .windows(needle.len())
-        .filter(|w| *w == needle)
-        .count()
-}
-
-/// In-place same-length pattern substitution; returns the replacement count.
-///
-/// Mutates `data` and counts matches in one pass per pattern.
-///
-/// Unequal lengths would shift every following byte and break the image's AVB
-/// digests, so they are refused with an error (not a panic, which would take
-/// down the GUI thread over a user-edited `config.json`).
-fn replace_in_place(data: &mut [u8], from: &[u8], to: &[u8]) -> Result<usize> {
-    if from.len() != to.len() {
-        return Err(LtboxError::Patch(format!(
-            "region pattern length mismatch: from={} to={}",
-            from.len(),
-            to.len()
-        )));
-    }
-    if from.is_empty() || from.len() > data.len() {
-        return Ok(0);
-    }
-    let mut count = 0;
-    let mut pos = 0;
-    while pos + from.len() <= data.len() {
-        if &data[pos..pos + from.len()] == from {
-            data[pos..pos + from.len()].copy_from_slice(to);
-            pos += from.len();
-            count += 1;
-        } else {
-            pos += 1;
-        }
-    }
-    Ok(count)
-}
-
-fn hex_str(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02X}")).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,86 +728,212 @@ mod tests {
         );
     }
 
-    #[test]
-    fn replace_in_place_works() {
-        let mut data = b"hello.PRC.world.PRC.end".to_vec();
-        let n = replace_in_place(&mut data, b".PRC", b".ROW").unwrap();
-        assert_eq!(n, 2);
-        assert_eq!(&data, b"hello.ROW.world.ROW.end");
-    }
-
-    #[test]
-    fn detect_product_region_reads_dtb_marker() {
-        // Mimic the FDT layout: `product_region` name, FDT_PROP header
-        // (token, len, nameoff), then the "PRC\0" / "ROW\0" value.
-        let build = |value: &[u8]| -> Vec<u8> {
-            let mut v = b"product_region\0\0".to_vec();
-            v.extend_from_slice(&[0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0x26, 0xb7]);
-            v.extend_from_slice(value);
-            v
+    fn tree(value: &[u8; 4], product: bool) -> Vec<u8> {
+        let strings = b"region_country\0unrelated\0build_region\0";
+        let mut structure = vec![];
+        let words = |v: &mut Vec<u8>, fields: &[u32]| {
+            v.extend(fields.iter().flat_map(|x| x.to_be_bytes()));
         };
-        let dir = std::env::temp_dir().join(format!("ltbox_region_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        words(&mut structure, &[1, 0, 3, 4, 0]);
+        structure.extend(value);
+        words(&mut structure, &[3, 4, 15]);
+        structure.extend(b"PRC\0");
+        if product {
+            words(&mut structure, &[1]);
+            structure.extend(b"product_region\0\0");
+            words(&mut structure, &[3, 4, 25]);
+            structure.extend(value);
+            words(&mut structure, &[3, 4, 0]);
+            structure.extend(b"PRC\0");
+            words(&mut structure, &[2]);
+        }
+        words(&mut structure, &[2, 9]);
+        let mut tree = vec![];
+        let names = 56 + structure.len() as u32;
+        words(
+            &mut tree,
+            &[
+                0xd00dfeed,
+                names + strings.len() as u32,
+                56,
+                names,
+                40,
+                17,
+                16,
+                0,
+                strings.len() as u32,
+                structure.len() as u32,
+            ],
+        );
+        tree.resize(56, 0);
+        tree.extend(structure);
+        tree.extend(strings);
+        tree
+    }
 
-        let prc = dir.join("vb_prc.img");
-        std::fs::write(&prc, build(b"PRC\0")).unwrap();
-        assert_eq!(detect_product_region(&prc), Some(RegionTarget::Prc));
+    fn raw(first: &[u8; 4], second: &[u8; 4]) -> Vec<u8> {
+        let mut dtbs = tree(first, false);
+        assert_ne!(dtbs.len() % 4, 0);
+        dtbs.extend(tree(second, true));
+        let ramdisk = b".PRC IPRC PRC\0";
+        let mut data = vec![0; 12288];
+        data[..8].copy_from_slice(b"VNDRBOOT");
+        for (offset, value) in [
+            (8, 4u32),
+            (12, 4096),
+            (24, ramdisk.len() as u32),
+            (2096, 2128),
+            (2100, dtbs.len() as u32),
+        ] {
+            data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        data[4096..4096 + ramdisk.len()].copy_from_slice(ramdisk);
+        data[8192..8192 + dtbs.len()].copy_from_slice(&dtbs);
+        data
+    }
 
-        let row = dir.join("vb_row.img");
-        std::fs::write(&row, build(b"ROW\0")).unwrap();
-        assert_eq!(detect_product_region(&row), Some(RegionTarget::Row));
-
-        // A strings-block-only `product_region` (no adjacent value) -> None.
-        let none = dir.join("vb_none.img");
-        std::fs::write(&none, b"product_region\0model\0compatible\0").unwrap();
-        assert_eq!(detect_product_region(&none), None);
-
-        let _ = std::fs::remove_dir_all(&dir);
+    fn fixture(path: &Path, partition: &str, first: &[u8; 4], second: &[u8; 4]) {
+        fs::write(path, raw(first, second)).unwrap();
+        avbtool_rs::footer::add_hash_footer(
+            path,
+            &avbtool_rs::footer::HashFooterArgs {
+                partition_size: Some(128 * 1024),
+                dynamic_partition_size: false,
+                partition_name: partition.into(),
+                hash_algorithm: "sha256".into(),
+                salt: Some(vec![0x11, 0x22]),
+                chain_partitions: Vec::new(),
+                algorithm_name: "NONE".to_string(),
+                key_spec: None,
+                public_key_metadata: None,
+                rollback_index: 7,
+                flags: 0,
+                rollback_index_location: 3,
+                properties: vec![avbtool_rs::builder::PropertySpec {
+                    key: "com.android.build.vendor_boot.os_version".to_string(),
+                    value: b".PRC IPRC PRC\0".to_vec(),
+                }],
+                kernel_cmdlines: Vec::new(),
+                include_descriptors_from_images: Vec::new(),
+                release_string: None,
+                append_to_release_string: None,
+                output_vbmeta_image: None,
+                do_not_append_vbmeta_image: false,
+                use_persistent_digest: false,
+                do_not_use_ab: false,
+            },
+        )
+        .unwrap();
     }
 
     #[test]
-    fn replace_in_place_rejects_length_mismatch() {
-        let mut data = b"hello.PRC.end".to_vec();
-        let err = replace_in_place(&mut data, b".PRC", b".RO").unwrap_err();
-        let msg = format!("{err}");
-        assert!(msg.contains("length mismatch"), "unexpected: {msg}");
+    fn only_root_properties_change_even_in_unaligned_trees() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("vendor_boot.img");
+        let out = temp.path().join("patched.img");
+        fixture(&path, "vendor_boot", b"PRC\0", b"PRC\0");
+        assert_eq!(
+            detect_product_region(&path).unwrap(),
+            Some(RegionTarget::Prc)
+        );
+        let mut expected = fs::read(&path).unwrap();
+        for start in [8192, 8192 + tree(b"PRC\0", false).len()] {
+            expected[start + 76..start + 80].copy_from_slice(b"ROW\0");
+        }
+        assert_eq!(
+            patch_vendor_boot(&path, &out, RegionTarget::Row).unwrap(),
+            2
+        );
+        assert!(fs::read(&out).unwrap() == expected);
+        assert_eq!(
+            detect_vendor_boot_region(&out).unwrap(),
+            (DetectedRegion::Row, 2)
+        );
+        assert_eq!(
+            detect_product_region(&out).unwrap(),
+            Some(RegionTarget::Prc)
+        );
+        fixture(&path, "vendor_boot", b"PRC\0", b"ROW\0");
+        assert_eq!(
+            detect_product_region(&path).unwrap(),
+            Some(RegionTarget::Row)
+        );
+        assert_eq!(
+            detect_vendor_boot_region(&path).unwrap(),
+            (DetectedRegion::Mixed, 2)
+        );
+        assert_eq!(
+            patch_vendor_boot(&path, &out, RegionTarget::Prc).unwrap(),
+            1
+        );
     }
 
     #[test]
-    fn count_occurrences_works() {
-        assert_eq!(count_occurrences(b"AABBAABB", b"BB"), 2);
-        assert_eq!(count_occurrences(b"AAAA", b"BB"), 0);
+    fn rejects_wrong_partition_missing_footer_and_absent_or_malformed_properties() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("vendor_boot.img");
+        let out = temp.path().join("patched.img");
+        let patch = || patch_vendor_boot(&path, &out, RegionTarget::Row);
+        fs::write(&path, raw(b"PRC\0", b"PRC\0")).unwrap();
+        assert!(patch().is_err());
+        fixture(&path, "boot", b"PRC\0", b"PRC\0");
+        assert!(patch().is_err());
+        fixture(&path, "vendor_boot", b"PRCX", b"XXX\0");
+        assert_eq!(
+            detect_vendor_boot_region(&path).unwrap(),
+            (DetectedRegion::Unknown, 0)
+        );
+        assert!(patch().is_err());
+        assert_eq!(detect_product_region(&path).unwrap(), None);
+        fixture(&path, "vendor_boot", b"PRC\0", b"PRC\0");
+        let mut data = fs::read(&path).unwrap();
+        let size = u32::from_le_bytes(data[2100..2104].try_into().unwrap());
+        data[2100..2104].copy_from_slice(&(size + 1).to_le_bytes());
+        fs::write(&path, data).unwrap();
+        assert!(patch().is_err());
+        assert!(!out.exists());
     }
 
     #[test]
-    fn default_patterns_detect_region() {
-        let patterns = RegionPatternSet::default();
+    fn unsigned_parent_tracks_the_new_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor_boot.img");
+        let parent = dir.path().join("vbmeta.img");
+        fixture(&path, "vendor_boot", b"PRC\0", b"PRC\0");
+        fs::write(&parent, avbtool_rs::image::load_vbmeta_blob(&path).unwrap()).unwrap();
+        let result = build_region_converted_avb_images(
+            dir.path(),
+            &dir.path().join("out"),
+            RegionTarget::Row,
+            None,
+        )
+        .unwrap();
+        let RegionAvbBuild::Built(output) = result else {
+            panic!("expected converted image")
+        };
+        assert_eq!(output.replacement_count, 2);
         assert_eq!(
-            detect_region_in_data(b"abc IPRC def", &patterns),
-            DetectedRegion::Prc
+            avb::extract_image_avb_info(&output.vbmeta)
+                .unwrap()
+                .algorithm,
+            "NONE"
         );
-        assert_eq!(
-            detect_region_in_data(b"abc IROW def", &patterns),
-            DetectedRegion::Row
+        assert_ne!(
+            avb::hash_descriptor(&parent, "vendor_boot").unwrap(),
+            avb::hash_descriptor(&output.vbmeta, "vendor_boot").unwrap()
         );
-        assert_eq!(
-            detect_region_in_data(b".PRC and .ROW", &patterns),
-            DetectedRegion::Mixed
-        );
-        assert_eq!(
-            detect_region_in_data(b"no marker", &patterns),
-            DetectedRegion::Unknown
-        );
+        avb::verify_root_backup(&output.vendor_boot, Some(&output.vbmeta), "vendor_boot").unwrap();
     }
 
     #[test]
     fn region_build_progress_stops_after_inspection_when_target_matches() {
         let firmware = tempfile::tempdir().unwrap();
-        fs::write(
-            firmware.path().join("vendor_boot.img"),
-            b"header IROW footer",
-        )
-        .unwrap();
+        fixture(
+            &firmware.path().join("vendor_boot.img"),
+            "vendor_boot",
+            b"ROW\0",
+            b"ROW\0",
+        );
         fs::write(firmware.path().join("vbmeta.img"), b"unused for no-op").unwrap();
         let output = tempfile::tempdir().unwrap();
         let mut stages = Vec::new();
@@ -638,7 +942,6 @@ mod tests {
             firmware.path(),
             output.path(),
             RegionTarget::Row,
-            &RegionPatternSet::default(),
             None,
             |stage| stages.push(stage),
         )
@@ -706,9 +1009,7 @@ mod tests {
             return;
         }
 
-        let patterns = RegionPatternSet::default();
-        let data = fs::read(&vendor_boot_src).unwrap();
-        if detect_region_in_data(&data, &patterns) != DetectedRegion::Row {
+        if detect_vendor_boot_region(&vendor_boot_src).unwrap().0 != DetectedRegion::Row {
             return;
         }
 
@@ -717,14 +1018,8 @@ mod tests {
         fs::create_dir_all(&output_dir).unwrap();
         fs::write(output_dir.join("vendor_boot.patched.img"), b"stale").unwrap();
 
-        let built = build_region_converted_avb_images(
-            &dir,
-            &output_dir,
-            RegionTarget::Prc,
-            &patterns,
-            None,
-        )
-        .unwrap();
+        let built =
+            build_region_converted_avb_images(&dir, &output_dir, RegionTarget::Prc, None).unwrap();
 
         let RegionAvbBuild::Built(output) = built else {
             panic!("ROW firmware should build a PRC output pair");

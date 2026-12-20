@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image} 서명 키 선택: 공개 키 {sha1} → 내장 키 {key}",
   "log_avb_unsigned_skip_key": "{image} 서명 키 생략 (서명 없음)",
   "log_avb_vbmeta_chained_untouched": "vbmeta가 {partition} 파티션을 체인으로 참조하므로 이미지 푸터를 기준으로 사용하고 vbmeta는 그대로 둡니다.",
-  "log_avb_vbmeta_unsigned_copied": "서명 없는 순정 {image} 복사 완료 → {path} (알고리즘: NONE)",
   "log_backup_manifest_failed": "백업 메타데이터 저장 실패: {error}",
   "log_driver_udev_current": "udev 규칙이 이미 최신 상태",
   "log_driver_udev_installed": "udev 규칙 설치 완료",

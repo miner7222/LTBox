@@ -40,22 +40,19 @@ fn read_efisp_is_empty(path: &std::path::Path) -> Result<bool, String> {
     Ok(efisp_is_empty(&data))
 }
 
-/// Select the vendor_boot region's GBL, defaulting to PRC when no marker exists
-/// (as on TB324ZC). Missing, unreadable and empty images still fail.
+/// Select the vendor_boot region's GBL, defaulting to PRC when a valid image has
+/// no marker (as on TB324ZC). Missing, unreadable or malformed images fail.
 pub(crate) fn efisp_suffix_for_vendor_boot(
     path: &std::path::Path,
     arb: bool,
 ) -> Result<&'static str, String> {
     use ltbox_patch::region::RegionTarget;
     match ltbox_patch::region::detect_product_region(path) {
-        Some(RegionTarget::Prc) => Ok(efisp_asset_suffix(true, arb)),
-        Some(RegionTarget::Row) => Ok(efisp_asset_suffix(false, arb)),
-        None => {
-            if std::fs::read(path).is_ok_and(|data| !data.is_empty()) {
-                Ok(efisp_asset_suffix(true, arb))
-            } else {
-                Err(tr_args!("err_efisp_region_unknown", path = path.display()))
-            }
+        Ok(Some(RegionTarget::Prc)) | Ok(None) => Ok(efisp_asset_suffix(true, arb)),
+        Ok(Some(RegionTarget::Row)) => Ok(efisp_asset_suffix(false, arb)),
+        Err(e) => {
+            tracing::warn!("vendor_boot region unreadable: {e}");
+            Err(tr_args!("err_efisp_region_unknown", path = path.display()))
         }
     }
 }
@@ -585,25 +582,55 @@ mod provisioning_tests {
         for arb in [false, true] {
             assert!(efisp_suffix_for_vendor_boot(&path, arb).is_err());
         }
+        // Bytes that are not a vendor_boot are an error, never a PRC default.
         for data in [b"no region marker".as_slice(), b"product_region\0model\0"] {
             std::fs::write(&path, data).unwrap();
-            assert_eq!(
-                efisp_suffix_for_vendor_boot(&path, false).unwrap(),
-                "_prc.efi"
-            );
-            assert_eq!(
-                efisp_suffix_for_vendor_boot(&path, true).unwrap(),
-                "_prc_arb.efi"
-            );
+            for arb in [false, true] {
+                assert!(efisp_suffix_for_vendor_boot(&path, arb).is_err());
+            }
         }
         // Minimal product_region FDT property layout accepted by the detector.
         for (region, stock, arb) in [
             (b"PRC\0", "_prc.efi", "_prc_arb.efi"),
             (b"ROW\0", "_row.efi", "_row_arb.efi"),
         ] {
-            let mut data = b"product_region\0\0".to_vec();
-            data.extend_from_slice(&[0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0x26, 0xb7]);
-            data.extend_from_slice(region);
+            let mut data = vec![0; 8192];
+            data[..8].copy_from_slice(b"VNDRBOOT");
+            for (offset, value) in [(8, 4u32), (12, 4096), (2096, 2128), (2100, 125)] {
+                data[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+            let mut tree = Vec::new();
+            for word in [
+                0xd00dfeedu32,
+                125,
+                56,
+                112,
+                40,
+                17,
+                16,
+                0,
+                13,
+                56,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                1,
+            ] {
+                tree.extend(word.to_be_bytes());
+            }
+            tree.extend(b"product_region\0\0");
+            for word in [3u32, 4, 0] {
+                tree.extend(word.to_be_bytes());
+            }
+            tree.extend(region);
+            for word in [2u32, 2, 9] {
+                tree.extend(word.to_be_bytes());
+            }
+            tree.extend(b"build_region\0");
+            data[4096..4096 + tree.len()].copy_from_slice(&tree);
             std::fs::write(&path, data).unwrap();
             assert_eq!(efisp_suffix_for_vendor_boot(&path, false).unwrap(), stock);
             assert_eq!(efisp_suffix_for_vendor_boot(&path, true).unwrap(), arb);

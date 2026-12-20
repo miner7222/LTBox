@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image}: khóa công khai {sha1} → khóa đi kèm {key}",
   "log_avb_unsigned_skip_key": "Bỏ qua khóa ký: {image} chưa được ký",
   "log_avb_vbmeta_chained_untouched": "vbmeta trỏ chuỗi tới {partition} nên footer của image là căn cứ — giữ nguyên vbmeta",
-  "log_avb_vbmeta_unsigned_copied": "Giữ nguyên {image} chưa ký → {path} (thuật toán: NONE)",
   "log_backup_manifest_failed": "Không lưu được metadata sao lưu: {error}",
   "log_driver_udev_current": "Quy tắc udev đã là bản mới nhất",
   "log_driver_udev_installed": "Đã cài quy tắc udev",

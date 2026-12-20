@@ -810,7 +810,6 @@
   "log_avb_signing_key": "Ключ подписи {image}: открытый ключ {sha1} → встроенный ключ {key}",
   "log_avb_unsigned_skip_key": "Ключ подписи не нужен: {image} без подписи",
   "log_avb_vbmeta_chained_untouched": "vbmeta связывает {partition} по цепочке, поэтому определяющим является футер образа — vbmeta не изменяется",
-  "log_avb_vbmeta_unsigned_copied": "Стоковый {image} без подписи скопирован → {path} (алгоритм: NONE)",
   "log_backup_manifest_failed": "Не удалось сохранить сведения о резервной копии: {error}",
   "log_driver_udev_current": "Правила udev уже актуальны",
   "log_driver_udev_installed": "Правила udev установлены",

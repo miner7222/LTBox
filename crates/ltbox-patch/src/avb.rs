@@ -284,6 +284,23 @@ pub fn extract_image_avb_info(image_path: &Path) -> Result<AvbImageInfo> {
     })
 }
 
+pub(crate) fn vendor_boot_info(path: &Path) -> Result<(AvbImageInfo, u64)> {
+    let info = extract_image_avb_info(path)?;
+    let size = info
+        .original_image_size
+        .ok_or_else(|| LtboxError::Avb(format!("{} has no appended AVB footer", path.display())))?;
+    if info.hash_descriptor_count != 1
+        || info.partition_name.as_deref() != Some("vendor_boot")
+        || !info.unreproducible_descriptor_kinds.is_empty()
+    {
+        return Err(LtboxError::Avb(format!(
+            "{} must contain exactly one vendor_boot Hash descriptor and only optional properties",
+            path.display()
+        )));
+    }
+    Ok((info, size))
+}
+
 /// A chain partition descriptor a vbmeta declares: the partition name and
 /// whether it is flagged `DO_NOT_USE_AB` (AVB verifies the unsuffixed name, so
 /// the image is flashed to `<name>` rather than `<name>_a`).
@@ -487,6 +504,43 @@ pub fn rebuild_root_vbmeta_owner(
     partition: &str,
     key: &str,
 ) -> Result<()> {
+    rebuild_hash_owner(output, original, root_image, partition, Some(key))
+}
+
+/// Refresh `partition`'s Hash descriptor in an unsigned (NONE) parent vbmeta.
+/// A parent that does not describe `partition` pins nothing about it and is
+/// copied as is; returns `false` in that case, `true` after a rebuild.
+pub(crate) fn rebuild_unsigned_owner(
+    output: &Path,
+    original: &Path,
+    image: &Path,
+    partition: &str,
+) -> Result<bool> {
+    let before = avbtool_rs::image::inspect_avb_image(original)
+        .map_err(|error| LtboxError::Avb(error.to_string()))?;
+    let describes = before.descriptors.iter().any(|descriptor| {
+        matches!(descriptor, avbtool_rs::info::DescriptorInfo::Hash { partition_name, .. } if partition_name == partition)
+    });
+    if !describes {
+        if before.algorithm_name != "NONE" || before.public_key_sha1.is_some() {
+            return Err(LtboxError::Avb(
+                "Refusing to drop a vbmeta signature".into(),
+            ));
+        }
+        std::fs::copy(original, output)?;
+        return Ok(false);
+    }
+    rebuild_hash_owner(output, original, image, partition, None)?;
+    Ok(true)
+}
+
+fn rebuild_hash_owner(
+    output: &Path,
+    original: &Path,
+    root_image: &Path,
+    partition: &str,
+    key: Option<&str>,
+) -> Result<()> {
     let before = avbtool_rs::image::inspect_avb_image(original)
         .map_err(|error| LtboxError::Avb(error.to_string()))?;
     // Both sides must carry exactly one hash, not a first-match approximation.
@@ -499,13 +553,44 @@ pub fn rebuild_root_vbmeta_owner(
             *descriptor = replacement.clone();
         }
     }
-    rebuild_vbmeta_with_partition_descriptors(
-        output,
-        original,
-        &[root_image],
-        key,
-        Some(&before.algorithm_name),
-    )?;
+    if let Some(key) = key {
+        rebuild_vbmeta_with_partition_descriptors(
+            output,
+            original,
+            &[root_image],
+            key,
+            Some(&before.algorithm_name),
+        )?;
+    } else {
+        if before.algorithm_name != "NONE" || before.public_key_sha1.is_some() {
+            return Err(LtboxError::Avb(
+                "Refusing to drop a vbmeta signature".into(),
+            ));
+        }
+        let blob = avbtool_rs::image::load_vbmeta_blob(original)
+            .map_err(|e| LtboxError::Avb(e.to_string()))?;
+        let metadata = avbtool_rs::image::extract_public_key_metadata(&before.header, &blob)
+            .map_err(|e| LtboxError::Avb(e.to_string()))?;
+        let args = avbtool_rs::builder::VbmetaImageArgs {
+            algorithm_name: "NONE".into(),
+            key_spec: None,
+            public_key_metadata: (!metadata.is_empty()).then_some(metadata),
+            rollback_index: before.header.rollback_index,
+            flags: before.header.flags,
+            rollback_index_location: before.header.rollback_index_location,
+            properties: Vec::new(),
+            kernel_cmdlines: Vec::new(),
+            extra_descriptors: expected.clone(),
+            include_descriptors_from_images: Vec::new(),
+            chain_partitions: Vec::new(),
+            release_string: Some(before.header.release_string.clone()),
+            append_to_release_string: None,
+            padding_size: 0,
+        };
+        avbtool_rs::builder::make_vbmeta_image(output, &args)
+            .map_err(|e| LtboxError::Avb(format!("make_vbmeta_image: {e}")))?;
+        preserve_original_vbmeta_size(output, original)?;
+    }
     let after = avbtool_rs::image::inspect_avb_image(output)
         .map_err(|error| LtboxError::Avb(error.to_string()))?;
     if !descriptor_values_match(&expected, &after.descriptors) {
@@ -1178,13 +1263,10 @@ mod tests {
             }
 
             let vendor_boot_info = extract_image_avb_info(&vendor_boot).unwrap();
-            let patterns = region::RegionPatternSet::default();
             let replaced = region::patch_vendor_boot(
                 &vendor_boot,
                 &patched_vendor_boot,
                 region::RegionTarget::Prc,
-                &patterns.prc_patterns,
-                &patterns.row_patterns,
             )
             .unwrap();
             assert!(replaced > 0);

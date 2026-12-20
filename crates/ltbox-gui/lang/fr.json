@@ -810,7 +810,6 @@
   "log_avb_signing_key": "{image} : clé publique {sha1} → clé intégrée {key}",
   "log_avb_unsigned_skip_key": "Clé de signature ignorée : {image} n’est pas signé",
   "log_avb_vbmeta_chained_untouched": "vbmeta chaîne {partition}, le footer de l’image fait donc foi — vbmeta non modifié",
-  "log_avb_vbmeta_unsigned_copied": "{image} non signé conservé → {path} (algorithme : NONE)",
   "log_backup_manifest_failed": "Impossible d’enregistrer les métadonnées de la sauvegarde : {error}",
   "log_driver_udev_current": "Les règles udev sont déjà à jour",
   "log_driver_udev_installed": "Règles udev installées",

@@ -314,8 +314,17 @@ fn build_konabess_avb_images_from_export(
                     info!("Refreshed vbmeta descriptors: {}", out.display());
                 }
                 None => {
-                    fs::copy(vbmeta_src, &out)?;
-                    info!("vbmeta is unsigned; copied stock blob");
+                    // Unsigned parents still need the patched payload's descriptor.
+                    if avb::rebuild_unsigned_owner(
+                        &out,
+                        vbmeta_src,
+                        &vendor_boot_out,
+                        "vendor_boot",
+                    )? {
+                        info!("Refreshed unsigned vbmeta descriptors: {}", out.display());
+                    } else {
+                        info!("Unsigned vbmeta has no vendor_boot descriptor; copied as is");
+                    }
                 }
             }
             Some(out)

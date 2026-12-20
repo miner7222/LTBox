@@ -285,7 +285,6 @@ pub(crate) fn advanced_file_worker(
                 firmware_dir,
                 &output_dir,
                 target,
-                &ltbox_patch::region::RegionPatternSet::default(),
                 None,
                 |stage| {
                     let phase = match stage {
