@@ -11,6 +11,41 @@ pub enum ControllerError {
     SlotResolve(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    pub const fn suffix(self) -> &'static str {
+        match self {
+            Self::A => "_a",
+            Self::B => "_b",
+        }
+    }
+
+    pub fn from_suffix(suffix: &str) -> Option<Self> {
+        match suffix {
+            "_a" => Some(Self::A),
+            "_b" => Some(Self::B),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotSource {
+    Adb,
+    Fastboot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotObservation {
+    pub slot: Slot,
+    pub source: SlotSource,
+}
+
 /// Poll ADB then Fastboot for the active slot suffix until one returns `_a`
 /// or `_b`, or the deadline expires.
 ///
@@ -23,6 +58,13 @@ pub enum ControllerError {
 pub fn poll_active_slot(
     timeout: std::time::Duration,
 ) -> std::result::Result<String, ControllerError> {
+    poll_active_slot_observed(timeout).map(|observation| observation.slot.suffix().to_owned())
+}
+
+/// Like [`poll_active_slot`], retaining the transport that reported the slot.
+pub fn poll_active_slot_observed(
+    timeout: std::time::Duration,
+) -> Result<SlotObservation, ControllerError> {
     let started = std::time::Instant::now();
     poll_active_slot_with(
         timeout,
@@ -74,7 +116,7 @@ fn poll_active_slot_with(
     probe: &mut impl SlotProbe,
     mut elapsed: impl FnMut() -> std::time::Duration,
     mut sleep: impl FnMut(),
-) -> Result<String, ControllerError> {
+) -> Result<SlotObservation, ControllerError> {
     let mut adb_attempted = false;
     let mut fastboot_attempted = false;
     let mut last_adb_err = String::new();
@@ -86,12 +128,15 @@ fn poll_active_slot_with(
             Ok(Some(state @ ("device" | "recovery"))) => {
                 adb_attempted = true;
                 match probe.adb_slot() {
-                    Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        live_tr!("Slot", "log_slot_resolved_adb", state = state, slot = s);
-                        return Ok(s);
-                    }
-                    Ok(Some(other)) => {
-                        last_adb_err = tr_args!("slot_err_adb_unexpected", slot = other);
+                    Ok(Some(s)) => {
+                        if let Some(slot) = Slot::from_suffix(&s) {
+                            live_tr!("Slot", "log_slot_resolved_adb", state = state, slot = s);
+                            return Ok(SlotObservation {
+                                slot,
+                                source: SlotSource::Adb,
+                            });
+                        }
+                        last_adb_err = tr_args!("slot_err_adb_unexpected", slot = s);
                     }
                     Ok(None) => {
                         last_adb_err = tr("slot_err_adb_empty");
@@ -126,12 +171,15 @@ fn poll_active_slot_with(
             Ok(()) => {
                 fastboot_attempted = true;
                 match probe.fastboot_slot() {
-                    Ok(Some(s)) if s == "_a" || s == "_b" => {
-                        live_tr!("Slot", "log_slot_resolved_fastboot", slot = s);
-                        return Ok(s);
-                    }
-                    Ok(Some(other)) => {
-                        last_fastboot_err = tr_args!("slot_err_fastboot_unexpected", slot = other);
+                    Ok(Some(s)) => {
+                        if let Some(slot) = Slot::from_suffix(&s) {
+                            live_tr!("Slot", "log_slot_resolved_fastboot", slot = s);
+                            return Ok(SlotObservation {
+                                slot,
+                                source: SlotSource::Fastboot,
+                            });
+                        }
+                        last_fastboot_err = tr_args!("slot_err_fastboot_unexpected", slot = s);
                     }
                     Ok(None) => {
                         last_fastboot_err = tr("slot_err_fastboot_empty");
@@ -227,6 +275,14 @@ mod tests {
     }
 
     fn resolve(replies: Vec<Reply>, polls: u64) -> (Result<String, ControllerError>, u64) {
+        let (result, waits) = resolve_observed(replies, polls);
+        (result.map(|obs| obs.slot.suffix().to_owned()), waits)
+    }
+
+    fn resolve_observed(
+        replies: Vec<Reply>,
+        polls: u64,
+    ) -> (Result<SlotObservation, ControllerError>, u64) {
         let mut script = Script(replies.into());
         let ticks = Cell::new(0);
         let result = poll_active_slot_with(
@@ -240,6 +296,48 @@ mod tests {
             "resolution skipped expected transport calls"
         );
         (result, ticks.get())
+    }
+
+    #[test]
+    fn slot_suffixes_are_exact() {
+        for (slot, suffix) in [(Slot::A, "_a"), (Slot::B, "_b")] {
+            assert_eq!(slot.suffix(), suffix);
+            assert_eq!(Slot::from_suffix(suffix), Some(slot));
+        }
+        for invalid in ["", "a", "b", "_A", "_B", "_c", " _a", "_b\n"] {
+            assert_eq!(Slot::from_suffix(invalid), None);
+        }
+    }
+
+    #[test]
+    fn observation_identifies_the_transport_that_answered() {
+        let (adb, _) = resolve_observed(
+            vec![Reply::State(Some("recovery")), Reply::Adb(Some("_a"))],
+            1,
+        );
+        assert_eq!(
+            adb.unwrap(),
+            SlotObservation {
+                slot: Slot::A,
+                source: SlotSource::Adb,
+            }
+        );
+        let (fastboot, _) = resolve_observed(
+            vec![
+                Reply::State(Some("device")),
+                Reply::Adb(Some("a")),
+                Reply::Open(false),
+                Reply::Fastboot(Some("_b")),
+            ],
+            1,
+        );
+        assert_eq!(
+            fastboot.unwrap(),
+            SlotObservation {
+                slot: Slot::B,
+                source: SlotSource::Fastboot,
+            }
+        );
     }
 
     #[test]
