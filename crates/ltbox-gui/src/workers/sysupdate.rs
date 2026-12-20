@@ -270,9 +270,12 @@ pub(crate) fn sysupdate_worker(
             }
 
             // Cross-check the firmware against the device model via the AVB vendor_boot fingerprint; abort
-            // the whole rescue if the dumped image was built for another model. Uses the first available
-            // vendor_boot dump (slots A/B carry the same fingerprint).
-            if let Some(vb_probe) = dumped.iter().find(|(b, _, _)| b == "vendor_boot") {
+            // the whole rescue if any dumped slot was built for another model or an unsupported one.
+            // Every slot is checked: slot B may carry other firmware than slot A.
+            // A slot whose vendor_boot could not be inspected was never checked:
+            // it stays out of the write plan even if a later read succeeds.
+            let mut unchecked_slots: Vec<String> = Vec::new();
+            for vb_probe in dumped.iter().filter(|(b, _, _)| b == "vendor_boot") {
                 match ltbox_patch::avb::extract_image_avb_info(&vb_probe.2) {
                     Ok(info) => {
                         if let Some(error) = ltbox_patch::avb::build_fingerprint(&info)
@@ -335,6 +338,7 @@ pub(crate) fn sysupdate_worker(
                             "live_rescue_avb_inspect_skip",
                             error = e.to_string()
                         );
+                        unchecked_slots.push(vb_probe.1.clone());
                     }
                 }
             }
@@ -354,6 +358,9 @@ pub(crate) fn sysupdate_worker(
                     live_tr!("Rescue", "live_rescue_slot_missing_dump", slot = slot);
                     continue;
                 };
+                if unchecked_slots.iter().any(|unchecked| unchecked == slot) {
+                    continue;
+                }
 
                 let vb_patched = work_dir.join(format!("vendor_boot_{slot}.patched.img"));
                 live_tr!(
