@@ -9,6 +9,8 @@ pub enum Step {
     Bytes(Vec<u8>),
     Error(io::ErrorKind),
     Eof,
+    Silence,
+    Advance(u64),
     EmptyPacket,
     Command(&'static str, io::Result<usize>),
     Payload(Vec<u8>, io::Result<usize>),
@@ -31,6 +33,8 @@ pub struct ScriptedChannel {
     config: FirehoseConfiguration,
     pub events: Vec<String>,
     calls: usize,
+    now: std::time::Instant,
+    pub timeouts: usize,
 }
 impl ScriptedChannel {
     pub fn new(steps: Vec<Step>) -> Self {
@@ -45,6 +49,8 @@ impl ScriptedChannel {
             },
             events: Vec::new(),
             calls: 0,
+            now: std::time::Instant::now(),
+            timeouts: 0,
         }
     }
     fn tick(&mut self, event: &str) -> io::Result<()> {
@@ -62,6 +68,10 @@ impl ScriptedChannel {
 impl BufRead for ScriptedChannel {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         self.tick("fill_buf")?;
+        while let Some(Step::Advance(seconds)) = self.steps.front() {
+            self.now += std::time::Duration::from_secs(*seconds);
+            self.steps.pop_front();
+        }
         if matches!(self.steps.front(), Some(Step::EmptyPacket)) {
             self.steps.pop_front();
             return Ok(&[]);
@@ -70,11 +80,19 @@ impl BufRead for ScriptedChannel {
             let Some(Step::Error(kind)) = self.steps.pop_front() else {
                 unreachable!()
             };
+            if kind == io::ErrorKind::TimedOut {
+                self.now += std::time::Duration::from_secs(10);
+            }
             return Err(io::Error::new(kind, "injected transport fault"));
         }
         match self.steps.front() {
             Some(Step::Bytes(data)) => Ok(data),
             Some(Step::Eof) => Ok(&[]),
+            Some(Step::Silence) => {
+                self.now += std::time::Duration::from_secs(10);
+                self.timeouts += 1;
+                Err(io::ErrorKind::TimedOut.into())
+            }
             other => panic!("unexpected read: {other:?}"),
         }
     }
@@ -126,6 +144,9 @@ impl Write for ScriptedChannel {
                     ("physical_partition_number", "0"),
                     ("start_sector", "0"),
                 ];
+                if name == "getsha256digest" {
+                    expected.retain(|(key, _)| *key != "slot");
+                }
                 if name == "program" {
                     expected.push(("read_back_verify", "0"));
                 }
@@ -149,6 +170,10 @@ impl Write for ScriptedChannel {
     }
 }
 impl QdlChan for ScriptedChannel {
+    fn firehose_now(&self) -> std::time::Instant {
+        self.now
+    }
+
     fn fh_config(&self) -> &FirehoseConfiguration {
         &self.config
     }

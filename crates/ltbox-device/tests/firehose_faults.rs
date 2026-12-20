@@ -164,7 +164,11 @@ fn missing_ack(operation: &'static str, prefix: &[u8], final_ack: bool) {
     if !prefix.is_empty() {
         steps.push(bytes(prefix));
     }
-    steps.push(Step::Error(io::ErrorKind::TimedOut));
+    steps.push(if final_ack {
+        Step::Silence
+    } else {
+        Step::Error(io::ErrorKind::TimedOut)
+    });
     // If a command timeout is wrongly accepted, allow the transfer to expose false success.
     if !final_ack {
         steps.extend([
@@ -182,6 +186,10 @@ fn missing_ack(operation: &'static str, prefix: &[u8], final_ack: bool) {
     } else {
         read(&mut ch).map(|_| ())
     });
+    if final_ack {
+        // Each silent transport wait costs 10 s. Program gets 120 s, read gets 10 s.
+        assert_eq!(ch.timeouts, if operation == "program" { 12 } else { 1 });
+    }
 }
 #[test]
 fn no_response_timeout_rejects_both_ack_phases() {
@@ -443,4 +451,48 @@ fn source_fault_zero_completes_and_allows_xml() {
     assert!(err.to_string().contains("boot") && err.to_string().contains("source fault"));
     qdl::firehose_write(&mut ch, &mut b"<nop/>".to_owned()).unwrap();
     ch.assert_finished();
+}
+
+#[test]
+fn erase_expires_after_30_seconds() {
+    let mut xml = *b"<data><erase /></data>";
+    let mut ch = ScriptedChannel::new(vec![payload(&xml), Step::Silence]);
+    assert_rejected(qdl::firehose_write_getack(
+        &mut ch,
+        &mut xml,
+        "erase".into(),
+    ));
+    assert_eq!(ch.timeouts, 3);
+}
+
+#[test]
+fn checksum_expires_after_30_seconds() {
+    let mut ch = ScriptedChannel::new(vec![command("getsha256digest"), Step::Silence]);
+    assert_rejected(qdl::firehose_checksum_storage(&mut ch, 2, 0, 0));
+    assert_eq!(ch.timeouts, 3);
+}
+
+#[test]
+fn raw_read_expiry_breaks_session_after_30_seconds() {
+    let mut ch = ScriptedChannel::new(vec![command("read"), bytes(ACK), Step::Silence]);
+    assert_rejected(read(&mut ch));
+    assert_eq!(ch.timeouts, 3);
+    assert!(ch.fh_config().raw_mode_broken);
+}
+
+#[test]
+fn continuous_greeting_logs_can_exceed_ten_seconds() {
+    let log = br#"<data><log value="busy"/></data>"#;
+    let mut ch = ScriptedChannel::new(vec![
+        Step::Advance(6),
+        bytes(log),
+        Step::Advance(6),
+        bytes(log),
+        Step::Silence,
+    ]);
+    assert_eq!(
+        qdl::firehose_read_greeting(&mut ch).unwrap(),
+        qdl::types::FirehoseStatus::Ack
+    );
+    assert_eq!(ch.timeouts, 1);
 }

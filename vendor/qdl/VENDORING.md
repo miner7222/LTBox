@@ -161,6 +161,18 @@ carrying the minimal patches we need.
   `src/qud.c` does, but only warn if the driver refuses. Accept a Sahara
   RESET_RESP only after a reset was sent (we never send one), and a
   DONE_RESP only at its 12-byte length.
+- **Wait as long as linux-msm/qdl for slow Firehose replies** (`src/lib.rs`,
+  `src/parsers.rs`, `src/types.rs`). Upstream failed on the first 10 s
+  transport timeout, so a silent erase or a late final program ACK failed.
+  Each operation now keeps reading through silence up to the C tool's
+  deadline (`src/firehose.c`: erase, raw read and checksum 30 s, program
+  final ACK 120 s, others 10 s), with the 30-minute cap always checked. A
+  leading newline before `<?xml` is skipped, and on USB trailing whitespace
+  in the same transfer is dropped unless the reply opens raw mode. A
+  configure NAK needs only the proposed size; the proposal is sent again and
+  must be ACKed, and a NAK to that resets to EDL. The post-reset log drain
+  stops after 1 s or 1 MiB. Deadlines read an injectable clock so tests do
+  not wait.
 
 ## Updating
 

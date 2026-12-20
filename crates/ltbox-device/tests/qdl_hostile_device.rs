@@ -8,6 +8,8 @@ use qdl::types::{FirehoseConfiguration, QdlBackend, QdlChan};
 struct LoopingChannel {
     reply: Vec<u8>,
     cursor: usize,
+    timeout_at: Option<usize>,
+    split_at: usize,
     writes: Vec<u8>,
     config: FirehoseConfiguration,
 }
@@ -17,6 +19,8 @@ impl LoopingChannel {
         Self {
             reply: reply.to_vec(),
             cursor: 0,
+            timeout_at: None,
+            split_at: reply.len(),
             writes: Vec::new(),
             config: FirehoseConfiguration {
                 backend: QdlBackend::Serial,
@@ -40,6 +44,13 @@ impl BufRead for LoopingChannel {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.cursor >= self.reply.len() {
             self.cursor = 0;
+        }
+        if self.timeout_at == Some(self.cursor) {
+            self.timeout_at = None;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if self.cursor < self.split_at {
+            return Ok(&self.reply[self.cursor..self.split_at]);
         }
         Ok(&self.reply[self.cursor..])
     }
@@ -206,4 +217,175 @@ fn failed_end_of_image_keeps_image_id_and_status() {
         "{error}"
     );
     assert!(channel.writes.is_empty());
+}
+
+const ACK: &[u8] = br#"<data><response value="ACK"/></data>"#;
+
+#[test]
+fn erase_retries_transport_timeout() {
+    let mut ch = LoopingChannel::new(ACK);
+    ch.timeout_at = Some(0);
+    qdl::firehose_write_getack(
+        &mut ch,
+        &mut b"<data><erase /></data>".to_owned(),
+        "erase".into(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn program_waits_for_late_final_ack() {
+    let mut ch = LoopingChannel::new(&ACK.repeat(2));
+    ch.timeout_at = Some(ACK.len());
+    qdl::firehose_program_storage(&mut ch, &mut &[0u8; 512][..], "test", 1, 0, 0, "0").unwrap();
+    assert!(!ch.config.raw_mode_broken);
+}
+
+#[test]
+fn raw_read_retries_transport_timeout() {
+    let mut ch = LoopingChannel::new(&[ACK, &[7; 512], ACK].concat());
+    ch.timeout_at = Some(ACK.len());
+    let mut out = Vec::new();
+    qdl::firehose_read_storage(&mut ch, &mut out, 1, 0, 0, 0).unwrap();
+    assert_eq!(out, [7; 512]);
+}
+
+#[test]
+fn usb_discards_only_same_transfer_xml_padding() {
+    let header = [ACK, b"\r\n \t"].concat();
+    let mut ch = LoopingChannel::new(&[&header[..], &[10; 512], ACK].concat());
+    ch.config.backend = QdlBackend::Usb;
+    ch.split_at = header.len();
+    let mut out = Vec::new();
+    qdl::firehose_read_storage(&mut ch, &mut out, 1, 0, 0, 0).unwrap();
+    assert_eq!(out, [10; 512]);
+}
+
+#[test]
+fn serial_skips_leading_xml_space_but_preserves_raw_newline() {
+    let mut ch = LoopingChannel::new(
+        &[
+            b"\n <?xml version=\"1.0\"?>".as_slice(),
+            ACK,
+            &[10; 512],
+            ACK,
+        ]
+        .concat(),
+    );
+    let mut out = Vec::new();
+    qdl::firehose_read_storage(&mut ch, &mut out, 1, 0, 0, 0).unwrap();
+    assert_eq!(out, [10; 512]);
+}
+
+fn configure_reply(status: &str, size: usize, supported: Option<usize>) -> String {
+    let extra = supported
+        .map(|n| format!(r#" MaxPayloadSizeToTargetInBytesSupported="{n}""#))
+        .unwrap_or_default();
+    format!(
+        r#"<data><response value="{status}" Version="1" MinVersionSupported="1" MaxPayloadSizeToTargetInBytes="{size}"{extra} MaxXMLSizeInBytes="4096"/></data>"#
+    )
+}
+
+#[test]
+fn configure_confirms_nak_proposal_without_supported() {
+    for skip in [false, true] {
+        let mut ch = LoopingChannel::new(
+            format!(
+                r#"<data><response value="NAK" MaxPayloadSizeToTargetInBytes="4096"/></data>{}"#,
+                configure_reply("ACK", 4096, Some(4096))
+            )
+            .as_bytes(),
+        );
+        qdl::firehose_configure(&mut ch, skip).unwrap();
+        assert_eq!(
+            qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response).unwrap(),
+            qdl::types::FirehoseStatus::Ack
+        );
+        let writes = String::from_utf8(ch.writes).unwrap();
+        assert_eq!(
+            writes
+                .matches(&format!("SkipStorageInit=\"{}\"", u8::from(skip)))
+                .count(),
+            2
+        );
+        assert!(writes.contains("MaxPayloadSizeToTargetInBytes=\"4096\""));
+        assert_eq!(ch.config.send_buffer_size, 4096);
+    }
+}
+
+#[test]
+fn configure_uses_second_accepted_size() {
+    let replies = configure_reply("ACK", 65536, Some(1048576))
+        + &configure_reply("ACK", 131072, Some(131072));
+    let mut ch = LoopingChannel::new(replies.as_bytes());
+    qdl::firehose_configure(&mut ch, false).unwrap();
+    qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response).unwrap();
+    assert_eq!(ch.config.send_buffer_size, 131072);
+}
+
+#[test]
+fn reset_stops_before_exhausting_non_nul_stream() {
+    let mut ch = LoopingChannel::new(&[ACK, &vec![b'x'; 2 * 1024 * 1024], &[0]].concat());
+    qdl::firehose_reset(&mut ch, &qdl::types::FirehoseResetMode::Reset, 0).unwrap();
+    assert!(ch.cursor < ch.reply.len() - 1);
+}
+
+#[test]
+fn configure_raises_supported_up_to_payload_cap() {
+    for mib in [4, 32] {
+        let target = mib.min(16) * 1024 * 1024;
+        let replies = configure_reply("ACK", 1048576, Some(mib * 1024 * 1024))
+            + &configure_reply("ACK", target, Some(target));
+        let mut ch = LoopingChannel::new(replies.as_bytes());
+        qdl::firehose_configure(&mut ch, false).unwrap();
+        qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response).unwrap();
+        assert_eq!(ch.config.send_buffer_size, target);
+        assert!(
+            String::from_utf8(ch.writes)
+                .unwrap()
+                .contains(&format!("MaxPayloadSizeToTargetInBytes=\"{target}\""))
+        );
+    }
+}
+
+#[test]
+fn configure_ignores_unusable_supported() {
+    for supported in [0, 511] {
+        let mut ch = LoopingChannel::new(configure_reply("ACK", 65536, Some(supported)).as_bytes());
+        qdl::firehose_configure(&mut ch, false).unwrap();
+        qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response).unwrap();
+        assert_eq!(ch.config.send_buffer_size, 65536);
+        assert_eq!(
+            String::from_utf8(ch.writes)
+                .unwrap()
+                .matches("<configure")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn retry_nak_resets_to_edl() {
+    let replies = configure_reply("NAK", 4096, None) + &configure_reply("NAK", 4096, None);
+    let mut ch = LoopingChannel::new(&[replies.as_bytes(), ACK, &[0]].concat());
+    qdl::firehose_configure(&mut ch, false).unwrap();
+    assert!(qdl::firehose_read(&mut ch, qdl::parsers::firehose_parser_configure_response).is_err());
+    assert_eq!(power_requests(&ch.writes), 1);
+    assert!(
+        String::from_utf8(ch.writes)
+            .unwrap()
+            .contains("reset_to_edl")
+    );
+}
+
+#[test]
+fn usb_rawmode_preserves_same_transfer_whitespace() {
+    let header = br#"<data><response value="ACK" rawmode="true"/></data>"#;
+    let raw = b"\t\n\r ".repeat(128);
+    let mut ch = LoopingChannel::new(&[header.as_slice(), &raw, ACK].concat());
+    ch.config.backend = QdlBackend::Usb;
+    let mut out = Vec::new();
+    qdl::firehose_read_storage(&mut ch, &mut out, 1, 0, 0, 0).unwrap();
+    assert_eq!(out, raw);
 }

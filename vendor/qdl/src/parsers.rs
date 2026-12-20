@@ -49,20 +49,63 @@ pub fn firehose_parser_configure_response<T: QdlChan>(
     channel: &mut T,
     attrs: &IndexMap<String, String>,
 ) -> Result<FirehoseStatus, anyhow::Error> {
-    // A NAK that names the payload size the device can take means it
-    // auto-reconfigured to that size: adopt it (validated below). A NAK
-    // without one is a failed configure; the loader is in command mode, so
-    // send it back to EDL as upstream does, letting a retry start cleanly.
-    if firehose_parser_ack_nak(channel, attrs)? == FirehoseStatus::Nak
-        && !attrs.contains_key("MaxPayloadSizeToTargetInBytes")
-    {
+    let status = firehose_parser_ack_nak(channel, attrs)?;
+    if status == FirehoseStatus::Nak && !attrs.contains_key("MaxPayloadSizeToTargetInBytes") {
         firehose_reset(channel, &FirehoseResetMode::ResetToEdl, 0)?;
         bail!("Firehose <configure> was NAKed without a payload size");
     }
-    let device_max_write_payload_size: usize =
-        parse_attr(attrs, "MaxPayloadSizeToTargetInBytesSupported")?;
+    let requested = channel.fh_config().send_buffer_size;
+    let sector = channel.fh_config().storage_sector_size;
+    let skip = channel.fh_config().skip_storage_init;
+    validate_payload(requested, sector)?;
 
-    // TODO: define version of the spec we support and validate it
+    // linux-msm/qdl firehose.c:505-529,582-590. A NAK need only
+    // supply the proposal. An ACK can advertise a larger usable size.
+    let target = if status == FirehoseStatus::Nak {
+        let proposal: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytes")?;
+        validate_payload(proposal, sector)?;
+        proposal.min(requested)
+    } else {
+        let supported: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytesSupported")?;
+        apply_configure_ack(channel, attrs)?;
+        let target = supported.min(MAX_PAYLOAD) / sector * sector;
+        // An unusable advertised limit cannot improve the accepted size.
+        if target == 0 {
+            return Ok(FirehoseStatus::Ack);
+        }
+        if channel.fh_config().send_buffer_size == requested && target == requested {
+            return Ok(FirehoseStatus::Ack);
+        }
+        target
+    };
+
+    let previous = channel.fh_config().send_buffer_size;
+    channel.mut_fh_config().send_buffer_size = target;
+    let result =
+        firehose_configure(channel, skip).and_then(|()| firehose_read(channel, accept_configure));
+    if result.is_err() {
+        channel.mut_fh_config().send_buffer_size = previous;
+    }
+    result
+}
+
+// Never negotiate recursively. Only a confirmed size can drive raw writes.
+fn accept_configure<T: QdlChan>(
+    channel: &mut T,
+    attrs: &IndexMap<String, String>,
+) -> anyhow::Result<FirehoseStatus> {
+    if firehose_parser_ack_nak(channel, attrs)? != FirehoseStatus::Ack {
+        firehose_reset(channel, &FirehoseResetMode::ResetToEdl, 0)?;
+        bail!("Firehose <configure> retry was NAKed");
+    }
+    apply_configure_ack(channel, attrs)?;
+    Ok(FirehoseStatus::Ack)
+}
+
+fn apply_configure_ack<T: QdlChan>(
+    channel: &mut T,
+    attrs: &IndexMap<String, String>,
+) -> anyhow::Result<()> {
     let version = attrs
         .get("Version")
         .context("Device response is missing the 'Version' attribute")?;
@@ -78,32 +121,10 @@ pub fn firehose_parser_configure_response<T: QdlChan>(
         );
     }
 
-    // TODO: MaxPayloadSizeFromTargetInBytes seems useless when xfers are abstracted through libusb
-    // TODO: ^ is usually 1kiB (reaaally small), newer (citation needed) devices don't advertise it
-
-    let sector = channel.fh_config().storage_sector_size;
-    let accepted = parse_attr(attrs, "MaxPayloadSizeToTargetInBytes")?;
-    validate_payload(accepted, sector)?;
-    channel.mut_fh_config().xml_buf_size = parse_attr(attrs, "MaxXMLSizeInBytes")?;
-    channel.mut_fh_config().send_buffer_size = accepted;
-    // Ask for the advertised maximum, capped to what the transfer loop
-    // accepts and rounded down to whole sectors. An advertised value that is
-    // unusable only means no larger buffer is requested.
-    let target = device_max_write_payload_size.min(MAX_PAYLOAD) / sector.max(1) * sector;
-    if accepted < target && validate_payload(target, sector).is_ok() {
-        println!(
-            "Reconfiguring the device to use a larger ({}kB) send buffer",
-            target / 1024
-        );
-        channel.mut_fh_config().send_buffer_size = target;
-        // A NAKed reconfigure leaves the device on the size it already
-        // accepted; keep using that one. A malformed or missing answer fails.
-        let result = firehose_configure(channel, true)
-            .and_then(|()| firehose_read(channel, firehose_parser_ack_nak));
-        if !matches!(result, Ok(FirehoseStatus::Ack)) {
-            channel.mut_fh_config().send_buffer_size = accepted;
-        }
-        result?;
-    }
-    Ok(FirehoseStatus::Ack)
+    let accepted: usize = parse_attr(attrs, "MaxPayloadSizeToTargetInBytes")?;
+    validate_payload(accepted, channel.fh_config().storage_sector_size)?;
+    let config = channel.mut_fh_config();
+    config.xml_buf_size = parse_attr(attrs, "MaxXMLSizeInBytes")?;
+    config.send_buffer_size = accepted.min(config.send_buffer_size);
+    Ok(())
 }

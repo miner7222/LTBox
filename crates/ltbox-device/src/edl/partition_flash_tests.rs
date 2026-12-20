@@ -48,6 +48,7 @@ type Events = Arc<Mutex<Vec<Event>>>;
 
 /// Respond to actual Firehose read/program XML, including ACK/raw-data/ACK.
 struct Transport {
+    now: std::time::Instant,
     disk: Vec<u8>,
     sector_size: usize,
     responses: Cursor<Vec<u8>>,
@@ -81,6 +82,7 @@ impl BufRead for Transport {
         }
         let bytes = self.responses.fill_buf()?;
         if bytes.is_empty() {
+            self.now += std::time::Duration::from_secs(10);
             return Err(io::ErrorKind::TimedOut.into());
         }
         Ok(bytes)
@@ -212,7 +214,11 @@ impl Write for Transport {
     }
 }
 
-impl QdlReadWrite for Transport {}
+impl QdlReadWrite for Transport {
+    fn transport_now(&self) -> std::time::Instant {
+        self.now
+    }
+}
 
 /// The reset mode of a Firehose `<power>` command, if `bytes` is one.
 fn power_command(bytes: &[u8]) -> Option<String> {
@@ -276,6 +282,7 @@ impl Fixture {
         gpt.write_into(&mut disk).unwrap();
         let events = Events::default();
         let transport = Transport {
+            now: std::time::Instant::now(),
             disk: disk.into_inner(),
             sector_size,
             responses: Cursor::new(Vec::new()),
