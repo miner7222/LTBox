@@ -116,6 +116,77 @@ fn unsolicited_memory_debug_request_is_refused_before_any_reply() {
     assert!(channel.writes.is_empty());
 }
 
+/// An execute response nobody asked for must not size a host buffer
+/// (here 4 GiB) or be answered.
+#[test]
+fn unsolicited_execute_response_is_refused_before_any_reply() {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&0x0eu32.to_le_bytes()); // SaharaExecuteResp
+    packet.extend_from_slice(&0x10u32.to_le_bytes());
+    packet.extend_from_slice(&0x02u32.to_le_bytes()); // ReadHwId
+    packet.extend_from_slice(&u32::MAX.to_le_bytes());
+    let mut channel = LoopingChannel::new(&packet);
+    let error = qdl::sahara::sahara_run(
+        &mut channel,
+        qdl::sahara::SaharaMode::WaitingForImage,
+        None,
+        &mut [],
+        Vec::new(),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Unsolicited"), "{error:#}");
+    assert!(channel.writes.is_empty());
+}
+
+/// In command mode, a response that arrives before COMMAND_READY (so before
+/// EXECUTE was sent) must not be answered with EXECUTE_DATA.
+#[test]
+fn execute_response_before_execute_is_refused() {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&0x0eu32.to_le_bytes()); // SaharaExecuteResp
+    packet.extend_from_slice(&0x10u32.to_le_bytes());
+    packet.extend_from_slice(&0x02u32.to_le_bytes()); // ReadHwId
+    packet.extend_from_slice(&0x40u32.to_le_bytes());
+    let mut channel = LoopingChannel::new(&packet);
+    let error = qdl::sahara::sahara_run(
+        &mut channel,
+        qdl::sahara::SaharaMode::Command,
+        Some(qdl::sahara::SaharaCmdModeCmd::ReadHwId),
+        &mut [],
+        Vec::new(),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("Unsolicited"), "{error:#}");
+    assert!(channel.writes.is_empty());
+}
+
+/// An oversized memory-debug table is refused before it is requested.
+#[test]
+fn oversized_memory_debug_table_is_refused_before_any_request() {
+    let mut packet = Vec::new();
+    packet.extend_from_slice(&0x10u32.to_le_bytes()); // SaharaMemDebug64
+    packet.extend_from_slice(&0x18u32.to_le_bytes());
+    packet.extend_from_slice(&0x1000u64.to_le_bytes());
+    packet.extend_from_slice(&(64u64 * 1024 + 64).to_le_bytes());
+    let mut channel = LoopingChannel::new(&packet);
+    let error = qdl::sahara::sahara_run(
+        &mut channel,
+        qdl::sahara::SaharaMode::MemoryDebug,
+        None,
+        &mut [],
+        Vec::new(),
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("memory-debug table"),
+        "{error:#}"
+    );
+    assert!(channel.writes.is_empty());
+}
+
 #[test]
 fn failed_end_of_image_keeps_image_id_and_status() {
     // Packet reported in #130. Do not infer a HELLO version from its length.

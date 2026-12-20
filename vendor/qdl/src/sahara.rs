@@ -46,7 +46,7 @@ impl Wire for SaharaMode {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum SaharaCmdModeCmd {
     Nop = 0x0,
@@ -675,12 +675,44 @@ pub fn sahara_switch_mode<T: Read + Write>(
     )
 }
 
+/// Largest memory-debug table accepted, as in linux-msm/qdl `src/sahara.c`.
+const MAX_RAMDUMP_TABLE_LEN: u64 = 64 * 1024;
+/// Largest command-mode response accepted, as linux-msm/qdl's 512-byte
+/// payload buffer; the serial number, HW ID and OEM key hashes fit in it.
+const MAX_EXEC_RESP_LEN: u32 = 512;
+
+/// The device chooses the table length: bound it before allocating.
+fn ramdump_table_len(len: u64) -> Result<usize> {
+    let entry_size = size_of::<RamdumpTable64>() as u64;
+    if len == 0 || len > MAX_RAMDUMP_TABLE_LEN || len % entry_size != 0 {
+        bail!("Invalid Sahara memory-debug table length {len:#x}");
+    }
+    Ok(len as usize)
+}
+
+/// Accept an EXECUTE_RESP only for the command we sent, with a bounded
+/// non-zero length; anything else would make the device size our buffer.
+fn exec_resp_len(sent: Option<SaharaCmdModeCmd>, resp: &ExecResp) -> Result<usize> {
+    if sent != Some(resp.command) {
+        bail!(
+            "Unsolicited Sahara execute response for {:?} (sent {:?})",
+            resp.command,
+            sent
+        );
+    }
+    if resp.len == 0 || resp.len > MAX_EXEC_RESP_LEN {
+        bail!("Invalid Sahara execute response length {}", resp.len);
+    }
+    Ok(resp.len as usize)
+}
+
 pub fn sahara_get_ramdump_tbl<T: Read + Write>(
     channel: &mut T,
     addr: u64,
     len: u64,
     verbose: bool,
 ) -> Result<Vec<RamdumpTable64>, anyhow::Error> {
+    let table_len = ramdump_table_len(len)?;
     let data = ReadMem64Req { addr, len };
 
     sahara_send_generic(
@@ -691,10 +723,11 @@ pub fn sahara_get_ramdump_tbl<T: Read + Write>(
     )?;
 
     let entry_size = size_of::<RamdumpTable64>();
-    let num_chunks = len as usize / entry_size;
+    let len = table_len;
+    let num_chunks = len / entry_size;
     let mut tbl = Vec::<RamdumpTable64>::with_capacity(num_chunks);
 
-    let mut buf = vec![0u8; len as usize];
+    let mut buf = vec![0u8; len];
     channel.read_exact(&mut buf)?;
 
     if verbose {
@@ -868,6 +901,8 @@ pub fn sahara_run<T: QdlChan>(
     filenames: Vec<String>,
     verbose: bool,
 ) -> Result<Vec<u8>> {
+    // Set only once EXECUTE went out, so a response can't come first.
+    let mut sent_command = None;
     loop {
         let pkt = sahara_read_packet(channel, verbose)?;
 
@@ -923,10 +958,11 @@ pub fn sahara_run<T: QdlChan>(
                     Some(cmd) => sahara_send_cmd_exec(channel, cmd),
                     None => bail!("Missing sahara command"),
                 }?;
+                sent_command = sahara_command;
             }
             SaharaCmd::SaharaExecuteResp => {
                 if let SaharaPacketBody::ExecResp(resp) = pkt.body {
-                    let mut resp_buf = vec![0u8; resp.len as usize];
+                    let mut resp_buf = vec![0u8; exec_resp_len(sent_command, &resp)?];
 
                     // Indicate we're ready to receive the requested amount of data
                     sahara_send_cmd_data(channel, resp.command)?;
@@ -1415,6 +1451,30 @@ mod golden {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn device_chosen_lengths_are_bounded() {
+        let entry = size_of::<RamdumpTable64>() as u64;
+        assert_eq!(ramdump_table_len(entry * 3).unwrap(), (entry * 3) as usize);
+        assert!(ramdump_table_len(0).is_err());
+        assert_eq!(ramdump_table_len(64 * 1024).unwrap(), 64 * 1024);
+        assert!(ramdump_table_len(64 * 1024 + entry).is_err());
+        assert!(ramdump_table_len(entry + 1).is_err());
+        assert!(ramdump_table_len(u64::MAX - u64::MAX % entry).is_err());
+
+        let resp = |command, len| ExecResp { command, len };
+        let hw_id = SaharaCmdModeCmd::ReadHwId;
+        assert_eq!(
+            exec_resp_len(Some(hw_id), &resp(hw_id, 0x40)).unwrap(),
+            0x40
+        );
+        assert!(exec_resp_len(None, &resp(hw_id, 0x40)).is_err());
+        assert!(exec_resp_len(Some(SaharaCmdModeCmd::ReadSerialNum), &resp(hw_id, 4)).is_err());
+        assert!(exec_resp_len(Some(hw_id), &resp(hw_id, 0)).is_err());
+        assert_eq!(exec_resp_len(Some(hw_id), &resp(hw_id, 512)).unwrap(), 512);
+        assert!(exec_resp_len(Some(hw_id), &resp(hw_id, 513)).is_err());
+        assert!(exec_resp_len(Some(hw_id), &resp(hw_id, u32::MAX)).is_err());
     }
 
     #[test]

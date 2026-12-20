@@ -145,6 +145,13 @@ carrying the minimal patches we need.
   `src/usb.rs`). Check READ64 image ranges, validate each Sahara packet's
   length once on read instead of asserting, and choose only an interface
   with both a bulk IN and a bulk OUT endpoint.
+- **Bound device-chosen Sahara lengths** (`src/sahara.rs`). Upstream allocated
+  whatever length the device sent and took an EXECUTE_RESP it never asked for.
+  The caps follow linux-msm/qdl `src/sahara.c`: a memory-debug table of at most
+  64 KiB, and an EXECUTE_RESP only after EXECUTE was sent, 1 to 512 bytes long.
+  Checked here beyond that file: the table length is checked before it is
+  requested, must be non-empty and whole 64-byte entries, and the response must
+  name the command that was sent.
 
 ## Updating
 
