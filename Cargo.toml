@@ -52,7 +52,7 @@ tar = { version = "0.4", default-features = false }
 zstd = "0.14"
 # LZMA-alone decoding for compressed ABL LinuxLoader images. This is already
 # present transitively through kptools/magiskboot.
-lzma-rust2 = "0.25"
+lzma-rust2 = "0.26"
 
 # UTF-8-guaranteed paths. `camino::Utf8PathBuf` is a drop-in `PathBuf`
 # replacement that rejects non-UTF-8 byte sequences at construction time,
@@ -90,7 +90,7 @@ adb_client = { version = "4", features = ["usb"] }
 # `to_pkcs8_pem` to write the LTBox-owned `adbkey` to disk on first
 # launch (avoids re-triggering the on-device "Allow USB debugging?"
 # prompt every run).
-rsa = "0.9"
+rsa = "0.10"
 # Same libusb binding `adb_client` uses. Direct dependency so ADB can open the
 # `rusb::Device` whose iSerial equals the chosen target (MD-06).
 rusb = "0.9"
@@ -109,7 +109,7 @@ dark-light = "3"
 sys-locale = "0.3"
 semver = "1"
 open = "5"
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Threading"] }
 winresource = "0.1"
 tokio = { version = "1", features = ["rt"] }
 gptman = "3"

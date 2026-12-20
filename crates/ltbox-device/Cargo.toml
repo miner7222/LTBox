@@ -16,6 +16,7 @@ gptman = { workspace = true }
 adb_client = { workspace = true }
 rusb = { workspace = true }
 rsa = { workspace = true }
+getrandom = { workspace = true, features = ["sys_rng"] }
 nusb = { workspace = true }
 serialport = { workspace = true }
 ureq = { workspace = true }

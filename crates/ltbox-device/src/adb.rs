@@ -935,7 +935,7 @@ fn ensure_key_at_path(path: PathBuf) -> Result<PathBuf> {
     std::fs::create_dir_all(parent)
         .map_err(|e| AdbError::Key(format!("create_dir_all {}: {e}", parent.display())))?;
 
-    let private_key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048)
+    let private_key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048)
         .map_err(|e| AdbError::Key(format!("RSA keygen: {e}")))?;
     let pem = private_key
         .to_pkcs8_pem(LineEnding::LF)
@@ -947,7 +947,7 @@ fn ensure_key_at_path(path: PathBuf) -> Result<PathBuf> {
 fn validate_key_file(path: &Path) -> Result<()> {
     let pem = std::fs::read_to_string(path)
         .map_err(|e| AdbError::Key(format!("read {}: {e}", path.display())))?;
-    rsa::RsaPrivateKey::from_pkcs8_pem(&pem)
+    rsa::PrivateKey::from_pkcs8_pem(&pem)
         .map_err(|e| AdbError::Key(format!("decode {}: {e}", path.display())))?;
     Ok(())
 }
@@ -1452,7 +1452,7 @@ mod tests {
         let path = temp_key_path("atomic");
         let parent = path.parent().unwrap().to_path_buf();
         let _ = std::fs::remove_file(&path);
-        let private_key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let private_key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let pem = private_key.to_pkcs8_pem(LineEnding::LF).unwrap();
         write_key_atomic(&path, pem.as_bytes()).expect("atomic write");
         assert!(path.is_file());
