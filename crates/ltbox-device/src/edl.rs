@@ -196,6 +196,32 @@ fn begin_partition_progress(partition: &str, total: u64, register: bool) {
     snapshot.begin_partition(partition, total);
 }
 
+/// Android sparse image magic. Such a file must be expanded before it is
+/// written; flashed as raw data it corrupts the target.
+pub(crate) const SPARSE_MAGIC: [u8; 4] = 0xed26_ff3a_u32.to_le_bytes();
+
+/// Refuse an Android sparse image before any write. Reads the first bytes
+/// through the handle that will be written and rewinds it.
+pub(crate) fn refuse_sparse_image(
+    file: &mut std::fs::File,
+    file_len: u64,
+    target: &str,
+    image: &Path,
+) -> Result<()> {
+    use std::io::Read;
+    let mut header = [0u8; 4];
+    let len = file_len.min(header.len() as u64) as usize;
+    file.read_exact(&mut header[..len])?;
+    file.seek(SeekFrom::Start(0))?;
+    if header == SPARSE_MAGIC {
+        return Err(EdlError::Session(format!(
+            "Flash {target}: {} is an Android sparse image; sparse expansion is not supported",
+            image.display()
+        )));
+    }
+    Ok(())
+}
+
 fn padded_transfer_bytes(num_sectors: usize, sector_size: usize) -> Result<u64> {
     let bytes = num_sectors
         .checked_mul(sector_size)
@@ -1414,6 +1440,7 @@ impl EdlSession {
                 "Flash requires a nonempty regular image and nonzero sector size".into(),
             ));
         }
+        refuse_sparse_image(&mut file, file_len, part_name, image)?;
         let image_sectors = file_len.div_ceil(sector_size);
         // An oversized image would spill into the next partition and brick
         // the device. `partition_sectors` comes from the caller's prior scan.
@@ -1535,12 +1562,14 @@ impl EdlSession {
         let mut sectors = Vec::with_capacity(images.len());
         let mut capacities = std::collections::BTreeMap::new();
         for &(lun, image) in images {
-            let metadata = std::fs::metadata(image)?;
+            let mut file = std::fs::File::open(image)?;
+            let metadata = file.metadata()?;
             if !metadata.is_file() || metadata.len() == 0 {
                 return Err(EdlError::Session(format!(
                     "Flash LUN {lun}: image must be a nonempty regular file"
                 )));
             }
+            refuse_sparse_image(&mut file, metadata.len(), &format!("LUN {lun}"), image)?;
             sectors.push((lun, metadata.len().div_ceil(sector_size)));
             if let std::collections::btree_map::Entry::Vacant(slot) = capacities.entry(lun) {
                 slot.insert(self.physical_lun_sector_count(lun)?);
@@ -1561,6 +1590,7 @@ impl EdlSession {
                 "Flash requires a nonempty regular image and nonzero sector size".into(),
             ));
         }
+        refuse_sparse_image(&mut file, file_len, &format!("LUN {lun}"), image)?;
         let image_sectors = file_len.div_ceil(sector_size);
         // An oversized image would spill past the last LBA (some Firehose
         // implementations wrap or corrupt adjacent storage).
@@ -1734,6 +1764,7 @@ impl EdlSession {
                 "Flash requires a nonempty regular image and nonzero sector size".into(),
             ));
         }
+        refuse_sparse_image(&mut file, file_len, part_name, image)?;
         let num_sectors = usize::try_from(file_len.div_ceil(sector_size))
             .map_err(|_| EdlError::Session("Image sector count exceeds usize".into()))?;
         // An oversized image would spill into the next partition and brick
@@ -1884,6 +1915,36 @@ fn boot_slot_from_attributes(a: u64, b: u64) -> Option<&'static str> {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn sparse_images_are_refused_and_other_handles_rewound() {
+        use std::io::{Read, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let cases: [(&str, Vec<u8>, bool); 3] = [
+            (
+                "sparse.img",
+                [SPARSE_MAGIC.as_slice(), &[0; 28]].concat(),
+                false,
+            ),
+            ("raw.img", b"raw image bytes".to_vec(), true),
+            ("short.img", SPARSE_MAGIC[..2].to_vec(), true),
+        ];
+        for (name, bytes, accepted) in cases {
+            let path = dir.path().join(name);
+            std::fs::File::create(&path)
+                .unwrap()
+                .write_all(&bytes)
+                .unwrap();
+            let mut file = std::fs::File::open(&path).unwrap();
+            let result = refuse_sparse_image(&mut file, bytes.len() as u64, "part", &path);
+            assert_eq!(result.is_ok(), accepted, "{name}");
+            if accepted {
+                let mut back = Vec::new();
+                file.read_to_end(&mut back).unwrap();
+                assert_eq!(back, bytes, "{name} must be read from the start");
+            }
+        }
+    }
 
     #[test]
     fn only_one_active_boot_entry_identifies_the_slot() {

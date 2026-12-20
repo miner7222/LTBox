@@ -532,6 +532,35 @@ fn partition_snapshot_rejects_stale_coordinates_and_sector_size_before_programmi
 }
 
 #[test]
+fn batch_rejects_a_sparse_image_before_erasing() {
+    let mut fixture = Fixture::new(512, false, None);
+    let mut sparse = super::super::SPARSE_MAGIC.to_vec();
+    sparse.resize(512, 0);
+    std::fs::write(&fixture.images[1], sparse).unwrap();
+    let requests = [
+        super::PartitionOperation {
+            label: LABELS[0],
+            image: None,
+            slot: 0,
+            lun: 4,
+        },
+        super::PartitionOperation {
+            label: LABELS[1],
+            image: Some(&fixture.images[1]),
+            slot: 0,
+            lun: 4,
+        },
+    ];
+    let err = fixture
+        .session
+        .apply_partition_batch(&requests, |_| {}, || {})
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Android sparse image"), "{err}");
+    assert!(fixture.events.lock().unwrap().is_empty());
+}
+
+#[test]
 fn mixed_batch_validates_later_sources_before_erasing_and_preserves_order() {
     for valid in [false, true] {
         let mut fixture = Fixture::new(512, false, None);
@@ -758,7 +787,7 @@ fn rawprogram_rejects_later_invalid_inputs_before_any_destructive_command() {
             std::fs::write(&second, invalid).unwrap();
             let (programs, patches) = if patch {
                 let valid_patch = dir.path().join("first_patch.xml");
-                std::fs::write(&valid_patch, r#"<data><patch filename="DISK" physical_partition_number="4" start_sector="0" size_in_bytes="4" value="1" /></data>"#).unwrap();
+                std::fs::write(&valid_patch, r#"<data><patch filename="DISK" physical_partition_number="4" start_sector="0" byte_offset="0" size_in_bytes="4" value="1" /></data>"#).unwrap();
                 (vec![first], vec![valid_patch, second])
             } else {
                 (vec![first, second], vec![])
@@ -1096,7 +1125,7 @@ fn rawprogram_only_notifies_for_a_real_erase_or_disk_patch() {
         ),
         (
             "",
-            r#"<patch filename="DISK" physical_partition_number="4" start_sector="0" size_in_bytes="4" value="1"/>"#,
+            r#"<patch filename="DISK" physical_partition_number="4" start_sector="0" byte_offset="0" size_in_bytes="4" value="1"/>"#,
             vec![Event::Start, Event::Patch("0".into(), "1".into())],
         ),
         (

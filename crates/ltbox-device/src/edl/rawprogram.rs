@@ -69,7 +69,21 @@ struct PatchNodePlan {
     value: String,
 }
 
-fn plan_patch_xml(xml_path: &Path) -> Result<Vec<PatchNodePlan>> {
+fn check_sector_size(node: &roxmltree::Node<'_, '_>, path: &Path, expected: u64) -> Result<()> {
+    if let Some(raw) = node.attribute("SECTOR_SIZE_IN_BYTES")
+        && raw.trim().parse::<u64>() != Ok(expected)
+    {
+        let pos = node.document().text_pos_at(node.range().start);
+        return Err(EdlError::Session(format!(
+            "{}:{pos} <{}>: SECTOR_SIZE_IN_BYTES='{raw}' does not match session sector size {expected}",
+            path.display(),
+            node.tag_name().name()
+        )));
+    }
+    Ok(())
+}
+
+fn plan_patch_xml(xml_path: &Path, sector_size: u64) -> Result<Vec<PatchNodePlan>> {
     let xml_content = ltbox_core::xml::read(xml_path)?;
     let doc = ltbox_core::xml::parse(&xml_content).map_err(|e| {
         EdlError::Session(format!("XML parse error in {}: {e}", xml_path.display()))
@@ -80,7 +94,17 @@ fn plan_patch_xml(xml_path: &Path) -> Result<Vec<PatchNodePlan>> {
             && node.attribute("filename") == Some("DISK")
     }) {
         let ctx = "<patch>";
+        check_sector_size(&node, xml_path, sector_size)?;
         require_destructive_coords(&node, ctx)?;
+        for attr in ["byte_offset", "size_in_bytes", "value"] {
+            if node.attribute(attr).is_none_or(|s| s.trim().is_empty()) {
+                let pos = node.document().text_pos_at(node.range().start);
+                return Err(EdlError::Session(format!(
+                    "{}:{pos} {ctx}: missing required {attr} on a DISK patch",
+                    xml_path.display()
+                )));
+            }
+        }
         let start_sector = node.attribute("start_sector").unwrap().to_owned();
         let start = parse_start_sector(&start_sector, ctx)?;
         plans.push(PatchNodePlan {
@@ -90,7 +114,7 @@ fn plan_patch_xml(xml_path: &Path) -> Result<Vec<PatchNodePlan>> {
             size: parse_xml_attr(&node, "size_in_bytes", 0, ctx)?,
             start_sector,
             start,
-            value: node.attribute("value").unwrap_or("").to_owned(),
+            value: node.attribute("value").unwrap().to_owned(),
         });
     }
     Ok(plans)
@@ -154,6 +178,42 @@ struct ProgramWrite<'a> {
 enum ProgramSource<'a> {
     File { file_len: u64, byte_offset: u64 },
     VerifiedAbl(&'a [u8]),
+}
+
+impl ProgramWrite<'_> {
+    // Stock XML can mark raw images sparse. Inspect the actual source, including
+    // split-super files and pinned ABL bytes, before applying any file offset.
+    fn check_image_format(&self, xml_path: &Path) -> Result<()> {
+        use super::SPARSE_MAGIC;
+        use std::io::Read;
+        let sparse = match self.source {
+            ProgramSource::VerifiedAbl(bytes) => bytes.starts_with(&SPARSE_MAGIC),
+            ProgramSource::File { file_len, .. } => {
+                let mut header = [0; 4];
+                let len = file_len.min(4) as usize;
+                std::fs::File::open(&self.image_path)
+                    .and_then(|mut file| file.read_exact(&mut header[..len]))
+                    .map_err(|e| {
+                        EdlError::Session(format!(
+                            "{} <program label={}>: cannot read {}: {e}",
+                            xml_path.display(),
+                            self.label,
+                            self.image_path.display()
+                        ))
+                    })?;
+                header == SPARSE_MAGIC
+            }
+        };
+        if sparse {
+            return Err(EdlError::Session(format!(
+                "{} <program label={}>: {} is an Android sparse image; sparse expansion is not supported",
+                xml_path.display(),
+                self.label,
+                self.image_path.display()
+            )));
+        }
+        Ok(())
+    }
 }
 
 fn plan_program_node<'a>(
@@ -703,11 +763,21 @@ impl EdlSession {
         verified_abl: Option<&[u8]>,
         on_first_write: impl FnOnce(),
     ) -> Result<()> {
+        let sector_size = self.dev.fh_config().storage_sector_size as u64;
         let patch_plans = patch_xmls
             .iter()
-            .map(|path| plan_patch_xml(path))
+            .map(|path| plan_patch_xml(path, sector_size))
             .collect::<Result<Vec<_>>>()?;
         let docs = documents(program_xmls)?;
+        // Wipe pre-erases and keep-data ranges also use placeholder programs.
+        for (path, doc) in &docs {
+            for node in doc.descendants() {
+                let kind = node.tag_name().name();
+                if kind.eq_ignore_ascii_case("program") || kind.eq_ignore_ascii_case("erase") {
+                    check_sector_size(&node, path, sector_size)?;
+                }
+            }
+        }
         Self::check_super_images(&docs)?;
         let keep = mode == RawprogramMode::KeepData;
         let ranges = if keep {
@@ -715,7 +785,6 @@ impl EdlSession {
         } else {
             Vec::new()
         };
-        let sector_size = self.dev.fh_config().storage_sector_size as u64;
         for patch in patch_plans.iter().flatten() {
             let size = self.lun_sector_count_for_guard(patch.lun)?;
             patch.check(&ranges, sector_size, keep, size)?;
@@ -844,6 +913,7 @@ impl EdlSession {
                 }
                 let plan = plan_program_node(&node, dir, sector_size as u64, verified_abl)?;
                 if let ProgramNodePlan::Write(write) = &plan {
+                    write.check_image_format(path)?;
                     let ctx = format!("{} <program label={label}>", path.display());
                     if keep {
                         let start = parse_start_sector(&write.start_sector, &ctx)?;
@@ -1562,7 +1632,7 @@ mod tests {
             "patch0.xml",
             r#"<patches><patch filename="DISK" physical_partition_number="0" start_sector="NUM_DISK_SECTORS-x." byte_offset="0" size_in_bytes="8" value="1"/></patches>"#,
         );
-        assert!(plan_patch_xml(&fw.path().join("patch0.xml")).is_err());
+        assert!(plan_patch_xml(&fw.path().join("patch0.xml"), 512).is_err());
         let wipe = TempXml::new(
             r#"<data><program label="metadata" physical_partition_number="0" start_sector="1e3" num_partition_sectors="8"/></data>"#,
         );
@@ -1716,6 +1786,112 @@ mod tests {
                 &mut total,
             )
             .map(|steps| steps.len())
+    }
+
+    #[test]
+    fn planning_rejects_sparse_magic_regardless_of_xml_flag() {
+        let fw = TempFirmwareDir::new();
+        let magic = [0x3a, 0xff, 0x26, 0xed];
+        for (label, file, flag, pinned) in [
+            ("metadata", "metadata.img", "", None),
+            ("super", "super_1.img", r#"sparse="false""#, None),
+            (
+                "abl_a",
+                "abl.img",
+                r#"sparse="true""#,
+                Some(magic.as_slice()),
+            ),
+        ] {
+            fw.write_bytes(file, if pinned.is_some() { &[0; 4] } else { &magic });
+            fw.write("rawprogram0.xml", &format!(
+                r#"<data><program label="{label}" filename="{file}" {flag} num_partition_sectors="1" physical_partition_number="0" start_sector="1"/></data>"#
+            ));
+            let xmls = RawprogramXml::read_all(&[fw.path().join("rawprogram0.xml")]).unwrap();
+            let (mut session, _) = fake_session(None);
+            let err = session
+                .flash_rawprogram_sources(&xmls, &[], RawprogramMode::Verbatim, pinned, || panic!())
+                .unwrap_err()
+                .to_string();
+            for part in ["sparse", file, &format!("label={label}"), "rawprogram0.xml"] {
+                assert!(err.contains(part), "{err}");
+            }
+        }
+
+        fw.write_bytes("raw.img", b"raw");
+        let doc = ltbox_core::xml::parse(
+            r#"<data><program label="boot" filename="raw.img" sparse="true" num_partition_sectors="1" physical_partition_number="0" start_sector="1"/></data>"#,
+        )
+        .unwrap();
+        let (mut session, _) = fake_session(Some(gpt_header_sector()));
+        let steps = session
+            .plan_steps(
+                &fw.path().join("rawprogram0.xml"),
+                &doc,
+                RawprogramMode::Verbatim,
+                &[],
+                None,
+                &mut 0,
+            )
+            .unwrap();
+        assert!(matches!(
+            steps.as_slice(),
+            [Step::Program(ProgramNodePlan::Write(_))]
+        ));
+    }
+
+    #[test]
+    fn planning_rejects_mismatched_sector_sizes_before_writes() {
+        let fw = TempFirmwareDir::new();
+        fw.write_bytes("boot.img", b"boot");
+        for (kind, attrs) in [
+            ("program", r#"label="boot" filename="boot.img""#),
+            ("program", r#"label="userdata" filename="""#),
+            ("erase", ""),
+            (
+                "patch",
+                r#"filename="DISK" byte_offset="0" size_in_bytes="4" value="1""#,
+            ),
+        ] {
+            fw.write("plan.xml", &format!(
+                r#"<data><{kind} {attrs} SECTOR_SIZE_IN_BYTES="4096" num_partition_sectors="1" physical_partition_number="0" start_sector="1"/></data>"#
+            ));
+            let paths = [fw.path().join("plan.xml")];
+            let (programs, patches) = if kind == "patch" {
+                (vec![], paths.to_vec())
+            } else {
+                (RawprogramXml::read_all(&paths).unwrap(), vec![])
+            };
+            let (mut session, _) = fake_session(None);
+            let err = session
+                .flash_rawprogram_sources(
+                    &programs,
+                    &patches,
+                    RawprogramMode::Wipe,
+                    None,
+                    || panic!(),
+                )
+                .unwrap_err()
+                .to_string();
+            for part in [kind, "SECTOR_SIZE_IN_BYTES", "4096", "512"] {
+                assert!(err.contains(part), "{err}");
+            }
+        }
+    }
+
+    #[test]
+    fn planning_requires_disk_patch_fields() {
+        let fw = TempFirmwareDir::new();
+        for field in [r#"byte_offset="0""#, r#"size_in_bytes="8""#, r#"value="1""#] {
+            let xml = r#"<patches><patch filename="DISK" physical_partition_number="0" start_sector="1" byte_offset="0" size_in_bytes="8" value="1"/></patches>"#;
+            fw.write("patch.xml", &xml.replace(field, ""));
+            let err = plan_patch_xml(&fw.path().join("patch.xml"), 512)
+                .err()
+                .expect("missing patch field");
+            assert!(
+                err.to_string().contains(field.split_once('=').unwrap().0),
+                "{err}"
+            );
+        }
     }
 
     #[test]

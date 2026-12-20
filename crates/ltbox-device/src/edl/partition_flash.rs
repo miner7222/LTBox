@@ -63,7 +63,7 @@ impl<'a> PreparedFlash<'a> {
                 num_sectors: span,
             });
         };
-        let file = File::open(path)?;
+        let mut file = File::open(path)?;
         let metadata = file.metadata()?;
         let file_len = metadata.len();
         if !metadata.is_file() || file_len == 0 {
@@ -71,6 +71,7 @@ impl<'a> PreparedFlash<'a> {
                 "Flash {label}: image must be a nonempty regular file"
             )));
         }
+        super::refuse_sparse_image(&mut file, file_len, label, path)?;
         if sector_size == 0 {
             return Err(EdlError::Session("Storage sector size is zero".into()));
         }
