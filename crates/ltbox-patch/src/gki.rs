@@ -167,6 +167,7 @@ fn extract_kernel_from_boot_img(boot_img: &Path, dst: &Path, work_dir: &Path) ->
             boot_img.display()
         )));
     }
+    validate_kernel_image(&donor_kernel, &boot_img.display())?;
     let copied = fs::copy(&donor_kernel, dst)
         .map_err(|e| LtboxError::Patch(format!("copy donor kernel: {e}")))?;
     // Best-effort: a leftover subdir is wiped by the next run.
@@ -207,6 +208,25 @@ fn extract_kernel_from_zip(zip_path: &Path, dst: &Path) -> Result<()> {
             names.iter().filter(|n| basename(n) == *candidate).collect();
         if !matches.is_empty() {
             matches.sort_by_key(|n| (n.matches('/').count(), n.to_lowercase()));
+            let min_depth = matches[0].matches('/').count();
+            let shallowest: Vec<&String> = matches
+                .iter()
+                .copied()
+                .filter(|n| n.matches('/').count() == min_depth)
+                .collect();
+            if shallowest.len() > 1 {
+                return Err(LtboxError::Patch(format!(
+                    "kernel zip {} has {} ambiguous `{candidate}` entries ({}); \
+                     supply a zip with a single kernel",
+                    zip_path.display(),
+                    shallowest.len(),
+                    shallowest
+                        .iter()
+                        .map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )));
+            }
             picked = Some(matches[0].clone());
             break 'outer;
         }
@@ -241,6 +261,8 @@ fn extract_kernel_from_zip(zip_path: &Path, dst: &Path) -> Result<()> {
         )));
     }
     drop(entry);
+    drop(out);
+    validate_kernel_image(dst, &format!("kernel zip entry {name}"))?;
     live_tr!(
         "GKI",
         "log_gki_staged",
@@ -249,6 +271,44 @@ fn extract_kernel_from_zip(zip_path: &Path, dst: &Path) -> Result<()> {
     );
     Ok(())
 }
+
+/// Refuse a staged kernel that is empty or does not start with a known kernel
+/// format, before it is repacked into the boot image. Accepts an ARM64 `Image`
+/// (magic at 0x38) and the gzip / LZ4 (legacy, frame) / xz / bzip2 containers.
+/// `label` names the source in the error.
+fn validate_kernel_image(path: &Path, label: &dyn std::fmt::Display) -> Result<()> {
+    let mut head = Vec::with_capacity(KERNEL_HEAD_LEN);
+    fs::File::open(path)
+        .and_then(|f| f.take(KERNEL_HEAD_LEN as u64).read_to_end(&mut head))
+        .map_err(|e| LtboxError::Patch(format!("read staged kernel from {label}: {e}")))?;
+    if head.is_empty() {
+        return Err(LtboxError::Patch(format!(
+            "kernel from {label} is empty; refusing to repack"
+        )));
+    }
+    let known = head.get(0x38..0x3c) == Some(b"ARM\x64".as_slice())
+        || KERNEL_CONTAINER_MAGICS.iter().any(|m| head.starts_with(m));
+    if !known {
+        return Err(LtboxError::Patch(format!(
+            "kernel from {label} is not a recognised kernel format (expected ARM64 Image, \
+             gzip, LZ4, xz or bzip2); refusing to repack"
+        )));
+    }
+    Ok(())
+}
+
+/// Bytes read to classify a kernel: covers the ARM64 magic at 0x38.
+const KERNEL_HEAD_LEN: usize = 0x40;
+
+/// Leading magics of compressed kernel payloads: gzip, LZ4 legacy, LZ4 frame,
+/// xz, bzip2.
+const KERNEL_CONTAINER_MAGICS: &[&[u8]] = &[
+    &[0x1f, 0x8b],
+    &[0x02, 0x21, 0x4c, 0x18],
+    &[0x04, 0x22, 0x4d, 0x18],
+    &[0xfd, b'7', b'z', b'X', b'Z', 0x00],
+    b"BZh",
+];
 
 fn basename(path: &str) -> &str {
     match path.rfind('/') {
@@ -287,5 +347,106 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         fs::write(tmp.path(), b"ELF\x7f random bytes no banner").unwrap();
         assert_eq!(extract_linux_version(tmp.path()), None);
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, data) in entries {
+            archive
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+
+    fn arm64_image() -> Vec<u8> {
+        let mut data = vec![0u8; 0x80];
+        data[0x38..0x3c].copy_from_slice(b"ARM\x64");
+        data
+    }
+
+    fn extract(entries: &[(&str, &[u8])]) -> (tempfile::TempDir, Result<()>) {
+        let temp = tempfile::tempdir().unwrap();
+        let zip = temp.path().join("k.zip");
+        write_zip(&zip, entries);
+        let result = extract_kernel_from_zip(&zip, &temp.path().join("kernel"));
+        (temp, result)
+    }
+
+    #[test]
+    fn zip_with_two_same_depth_kernels_is_ambiguous() {
+        let image = arm64_image();
+        let (_t, result) = extract(&[("a/Image", &image), ("b/Image", &image)]);
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("a/Image") && msg.contains("b/Image"), "{msg}");
+    }
+
+    #[test]
+    fn zip_root_kernel_beats_subdir_kernel() {
+        let image = arm64_image();
+        let mut other = arm64_image();
+        other[0] = 0x55;
+        let (t, result) = extract(&[("sub/Image", &other), ("Image", &image)]);
+        result.unwrap();
+        assert_eq!(fs::read(t.path().join("kernel")).unwrap(), image);
+    }
+
+    #[test]
+    fn zip_shallowest_unique_kernel_is_picked() {
+        let image = arm64_image();
+        let (t, result) = extract(&[("x/y/Image", &[0u8; 8]), ("x/Image", &image)]);
+        result.unwrap();
+        assert_eq!(fs::read(t.path().join("kernel")).unwrap(), image);
+    }
+
+    #[test]
+    fn zip_empty_kernel_is_rejected() {
+        let (_t, result) = extract(&[("Image", b"")]);
+        assert!(result.unwrap_err().to_string().contains("empty"));
+    }
+
+    #[test]
+    fn zip_non_kernel_bytes_are_rejected() {
+        let (_t, result) = extract(&[("Image", b"\x13\x37random bytes that are no kernel at all")]);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("not a recognised kernel format")
+        );
+    }
+
+    #[test]
+    fn every_accepted_kernel_magic_passes() {
+        // Literal signatures, not the production table, so a typo there fails.
+        let magics: [&[u8]; 5] = [
+            b"\x1f\x8b",                 // gzip
+            b"\x02\x21\x4c\x18",         // LZ4 legacy
+            b"\x04\x22\x4d\x18",         // LZ4 frame
+            b"\xfd\x37\x7a\x58\x5a\x00", // xz
+            b"\x42\x5a\x68",             // bzip2
+        ];
+        let mut samples: Vec<Vec<u8>> = vec![arm64_image()];
+        for magic in magics {
+            let mut data = magic.to_vec();
+            data.extend_from_slice(b"payload");
+            samples.push(data);
+        }
+        assert_eq!(samples.len(), 6);
+        for data in &samples {
+            let (_t, result) = extract(&[("Image", data)]);
+            result.unwrap_or_else(|e| panic!("{:02x?} rejected: {e}", &data[..4]));
+        }
+    }
+
+    #[test]
+    fn validate_rejects_arm64_magic_at_wrong_offset() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut data = vec![0u8; 0x80];
+        data[0x40..0x44].copy_from_slice(b"ARM\x64");
+        fs::write(tmp.path(), data).unwrap();
+        assert!(validate_kernel_image(tmp.path(), &"donor").is_err());
     }
 }

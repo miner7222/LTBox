@@ -43,9 +43,70 @@ pub(crate) fn copy_capped(
     Ok(copied)
 }
 
+/// Bytes of the ELF header needed to read `e_machine`.
+const ELF_HEADER_PROBE: usize = 20;
+
+/// `e_machine` of AArch64.
+const EM_AARCH64: u16 = 183;
+
+/// Require the staged file at `path` to be a non-empty ELF64 little-endian
+/// AArch64 object (`7f 45 4c 46`, `EI_CLASS`=2, `EI_DATA`=1, `e_machine`=183).
+/// `label` names the archive entry in the error.
+pub(crate) fn require_aarch64_elf(path: &Path, label: impl std::fmt::Display) -> Result<()> {
+    let mut head = Vec::with_capacity(ELF_HEADER_PROBE);
+    fs::File::open(path)
+        .and_then(|f| f.take(ELF_HEADER_PROBE as u64).read_to_end(&mut head))
+        .map_err(|e| LtboxError::Patch(format!("read staged {label}: {e}")))?;
+    if head.is_empty() {
+        return Err(LtboxError::Patch(format!("{label} is empty")));
+    }
+    let machine = head.get(18..20).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let is_aarch64_elf64_le = head.starts_with(b"\x7fELF")
+        && head.get(4) == Some(&2)
+        && head.get(5) == Some(&1)
+        && machine == Some(EM_AARCH64);
+    if !is_aarch64_elf64_le {
+        return Err(LtboxError::Patch(format!(
+            "{label} is not an ELF64 little-endian AArch64 binary"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn elf_header(class: u8, data: u8, machine: u16) -> Vec<u8> {
+        let mut h = vec![0u8; 64];
+        h[..4].copy_from_slice(b"\x7fELF");
+        h[4] = class;
+        h[5] = data;
+        h[18..20].copy_from_slice(&machine.to_le_bytes());
+        h
+    }
+
+    fn check(bytes: &[u8]) -> Result<()> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("f");
+        fs::write(&path, bytes).unwrap();
+        require_aarch64_elf(&path, "entry")
+    }
+
+    #[test]
+    fn aarch64_elf_header_passes() {
+        check(&elf_header(2, 1, 183)).unwrap();
+    }
+
+    #[test]
+    fn empty_or_foreign_binaries_are_rejected() {
+        assert!(check(b"").unwrap_err().to_string().contains("empty"));
+        assert!(check(&elf_header(2, 1, 62)).is_err(), "x86-64");
+        assert!(check(&elf_header(1, 1, 183)).is_err(), "ELF32");
+        assert!(check(&elf_header(2, 2, 183)).is_err(), "big-endian");
+        assert!(check(b"\x7fELF\x02\x01").is_err(), "truncated");
+        assert!(check(b"MZ not an elf at all, just text").is_err());
+    }
 
     #[test]
     fn under_cap_streams_all_bytes() {

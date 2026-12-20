@@ -215,12 +215,63 @@ fn run_magiskboot_with_env(work_dir: &Path, args: &[&str], envs: &[(&str, &str)]
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
-    let status = command.status().map_err(|e| {
+    let mut child = command.spawn().map_err(|e| {
         LtboxError::BootImage(format!("Cannot run isolated magiskboot helper: {e}"))
     })?;
+    let status = wait_with_deadline(&mut child, MAGISKBOOT_TIMEOUT)?;
     status.code().ok_or_else(|| {
         LtboxError::BootImage("magiskboot helper terminated without an exit code".into())
     })
+}
+
+/// Longest a single magiskboot helper invocation may run before it is killed.
+const MAGISKBOOT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Poll interval while waiting for the helper.
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Wait for `child` up to `timeout`. On timeout the child is killed and reaped
+/// and a [`LtboxError::BootImage`] timeout error is returned.
+fn wait_with_deadline(
+    child: &mut std::process::Child,
+    timeout: std::time::Duration,
+) -> Result<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(e) => {
+                let state = stop_child(child);
+                return Err(LtboxError::BootImage(format!(
+                    "Cannot wait for magiskboot helper: {e}{state}"
+                )));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            let state = stop_child(child);
+            return Err(LtboxError::BootImage(format!(
+                "magiskboot helper timed out after {}s{state}",
+                timeout.as_secs_f32()
+            )));
+        }
+        std::thread::sleep(WAIT_POLL);
+    }
+}
+
+/// Kill and reap `child` without blocking on a process that could not be
+/// killed. Returns a suffix describing what happened, for the error text.
+fn stop_child(child: &mut std::process::Child) -> String {
+    match child.kill() {
+        Ok(()) => match child.wait() {
+            Ok(_) => " and was killed".into(),
+            Err(e) => format!("; it was killed but could not be reaped: {e}"),
+        },
+        Err(e) => match child.try_wait() {
+            Ok(Some(_)) => " and had already exited".into(),
+            _ => format!("; it could not be killed and may still be running: {e}"),
+        },
+    }
 }
 
 fn sha1_hash(data: &[u8]) -> String {
@@ -245,5 +296,58 @@ mod tests {
     fn root_ramdisk_name_rejects_missing_ramdisk() {
         let temp = tempfile::tempdir().unwrap();
         assert!(root_ramdisk_name(temp.path()).is_err());
+    }
+
+    fn long_running_child() -> std::process::Child {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn wait_with_deadline_kills_and_reaps_a_hung_child() {
+        let mut child = long_running_child();
+        let started = std::time::Instant::now();
+        let error =
+            wait_with_deadline(&mut child, std::time::Duration::from_millis(200)).unwrap_err();
+        assert!(matches!(error, LtboxError::BootImage(_)), "{error:?}");
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        // Already reaped: try_wait yields the stored status, not a live child.
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn wait_with_deadline_returns_the_exit_status_of_a_finished_child() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit 3"]);
+            c
+        };
+        #[cfg(unix)]
+        let mut command = {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "exit 3"]);
+            c
+        };
+        let mut child = command.spawn().unwrap();
+        let status = wait_with_deadline(&mut child, std::time::Duration::from_secs(30)).unwrap();
+        assert_eq!(status.code(), Some(3));
     }
 }

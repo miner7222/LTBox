@@ -226,6 +226,12 @@ pub fn extract_apk_payload(apk_path: &Path, staging_dir: &Path) -> Result<()> {
                 crate::zip_util::MAX_ENTRY_BYTES,
                 entry_name,
             )?;
+            if *required {
+                crate::zip_util::require_aarch64_elf(
+                    &dst_path,
+                    format_args!("APK entry {entry_name} (staged as {dst_name})"),
+                )?;
+            }
             staged = true;
             break;
         }
@@ -622,9 +628,77 @@ mod tests {
             archive
                 .start_file(*name, zip::write::SimpleFileOptions::default())
                 .unwrap();
-            archive.write_all(name.as_bytes()).unwrap();
+            if name.starts_with("lib/") {
+                archive.write_all(&aarch64_elf()).unwrap();
+            } else {
+                archive.write_all(name.as_bytes()).unwrap();
+            }
         }
         archive.finish().unwrap();
+    }
+
+    /// Minimal ELF64 little-endian AArch64 header.
+    fn aarch64_elf() -> Vec<u8> {
+        let mut header = vec![0u8; 64];
+        header[..4].copy_from_slice(b"\x7fELF");
+        header[4] = 2;
+        header[5] = 1;
+        header[18..20].copy_from_slice(&183u16.to_le_bytes());
+        header
+    }
+
+    fn write_apk_with(path: &Path, entries: &[(&str, Vec<u8>)]) {
+        use std::io::Write;
+        let mut archive = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        for (name, data) in entries {
+            archive
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            archive.write_all(data).unwrap();
+        }
+        archive.finish().unwrap();
+    }
+
+    fn core_with(init: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
+        vec![
+            ("lib/arm64-v8a/libmagisk.so", aarch64_elf()),
+            ("lib/arm64-v8a/libmagiskinit.so", init),
+            ("lib/arm64-v8a/libinit-ld.so", aarch64_elf()),
+        ]
+    }
+
+    #[test]
+    fn empty_required_entry_is_rejected_by_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let apk = temp.path().join("magisk.apk");
+        write_apk_with(&apk, &core_with(Vec::new()));
+        let error = extract_apk_payload(&apk, &temp.path().join("work")).unwrap_err();
+        assert!(error.to_string().contains("libmagiskinit.so"), "{error}");
+    }
+
+    #[test]
+    fn non_aarch64_elf_required_entry_is_rejected() {
+        let temp = tempfile::tempdir().unwrap();
+        let apk = temp.path().join("magisk.apk");
+        let mut x86 = aarch64_elf();
+        x86[18..20].copy_from_slice(&62u16.to_le_bytes());
+        write_apk_with(&apk, &core_with(x86));
+        let error = extract_apk_payload(&apk, &temp.path().join("work")).unwrap_err();
+        assert!(error.to_string().contains("libmagiskinit.so"), "{error}");
+    }
+
+    #[test]
+    fn minimal_aarch64_elf_payload_and_empty_optional_entries_pass() {
+        let temp = tempfile::tempdir().unwrap();
+        let apk = temp.path().join("magisk.apk");
+        let mut entries = core_with(aarch64_elf());
+        entries.push(("assets/util_functions.sh", Vec::new()));
+        entries.push(("assets/stub.apk", Vec::new()));
+        write_apk_with(&apk, &entries);
+        let staging = temp.path().join("work");
+        extract_apk_payload(&apk, &staging).unwrap();
+        assert!(staging.join(UTIL_FUNCTIONS).is_file());
+        assert!(staging.join(STUB_APK).is_file());
     }
 
     const CORE_ENTRIES: [&str; 3] = [
