@@ -238,6 +238,35 @@ struct Overlays {
     package_supplies_efisp: bool,
 }
 
+/// Recovery stage at failure. The guards still perform cleanup: only an armed
+/// Fastboot bridge reboots to system, and only an open EDL session can reset
+/// according to the start mode or probe override. After the first attempted
+/// mutation the write latch suppresses that reset, leaving ABL recovery to
+/// the transfer paths. Deferred efisp errors surface after the explicit reboot.
+enum FlashError {
+    BeforeEdl(String),
+    EdlBeforeWrite(String),
+    AfterWrite(String),
+}
+
+impl FlashError {
+    fn in_edl(phases: &PhaseReporter, message: String) -> Self {
+        if phases.writes_started() {
+            Self::AfterWrite(message)
+        } else {
+            Self::EdlBeforeWrite(message)
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::BeforeEdl(message)
+            | Self::EdlBeforeWrite(message)
+            | Self::AfterWrite(message) => message,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn flash_worker(
     cfg: WorkflowConfig,
@@ -272,11 +301,30 @@ pub(crate) fn flash_worker(
         ll,
         phases: &phases,
     };
-    phase_1_validate(&run)?;
-    let firmware = phase_2_prepare(&run, firmware_identity.as_ref(), user_abl_path.as_deref())?;
-    let images = phase_3_inspect(&run, &firmware)?;
-    let (plan, mut bridge) = phase_4_plan(
+    run_phases(
         &mut run,
+        firmware_identity.as_ref(),
+        user_abl_path.as_deref(),
+        loader_override,
+        started_in_fastboot,
+    )
+    .map_err(FlashError::into_message)
+}
+
+fn run_phases(
+    run: &mut FlashRun<'_>,
+    firmware_identity: Option<&FirmwareIdentity>,
+    user_abl_path: Option<&str>,
+    loader_override: Option<String>,
+    started_in_fastboot: bool,
+) -> Result<(), FlashError> {
+    let phases = run.phases;
+    let edl_start = run.edl_start;
+    phase_1_validate(run)?;
+    let firmware = phase_2_prepare(run, firmware_identity, user_abl_path)?;
+    let images = phase_3_inspect(run, &firmware)?;
+    let (plan, mut bridge) = phase_4_plan(
+        run,
         &firmware,
         &images,
         loader_override,
@@ -286,19 +334,19 @@ pub(crate) fn flash_worker(
     // Both guards stay in this frame. Only a successful transition disarms
     // the bridge, and the first write transfers recovery to the ABL paths.
     let exit = Cell::new(None);
-    let mut guard = phase_5_open(&run, &plan, &mut bridge, |session| {
-        if let Some(action) = pre_write_exit(&phases, edl_start, exit.get()) {
+    let mut guard = phase_5_open(run, &plan, &mut bridge, |session| {
+        if let Some(action) = pre_write_exit(phases, edl_start, exit.get()) {
             abort_before_writes(session, action == EdlProbeExit::ResetToEdl);
         }
     })?;
     let session = &mut guard.transport;
-    let overlays = phase_6_stage(&mut run, &firmware, &images, &plan, session, &exit)?;
-    phase_7_transfer(&run, &firmware, &plan, &overlays, session)?;
-    let efisp_failure = phase_8_apply(&run, &firmware, &plan, &overlays, session)?;
-    phase_9_reboot(&run, session, efisp_failure)
+    let overlays = phase_6_stage(run, &firmware, &images, &plan, session, &exit)?;
+    phase_7_transfer(run, &firmware, &plan, &overlays, session)?;
+    let efisp_failure = phase_8_apply(run, &firmware, &plan, &overlays, session)?;
+    phase_9_reboot(run, session, efisp_failure)
 }
 
-fn phase_1_validate(run: &FlashRun<'_>) -> Result<(), String> {
+fn phase_1_validate(run: &FlashRun<'_>) -> Result<(), FlashError> {
     let FlashRun {
         phases,
         fw_dir,
@@ -308,10 +356,10 @@ fn phase_1_validate(run: &FlashRun<'_>) -> Result<(), String> {
     // Phase 1/9 — Validate firmware inputs.
     live!("[Flash] {}", phases.marker(1));
     if !fw_dir.exists() {
-        return Err(tr_args!(
+        return Err(FlashError::BeforeEdl(tr_args!(
             "err_flash_firmware_folder_missing",
             path = fw_folder
-        ));
+        )));
     }
     live_tr!("Flash", "live_flash_firmware_folder", path = fw_folder);
     Ok(())
@@ -321,7 +369,7 @@ fn phase_2_prepare(
     run: &FlashRun<'_>,
     firmware_identity: Option<&FirmwareIdentity>,
     user_abl_path: Option<&str>,
-) -> Result<PreparedFirmware, String> {
+) -> Result<PreparedFirmware, FlashError> {
     let FlashRun {
         phases,
         fw_dir,
@@ -337,11 +385,12 @@ fn phase_2_prepare(
     // region/AVB/ARB planning below need the decompressed images. Nothing has moved yet on failure.
     // Phase 2/9 — Decompress packaged images.
     live!("[Flash] {}", phases.marker(2));
-    decompress_zst_images(fw_dir)?;
+    decompress_zst_images(fw_dir).map_err(FlashError::BeforeEdl)?;
 
     let mut verified = firmware_identity
         .map(|approved| verify_firmware(fw_dir, approved))
-        .transpose()?;
+        .transpose()
+        .map_err(FlashError::BeforeEdl)?;
     let firmware_identity = verified.as_ref().map(|fw| &fw.identity);
     let target_is_canoe = firmware_identity.is_some_and(FirmwareIdentity::uses_gbl);
     let (fw_key_class, firmware_fingerprint) = firmware_identity
@@ -354,7 +403,8 @@ fn phase_2_prepare(
     // Only the private copy may reach either restore or failure recovery.
     let user_abl = user_abl_path
         .map(|path| stage_user_abl(std::path::Path::new(path), target_is_canoe))
-        .transpose()?;
+        .transpose()
+        .map_err(FlashError::BeforeEdl)?;
     let mut canoe_abl_snapshot = None;
     if target_is_canoe {
         let firmware_load = verified
@@ -369,21 +419,26 @@ fn phase_2_prepare(
             device_abl,
             cfg.modify_region,
             cfg.wipe,
-        )?;
+        )
+        .map_err(FlashError::BeforeEdl)?;
         if user_abl.is_none() && !device_abl {
             canoe_abl_snapshot = verified.as_mut().and_then(|fw| fw.abl.take());
         }
         if no_efisp_load {
             // Manual targets can be rejected using only firmware input.
             if rb_mode == ltbox_patch::rollback::RollbackMode::Manual {
-                let firmware = firmware_rollback_indices(fw_dir)?;
+                let firmware = firmware_rollback_indices(fw_dir).map_err(FlashError::BeforeEdl)?;
                 if manual_rollback_indices != Some(firmware) {
-                    return Err(ltbox_core::i18n::tr("err_flash_no_efisp_rollback"));
+                    return Err(FlashError::BeforeEdl(ltbox_core::i18n::tr(
+                        "err_flash_no_efisp_rollback",
+                    )));
                 }
             }
         }
     } else if no_efisp_load || device_abl {
-        return Err(ltbox_core::i18n::tr("err_abl_efisp_undetermined"));
+        return Err(FlashError::BeforeEdl(ltbox_core::i18n::tr(
+            "err_abl_efisp_undetermined",
+        )));
     }
 
     Ok(PreparedFirmware {
@@ -399,7 +454,7 @@ fn phase_2_prepare(
 fn phase_3_inspect(
     run: &FlashRun<'_>,
     firmware: &PreparedFirmware,
-) -> Result<FirmwareImages, String> {
+) -> Result<FirmwareImages, FlashError> {
     let FlashRun {
         phases,
         conn,
@@ -491,7 +546,7 @@ fn phase_3_inspect(
                         fingerprint = fingerprint
                     );
                     let err = ltbox_core::i18n::tr("err_flash_model_mismatch_pre_edl");
-                    return Err(err);
+                    return Err(FlashError::BeforeEdl(err));
                 }
             }
         }
@@ -509,6 +564,17 @@ fn phase_3_inspect(
 type Bridge<F> = Option<AbortGuard<(), F>>;
 
 fn phase_4_plan(
+    run: &mut FlashRun<'_>,
+    firmware: &PreparedFirmware,
+    images: &FirmwareImages,
+    loader_override: Option<String>,
+    started_in_fastboot: bool,
+) -> Result<(FlashPlan, Bridge<impl FnOnce(&mut ()) + use<>>), FlashError> {
+    build_flash_plan(run, firmware, images, loader_override, started_in_fastboot)
+        .map_err(FlashError::BeforeEdl)
+}
+
+fn build_flash_plan(
     run: &mut FlashRun<'_>,
     firmware: &PreparedFirmware,
     images: &FirmwareImages,
@@ -985,19 +1051,33 @@ fn phase_5_open<F: FnOnce(&mut EdlSession)>(
     plan: &FlashPlan,
     bridge: &mut Bridge<impl FnOnce(&mut ())>,
     recover: F,
-) -> Result<AbortGuard<EdlSession, F>, String> {
+) -> Result<AbortGuard<EdlSession, F>, FlashError> {
     let FlashRun { phases, conn, .. } = *run;
     // Phase 5/9 — Enter EDL and open the Firehose transport.
     live!("[Flash] {}", phases.marker(5));
-    transition_to_edl(conn)?;
+    transition_to_edl(conn).map_err(FlashError::BeforeEdl)?;
 
     if let Some(guard) = bridge {
         guard.disarm();
     }
-    Ok(AbortGuard::new(open_edl_session(&plan.loader)?, recover))
+    Ok(AbortGuard::new(
+        open_edl_session(&plan.loader).map_err(FlashError::EdlBeforeWrite)?,
+        recover,
+    ))
 }
 
 fn phase_6_stage(
+    run: &mut FlashRun<'_>,
+    firmware: &PreparedFirmware,
+    images: &FirmwareImages,
+    plan: &FlashPlan,
+    session: &mut EdlSession,
+    exit: &Cell<Option<EdlProbeExit>>,
+) -> Result<Overlays, FlashError> {
+    stage_overlays(run, firmware, images, plan, session, exit).map_err(FlashError::EdlBeforeWrite)
+}
+
+fn stage_overlays(
     run: &mut FlashRun<'_>,
     firmware: &PreparedFirmware,
     images: &FirmwareImages,
@@ -1738,7 +1818,7 @@ fn phase_7_transfer(
     plan: &FlashPlan,
     overlays: &Overlays,
     session: &mut EdlSession,
-) -> Result<(), String> {
+) -> Result<(), FlashError> {
     let FlashRun {
         phases,
         fw_dir,
@@ -1775,15 +1855,19 @@ fn phase_7_transfer(
     // Rollback and overlay planning reopen vbmeta_system by name. Recheck
     // that input and the firmware ABL before rawprogram can start writing.
     if let Some(fw) = verified {
-        fw.check_vbmeta(fw_dir)?;
+        fw.check_vbmeta(fw_dir)
+            .map_err(FlashError::EdlBeforeWrite)?;
     }
     if let Some(expected) = canoe_abl_snapshot
         && std::fs::read(fw_dir.join("abl.elf")).ok().as_deref() != Some(expected)
     {
-        return Err(ltbox_core::i18n::tr("err_abl_efisp_undetermined"));
+        return Err(FlashError::EdlBeforeWrite(ltbox_core::i18n::tr(
+            "err_abl_efisp_undetermined",
+        )));
     }
     if *target_is_canoe {
-        validate_canoe_rawprogram(raw_xmls, canoe_abl_snapshot, no_efisp_load)?;
+        validate_canoe_rawprogram(raw_xmls, canoe_abl_snapshot, no_efisp_load)
+            .map_err(FlashError::EdlBeforeWrite)?;
     }
     let mode = if cfg.wipe {
         RawprogramMode::Wipe
@@ -1797,7 +1881,7 @@ fn phase_7_transfer(
     {
         let err = tr_args!("err_flash_firmware_failed", error = e.to_string());
         abort_transfer(run, overlays, session);
-        return Err(err);
+        return Err(FlashError::in_edl(phases, err));
     }
     Ok(())
 }
@@ -1808,7 +1892,7 @@ fn phase_8_apply(
     plan: &FlashPlan,
     overlays: &Overlays,
     session: &mut EdlSession,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, FlashError> {
     let FlashRun {
         phases,
         no_efisp_load,
@@ -1862,7 +1946,7 @@ fn phase_8_apply(
             error = e.source.to_string()
         );
         abort_transfer(run, overlays, session);
-        return Err(err);
+        return Err(FlashError::in_edl(phases, err));
     }
 
     // Write the selected testkey bootloader on abl_a (the device backup in the
@@ -1873,10 +1957,10 @@ fn phase_8_apply(
         live_tr!("ARB", "live_flash_abl_restore");
         phases.mark_writes_started();
         if let Err(e) = session.flash_partition("abl_a", abl_img, 0, *lun) {
-            return Err(tr_args!(
+            return Err(FlashError::AfterWrite(tr_args!(
                 "err_flash_abl_restore_failed",
                 error = e.to_string()
-            ));
+            )));
         }
     }
 
@@ -1909,7 +1993,10 @@ fn phase_8_apply(
                 // so reaching here with `need` set is an
                 // internal inconsistency — fail safe.
                 if efisp_arb_need {
-                    return Err(ltbox_core::i18n::tr("err_flash_efisp_arb_missing"));
+                    return Err(FlashError::in_edl(
+                        phases,
+                        ltbox_core::i18n::tr("err_flash_efisp_arb_missing"),
+                    ));
                 }
                 // Same-region wipe with no re-signing strips
                 // the GBL; other modes leave efisp as-is.
@@ -1950,7 +2037,8 @@ fn phase_8_apply(
                     lun,
                 })
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(|message| FlashError::in_edl(phases, message))?;
         session
             .flash_partition_batch(
                 &images,
@@ -1970,7 +2058,8 @@ fn phase_8_apply(
                     label = e.partition,
                     error = e.source.to_string()
                 )
-            })?;
+            })
+            .map_err(|message| FlashError::in_edl(phases, message))?;
     }
 
     // Country-code/channel patch is best-effort after firmware flash. A
@@ -2031,10 +2120,10 @@ fn phase_8_apply(
     // keep booting a previously active `_b` and never run the new firmware.
     phases.mark_writes_started();
     if let Err(e) = session.set_active_slot_a() {
-        return Err(tr_args!(
+        return Err(FlashError::AfterWrite(tr_args!(
             "err_flash_set_bootable_lun_failed",
             error = e.to_string()
-        ));
+        )));
     }
     Ok(efisp_failure)
 }
@@ -2043,13 +2132,13 @@ fn phase_9_reboot(
     run: &FlashRun<'_>,
     session: &mut EdlSession,
     efisp_failure: Option<String>,
-) -> Result<(), String> {
+) -> Result<(), FlashError> {
     let FlashRun { phases, ref ll, .. } = *run;
     // Phase 9/9 — Reboot to the system.
     live!("[Flash] {}", phases.marker(9));
     session.reset_tolerant();
     if let Some(error) = efisp_failure {
-        return Err(error);
+        return Err(FlashError::AfterWrite(error));
     }
     live!("[Flash] {}", ll.flash_completed);
     // Flash succeeded — drop the `work_*` scratch (a mid-flow abort keeps it).
