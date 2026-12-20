@@ -16,6 +16,13 @@ impl App {
         }
     }
 
+    /// Native dialogs and synchronous recent-path buttons share the same
+    /// handlers. Only the dialog can outlive the wizard that requested it.
+    pub(crate) fn picker_reply(&self) -> impl Fn(Message) -> Message + use<> {
+        let origin = self.picker_origin();
+        move |reply| Message::PickerReply(origin.clone(), Box::new(reply))
+    }
+
     /// Invalidate every picker reply still in flight.
     pub(crate) fn bump_picker_epoch(&mut self) {
         self.picker_epoch = self.picker_epoch.wrapping_add(1);

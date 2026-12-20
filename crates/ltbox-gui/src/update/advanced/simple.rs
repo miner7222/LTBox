@@ -33,7 +33,8 @@ impl App {
                 pickers::PickerKind::QfilFirmwareFolder,
                 &self.recent_paths,
                 |__v| Message::SimpleFlash(SimpleFlashMsg::SimpleFlashFolderChosen(__v)),
-            ),
+            )
+            .map(self.picker_reply()),
             SimpleFlashMsg::SimpleFlashFolderChosen(path) => {
                 if let Some(folder) = path {
                     self.remember_recent(pickers::PickerKind::QfilFirmwareFolder, &folder);

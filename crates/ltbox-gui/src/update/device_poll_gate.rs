@@ -114,6 +114,7 @@ impl Message {
             | Self::KillAdbServer
             | Self::InstallDrivers
             | Self::InstallSelfUpdate => PollPolicy::Defer,
+            Self::PickerReply(_, reply) => reply.device_poll_policy(),
             Self::DeviceLookupEvent(..)
             | Self::OperationEvent(..)
             | Self::Noop

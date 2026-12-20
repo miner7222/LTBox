@@ -2703,6 +2703,91 @@ fn dump_folder_replies_are_dropped_for_a_closed_wizard_or_another_device() {
 }
 
 #[test]
+fn native_picker_replies_only_apply_to_the_opening_device() {
+    fn check(message: Message, applied: fn(&App) -> bool) {
+        let mut app = App {
+            picker_target: if matches!(message, Message::FolderSelected(_)) {
+                PickerTarget::UnrootFolder
+            } else {
+                PickerTarget::RootFile
+            },
+            ..App::default()
+        };
+        app.device.connection = ConnectionStatus::Adb;
+        app.device.serial = "first".into();
+        let reply = app.picker_reply();
+        app.device.serial = "second".into();
+        drop(app.update(reply(message.clone())));
+        assert!(!applied(&app), "stale {message:?}");
+        drop(app.update(app.picker_reply()(message.clone())));
+        assert!(applied(&app), "current {message:?}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let loader = dir.path().join("loader.melf");
+    std::fs::write(&loader, b"loader").unwrap();
+    let path = Some(loader.to_string_lossy().into_owned());
+    check(
+        Message::Unroot(UnrootMsg::UnrootLoaderChosen(path.clone())),
+        |app| app.unroot.loader_path.is_some(),
+    );
+    check(
+        Message::Root(RootMsg::RootLoaderChosen(path.clone())),
+        |app| app.root.folder_path.is_some(),
+    );
+    check(
+        Message::Sys(SysMsg::SysRescueFolderChosen(path.clone())),
+        |app| app.sysupdate.rescue_folder.is_some(),
+    );
+    check(
+        Message::KonaBess(KonaBessMsg::KonaBessLoaderChosen(path.clone())),
+        |app| app.konabess.loader_path.is_some(),
+    );
+    check(
+        Message::Flash(FlashMsg::FlashBootloaderChosen(Some("abl.elf".into()))),
+        |app| app.flash.user_abl_path.is_some(),
+    );
+    check(
+        Message::SimpleFlash(SimpleFlashMsg::SimpleFlashFolderChosen(Some(
+            dir.path().to_string_lossy().into_owned(),
+        ))),
+        |app| app.simple_flash.firmware_folder.is_some(),
+    );
+    check(
+        Message::Adv(AdvMsg::AdvWizBrowseDone(path.clone())),
+        |app| app.adv_wizard.file_path.is_some(),
+    );
+    check(
+        Message::FolderSelected(Some(dir.path().to_string_lossy().into_owned())),
+        |app| app.unroot.folder_path.is_some(),
+    );
+    check(Message::FileSelected(path), |app| {
+        app.root.file_path.is_some()
+    });
+}
+
+#[test]
+fn reopening_root_and_advanced_invalidates_native_dialogs() {
+    let mut app = App::default();
+    let root = app.picker_reply();
+    drop(app.update(Message::Navigate(View::Root)));
+    app.picker_target = PickerTarget::RootFile;
+    drop(app.update(root(Message::FileSelected(Some("old.apk".into())))));
+    assert_eq!(app.picker_target, PickerTarget::RootFile);
+    assert!(app.root.file_path.is_none());
+
+    let open = Message::Adv(AdvMsg::AdvWizOpen(AdvAction::ImageInfo));
+    drop(app.update(open.clone()));
+    let reply = app.picker_reply();
+    drop(app.update(open));
+    let images = Message::Adv(AdvMsg::AdvWizBrowseManyDone(Some(vec!["boot.img".into()])));
+    drop(app.update(reply(images.clone())));
+    assert!(app.adv_wizard.file_paths.is_empty());
+    drop(app.update(app.picker_reply()(images)));
+    assert_eq!(app.adv_wizard.file_paths, ["boot.img"]);
+}
+
+#[test]
 fn reboot_edl_loader_reply_is_dropped_once_the_device_left_edl() {
     let reply = |origin: PickerOrigin| {
         Message::Reboot(RebootMsg::RebootEdlWithLoader(

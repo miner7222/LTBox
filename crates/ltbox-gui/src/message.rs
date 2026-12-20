@@ -48,6 +48,7 @@ pub(crate) struct PickerOrigin {
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
+    PickerReply(PickerOrigin, Box<Message>),
     DeviceLookupEvent(crate::device_queries::LookupToken, Box<Message>),
     /// A result owned by one foreground operation; late results are discarded.
     OperationEvent(crate::operation_execution::OperationId, Box<Message>),

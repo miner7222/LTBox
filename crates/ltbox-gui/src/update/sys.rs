@@ -122,6 +122,7 @@ impl App {
                 // map and GPT-by-name, so only an EDL loader is picked, not a
                 // firmware folder with `rawprogram*.xml`.
                 self.pick_loader(|__v| Message::Sys(SysMsg::SysRescueFolderChosen(__v)))
+                    .map(self.picker_reply())
             }
             SysMsg::SysRescueFolderChosen(path) => {
                 if let Some(p) = path {

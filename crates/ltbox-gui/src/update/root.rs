@@ -233,6 +233,7 @@ impl App {
                 pickers::pick_file_for(spec, &self.recent_paths, move |path| {
                     Message::Root(RootMsg::RootKsuPayloadSelected(module, path))
                 })
+                .map(self.picker_reply())
             }
             RootMsg::RootKsuPayloadSelected(module, path) => {
                 if self.root.provider == Some(Provider::KernelSULocal)
@@ -257,12 +258,14 @@ impl App {
                     pickers::FilePickSpec::single().with_filter("APK", &["apk"])
                 };
                 pickers::pick_file_for(spec, &self.recent_paths, Message::FileSelected)
+                    .map(self.picker_reply())
             }
             RootMsg::RootSelectFolder => {
                 // `folder_path` holds a single EDL loader file, not a folder.
                 // Always the picker: arriving here after a remembered loader
                 // would have skipped the step means the user wants to choose.
                 self.pick_loader(|__v| Message::Root(RootMsg::RootLoaderChosen(__v)))
+                    .map(self.picker_reply())
             }
             RootMsg::RootLoaderChosen(path) => {
                 self.apply_loader_pick(path, |app, loader, err| {
@@ -452,6 +455,7 @@ impl App {
                 pickers::pick_files_for(spec, &self.recent_paths, |__v| {
                     Message::Root(RootMsg::RootKpmSelected(__v))
                 })
+                .map(self.picker_reply())
             }
             RootMsg::RootKpmSelected(paths) => {
                 if let Some(paths) = paths {

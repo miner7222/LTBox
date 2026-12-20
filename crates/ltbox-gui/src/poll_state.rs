@@ -9,6 +9,8 @@ pub(crate) struct DevicePollResult {
     /// Fastboot endpoint answered `is-userspace: yes` (fastbootd, not the
     /// bootloader). Display only; no behaviour branches on it.
     pub(crate) fastboot_userspace: bool,
+    /// A full getvar probe was attempted, even if it returned no variables.
+    pub(crate) fastboot_vars_probed: bool,
     pub(crate) model: String,
     /// Trimmed `ro.build.version.release`. ADB polls only; fastboot and EDL
     /// expose no Android properties.

@@ -48,6 +48,7 @@ enum UpdatePolicy {
 impl Message {
     fn self_update_policy(&self) -> UpdatePolicy {
         match self {
+            Self::PickerReply(_, reply) => reply.self_update_policy(),
             Self::DeviceLookupEvent(..)
             | Self::OperationEvent(..)
             | Self::Noop

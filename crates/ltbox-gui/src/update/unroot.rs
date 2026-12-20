@@ -86,6 +86,7 @@ impl App {
                     &self.recent_paths,
                     Message::FolderSelected,
                 )
+                .map(self.picker_reply())
             }
             UnrootMsg::UnrootBackupPicked(path) => {
                 if std::path::Path::new(&path).is_dir() {
@@ -141,9 +142,9 @@ impl App {
                 }
                 Task::none()
             }
-            UnrootMsg::UnrootSelectLoader => {
-                self.pick_loader(|__v| Message::Unroot(UnrootMsg::UnrootLoaderChosen(__v)))
-            }
+            UnrootMsg::UnrootSelectLoader => self
+                .pick_loader(|__v| Message::Unroot(UnrootMsg::UnrootLoaderChosen(__v)))
+                .map(self.picker_reply()),
             UnrootMsg::UnrootLoaderChosen(path) => {
                 self.apply_loader_pick(path, |app, loader, err| {
                     app.unroot.loader_path = loader;

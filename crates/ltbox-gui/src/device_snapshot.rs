@@ -76,6 +76,14 @@ impl DeviceSnapshot {
             return change;
         }
 
+        // Fastboot is authoritative for rollback labels. A failed getvar
+        // must not leave an earlier ADB or Fastboot slot on display.
+        if poll.status == ConnectionStatus::Fastboot
+            && poll.slot.is_empty()
+            && (poll.fastboot_vars_probed || previous_connection != ConnectionStatus::Fastboot)
+        {
+            self.slot.clear();
+        }
         let fields = [
             (SnapshotField::Model, &mut self.model, poll.model),
             (SnapshotField::Slot, &mut self.slot, poll.slot),
@@ -189,6 +197,33 @@ mod tests {
             assert!(snapshot.is_fresh(SnapshotField::Serial));
             assert!(!snapshot.is_fresh(SnapshotField::Model));
         }
+    }
+
+    #[test]
+    fn failed_fastboot_read_clears_the_adb_slot() {
+        let mut snapshot = DeviceSnapshot::default();
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Adb,
+            slot: "_b".into(),
+            ..DevicePollResult::default()
+        });
+        assert_eq!(snapshot.slot, "_b");
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Fastboot,
+            ..DevicePollResult::default()
+        });
+        assert!(snapshot.slot.is_empty());
+        assert!(!snapshot.is_fresh(SnapshotField::Slot));
+
+        snapshot.apply(full_poll("A"));
+        assert_eq!(snapshot.slot, "_a");
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Fastboot,
+            fastboot_vars_probed: true,
+            ..DevicePollResult::default()
+        });
+        assert!(snapshot.slot.is_empty());
+        assert!(!snapshot.is_fresh(SnapshotField::Slot));
     }
 
     #[test]

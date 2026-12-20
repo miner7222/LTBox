@@ -44,6 +44,7 @@ impl App {
                     return Task::none();
                 }
                 self.region_target_popup_open = false;
+                self.bump_picker_epoch();
                 self.adv_wizard.open(a);
                 // Pre-fill the remembered loader for EDL-based index queries and for
                 // Change Country Code, whose Loader step is the first step: the
@@ -70,6 +71,7 @@ impl App {
                 if self.adv_wizard.is_first_step() {
                     // Back on step 0 closes the wizard.
                     self.region_target_popup_open = false;
+                    self.bump_picker_epoch();
                     self.adv_wizard.reset();
                     self.adv_confirm_path = None;
                 } else {
@@ -263,13 +265,15 @@ impl App {
                         .with_filter("Android image (*.img)", &["img"]);
                     return pickers::pick_files_for(spec, &self.recent_paths, |__v| {
                         Message::Adv(AdvMsg::AdvWizBrowseManyDone(__v))
-                    });
+                    })
+                    .map(self.picker_reply());
                 }
                 let kind = self.adv_wizard.picker_kind();
                 if kind.is_folder() {
                     return pickers::pick_folder_for(kind, &self.recent_paths, |__v| {
                         Message::Adv(AdvMsg::AdvWizBrowseDone(__v))
-                    });
+                    })
+                    .map(self.picker_reply());
                 }
                 let (filter_label, filter_exts) = self.advanced_picker_exts();
                 let mut spec = pickers::FilePickSpec::single();
@@ -279,6 +283,7 @@ impl App {
                 pickers::pick_file_for(spec, &self.recent_paths, |__v| {
                     Message::Adv(AdvMsg::AdvWizBrowseDone(__v))
                 })
+                .map(self.picker_reply())
             }
             AdvMsg::AdvWizBrowseDone(path) => {
                 if let Some(p) = path {
@@ -359,7 +364,8 @@ impl App {
                 let Some(path) = self.adv_confirm_path.clone() else {
                     return Task::none();
                 };
-                self.update(Message::Adv(AdvMsg::AdvFileSelected(action, Some(path))))
+                let reply = Message::Adv(AdvMsg::AdvFileSelected(action, Some(path)));
+                self.update(Message::PickerReply(self.picker_origin(), Box::new(reply)))
             }
             AdvMsg::AdvFileSelected(action, path) => {
                 if let Some(input_path) = path {

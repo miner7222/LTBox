@@ -110,6 +110,7 @@ fn probe_transports(r: &mut DevicePollResult, probe_edl: bool) {
     if let Ok(mut dev) = ltbox_device::fastboot::FastbootDevice::open() {
         r.status = ConnectionStatus::Fastboot;
         r.fastboot_userspace = dev.is_userspace();
+        r.fastboot_vars_probed = true;
         let vars = dev.get_all_vars().unwrap_or_default();
         let model = vars.model.unwrap_or_default();
         r.model = ltbox_core::model::known_model(&model).map_or(model, String::from);
@@ -210,6 +211,7 @@ impl App {
     /// of the new target is applied. Runs under I7, so no worker owns these
     /// inputs; execution results stay, as on a disconnect.
     fn forget_previous_target(&mut self) {
+        self.bump_picker_epoch();
         self.device = device_snapshot::DeviceSnapshot::default();
         self.invalidate_device_views();
         // The next identification starts from a clean state, so it is the first
@@ -465,45 +467,61 @@ impl App {
         }
     }
 
-    fn dispatch_message(&mut self, msg: Message) -> Task<Message> {
+    fn dispatch_message(&mut self, incoming: Message) -> Task<Message> {
+        // Gate the underlying action, but queue the whole reply so a wizard
+        // reset during a poll also invalidates it on replay.
+        let msg = match &incoming {
+            Message::PickerReply(origin, reply) => {
+                if !self.picker_origin_is_current(origin) {
+                    return Task::none();
+                }
+                reply.as_ref()
+            }
+            message => message,
+        };
         // Input queued before a reservation (including native picker replies)
         // must not start or reshape another workflow while its owner runs.
         // Navigation and log/window controls remain available.
         if self.operation.is_running()
             && !matches!(msg, Message::Navigate(_))
-            && (self_update_gate::blocks_message(&msg)
+            && (self_update_gate::blocks_message(msg)
                 || matches!(msg, Message::FileSelected(_) | Message::FolderSelected(_)))
         {
             return Task::none();
         }
-        if self.operation.direct_update.is_active() && self_update_gate::blocks_message(&msg) {
+        if self.operation.direct_update.is_active() && self_update_gate::blocks_message(msg) {
             return Task::none();
         }
         // A driver install owns the USB stack: starts and picker replies are
         // dropped, not queued, like while an operation runs.
         if self.installing_drivers
             && !matches!(msg, Message::Navigate(_))
-            && (self_update_gate::blocks_message(&msg)
+            && (self_update_gate::blocks_message(msg)
                 || matches!(msg, Message::FileSelected(_) | Message::FolderSelected(_)))
         {
             return Task::none();
         }
         #[cfg(feature = "demo")]
-        if demo::blocks_device_action(self, &msg) {
+        if demo::blocks_device_action(self, msg) {
             return Task::none();
         }
         if (self.queries.poll_in_flight.is_some()
             || self.adb_server_kill_in_flight
             || self.software_fix.closing)
-            && device_poll_gate::defers_message(self, &msg)
+            && device_poll_gate::defers_message(self, msg)
         {
             if self.queries.poll_deferred.is_empty() {
                 self.queries.poll_deferred_identity = Some(self.device.identity());
             }
-            self.queries.poll_deferred.push_back(msg);
+            self.queries.poll_deferred.push_back(incoming);
             return Task::none();
         }
+        let msg = match incoming {
+            Message::PickerReply(_, reply) => *reply,
+            message => message,
+        };
         match msg {
+            Message::PickerReply(..) => unreachable!("picker replies are handled at entry"),
             Message::FocusMove(backward) => {
                 return (if backward {
                     iced::widget::operation::focus_previous()
@@ -642,6 +660,7 @@ impl App {
                 self.country_popup_draft = CountryAction::Unset;
                 if self.adv_needs_country {
                     self.adv_needs_country = false;
+                    self.bump_picker_epoch();
                     self.adv_wizard.reset();
                     self.adv_confirm_path = None;
                 } else if self.flash.step() == FlashStep::Folder

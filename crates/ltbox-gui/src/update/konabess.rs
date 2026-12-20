@@ -20,9 +20,9 @@ impl App {
             return Task::none();
         }
         match msg {
-            KonaBessMsg::KonaBessSelectLoader => {
-                self.pick_loader(|path| Message::KonaBess(KonaBessMsg::KonaBessLoaderChosen(path)))
-            }
+            KonaBessMsg::KonaBessSelectLoader => self
+                .pick_loader(|path| Message::KonaBess(KonaBessMsg::KonaBessLoaderChosen(path)))
+                .map(self.picker_reply()),
             KonaBessMsg::KonaBessLoaderChosen(path) => {
                 self.apply_loader_pick(path, |app, loader, err| {
                     // KonaBess additionally refuses a loader whose kind does not
@@ -48,7 +48,8 @@ impl App {
                 ),
                 &self.recent_paths,
                 |path| Message::KonaBess(KonaBessMsg::KonaBessImportChosen(path)),
-            ),
+            )
+            .map(self.picker_reply()),
             KonaBessMsg::KonaBessImportChosen(path) => {
                 if let Some(path) = path {
                     if std::path::Path::new(&path).is_file() {
@@ -218,6 +219,7 @@ impl App {
             }
             KonaBessMsg::KonaBessBack => {
                 if self.konabess.step == KonaBessStep::Loader {
+                    self.bump_picker_epoch();
                     self.konabess.reset();
                 } else if self.konabess.step == KonaBessStep::Table
                     && self.konabess.prepared.is_some()
@@ -291,6 +293,7 @@ impl App {
     }
 
     pub(super) fn cancel_konabess_inspection(&mut self) -> Task<Message> {
+        self.bump_picker_epoch();
         let Some(loader) = self.konabess.loader_path.clone() else {
             self.konabess.cleanup_prepared();
             self.konabess.step = KonaBessStep::Loader;

@@ -228,6 +228,7 @@ impl App {
                     &self.recent_paths,
                     Message::FolderSelected,
                 )
+                .map(self.picker_reply())
             }
             FlashMsg::FlashClearFolder => {
                 self.flash.firmware_folder = None;
@@ -282,7 +283,8 @@ impl App {
                 pickers::FilePickSpec::single().with_filter("Bootloader ELF", &["elf"]),
                 &self.recent_paths,
                 |path| Message::Flash(FlashMsg::FlashBootloaderChosen(path)),
-            ),
+            )
+            .map(self.picker_reply()),
             FlashMsg::FlashBootloaderChosen(path) => {
                 let Some(path) = path else {
                     return Task::none();

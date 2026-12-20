@@ -130,7 +130,7 @@ impl GpuCellKey {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GpuCellEdit {
     pub(crate) text: String,
-    pub(crate) has_error: bool,
+    error: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,8 +294,13 @@ impl KonaBessWizard {
         } else {
             parse_gpu_cell(&text).map_err(|_| ())
         };
-        let has_error = parsed.is_err();
-        self.cell_edits.insert(key, GpuCellEdit { text, has_error });
+        let edit = GpuCellEdit {
+            text,
+            error: parsed
+                .is_err()
+                .then_some("cell input is not a parseable u32 value"),
+        };
+        self.cell_edits.insert(key, edit);
         let Ok(value) = parsed else {
             return false;
         };
@@ -310,6 +315,10 @@ impl KonaBessWizard {
         };
         *cell = value;
         let Ok(normalized) = normalize_edited_gpu_table(stock, &edited) else {
+            // The view maps structural findings to konabess_error_table_structure.
+            if let Some(edit) = self.cell_edits.get_mut(&key) {
+                edit.error = Some("GPU table structure is invalid");
+            }
             return false;
         };
         self.edited_table = Some(normalized.table);
@@ -331,7 +340,9 @@ impl KonaBessWizard {
     }
 
     pub(crate) fn cell_has_input_error(&self, key: GpuCellKey) -> bool {
-        self.cell_edits.get(&key).is_some_and(|edit| edit.has_error)
+        self.cell_edits
+            .get(&key)
+            .is_some_and(|edit| edit.error.is_some())
     }
 
     pub(crate) fn issue_matches_cell(&self, issue: &GpuTableIssue, key: GpuCellKey) -> bool {
@@ -411,13 +422,13 @@ impl KonaBessWizard {
         };
         let mut validation = validate_gpu_table(edited);
         for (key, edit) in &self.cell_edits {
-            if edit.has_error {
+            if let Some(message) = edit.error {
                 validation.hard_errors.push(GpuTableIssue {
                     path: self.cell_property_path(*key).map_or_else(
                         || "table".to_string(),
                         |path| format!("{path}[{}]", key.cell),
                     ),
-                    message: "cell input is not a parseable u32 value".to_string(),
+                    message: message.to_string(),
                 });
             }
         }
@@ -503,7 +514,7 @@ impl KonaBessWizard {
     /// from stock or a cell holds unparsed invalid input.
     pub(crate) fn can_revert(&self) -> bool {
         self.stock_table.is_some()
-            && (self.edited_dirty || self.cell_edits.values().any(|edit| edit.has_error))
+            && (self.edited_dirty || self.cell_edits.values().any(|edit| edit.error.is_some()))
     }
 
     pub(crate) fn revert_edits(&mut self) -> bool {
@@ -899,7 +910,7 @@ mod konabess_tests {
 
         assert!(!wizard.edit_cell(frequency, "812.".into()));
         assert_eq!(wizard.cell_edits[&frequency].text, "812.");
-        assert!(wizard.cell_edits[&frequency].has_error);
+        assert!(wizard.cell_has_input_error(frequency));
         assert!(wizard.editor_validation().has_hard_errors());
         assert!(!wizard.can_next());
         assert_eq!(
@@ -938,6 +949,31 @@ mod konabess_tests {
         assert!(!wizard.edit_cell(GpuCellKey::level(0, 0, 0, 0), "99".into()));
         assert_eq!(wizard.edited_table, before);
         assert!(wizard.cell_edits.is_empty());
+    }
+
+    #[test]
+    fn rejected_normalization_marks_the_parsed_cell_invalid() {
+        let mut wizard = ready_wizard(900_000_000);
+        // A malformed required property prevents committing another valid edit.
+        wizard.edited_table.as_mut().unwrap().groups[0].levels[0].properties[1]
+            .cells
+            .clear();
+        let original = wizard.edited_table.clone();
+        let key = GpuCellKey::level(0, 0, 2, 0);
+        assert!(!wizard.edit_cell(key, "300".into()));
+        assert_eq!(wizard.edited_table, original);
+        assert_eq!(wizard.cell_edits[&key].text, "300");
+        assert!(wizard.cell_has_input_error(key));
+        assert!(
+            wizard
+                .editor_validation()
+                .hard_errors
+                .iter()
+                .any(|issue| issue.message == "GPU table structure is invalid")
+        );
+        wizard.edited_table = wizard.stock_table.clone();
+        assert!(wizard.edit_cell(key, "300".into()));
+        assert!(!wizard.cell_has_input_error(key));
     }
 
     #[test]
