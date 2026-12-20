@@ -253,6 +253,10 @@ pub enum EdlError {
     PartitionNotFound(String),
     #[error("Partition {0} resolves to multiple LUNs (ambiguous; cannot target one)")]
     AmbiguousPartitionLun(String),
+    #[error(
+        "Partition {name} appears more than once in the GPT of LUN {lun} (ambiguous; cannot target one)"
+    )]
+    DuplicatePartition { name: String, lun: u8 },
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -1228,13 +1232,32 @@ impl EdlSession {
     /// GPT lookup by partition name.
     fn find_partition(&mut self, part_name: &str, slot: u8, lun: u8) -> Result<(u64, u64)> {
         let gpt = self.read_gpt_for_lun(slot, lun)?;
-
-        let part = gpt
+        let entries: Vec<(&str, u64, u64)> = gpt
             .iter()
-            .find(|(_, p)| p.partition_name.as_str() == part_name)
-            .ok_or_else(|| EdlError::PartitionNotFound(part_name.to_string()))?
-            .1;
-        Ok((part.starting_lba, part.ending_lba))
+            .map(|(_, p)| (p.partition_name.as_str(), p.starting_lba, p.ending_lba))
+            .collect();
+        Self::unique_partition_span(&entries, part_name, lun)
+    }
+
+    /// Exactly one entry named `part_name` among a LUN's GPT entries
+    /// (name, start LBA, end LBA): none is `PartitionNotFound`, several is
+    /// `DuplicatePartition`, never a first hit.
+    fn unique_partition_span(
+        entries: &[(&str, u64, u64)],
+        part_name: &str,
+        lun: u8,
+    ) -> Result<(u64, u64)> {
+        let mut matches = entries.iter().filter(|(name, _, _)| *name == part_name);
+        let &(_, start, end) = matches
+            .next()
+            .ok_or_else(|| EdlError::PartitionNotFound(part_name.to_string()))?;
+        if matches.next().is_some() {
+            return Err(EdlError::DuplicatePartition {
+                name: part_name.to_string(),
+                lun,
+            });
+        }
+        Ok((start, end))
     }
 
     /// Revalidate all selected geometry before any transfer in this session.
@@ -1469,6 +1492,34 @@ impl EdlSession {
         })?;
         live_tr!("EDL", "log_edl_dumped_lun", lun = lun);
         Ok(())
+    }
+
+    /// Check every `(lun, image)` pair of a multi-LUN physical flash before the
+    /// first write: each image is a nonempty regular file and fits the capacity
+    /// queried from its LUN. [`Self::flash_physical_storage`] repeats the
+    /// per-LUN checks.
+    pub fn preflight_physical_flash(&mut self, images: &[(u8, &Path)]) -> Result<()> {
+        let sector_size = self.dev.fh_config().storage_sector_size as u64;
+        if sector_size == 0 {
+            return Err(EdlError::Session(
+                "Flash requires a nonempty regular image and nonzero sector size".into(),
+            ));
+        }
+        let mut sectors = Vec::with_capacity(images.len());
+        let mut capacities = std::collections::BTreeMap::new();
+        for &(lun, image) in images {
+            let metadata = std::fs::metadata(image)?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(EdlError::Session(format!(
+                    "Flash LUN {lun}: image must be a nonempty regular file"
+                )));
+            }
+            sectors.push((lun, metadata.len().div_ceil(sector_size)));
+            if let std::collections::btree_map::Entry::Vacant(slot) = capacities.entry(lun) {
+                slot.insert(self.physical_lun_sector_count(lun)?);
+            }
+        }
+        ensure_images_fit_physical_luns(&sectors, &capacities)
     }
 
     /// Whole-LUN raw flash from sector 0, like qdlrs `OverwriteStorage`.
@@ -1774,10 +1825,52 @@ fn ensure_image_fits_physical_lun(
     Ok(())
 }
 
+/// Check every `(lun, image_sectors)` against the LUN capacities queried from
+/// the device, before any LUN is written. A LUN missing from `capacities` is an
+/// error, never skipped.
+pub fn ensure_images_fit_physical_luns(
+    images: &[(u8, u64)],
+    capacities: &std::collections::BTreeMap<u8, u64>,
+) -> Result<()> {
+    for &(lun, image_sectors) in images {
+        let capacity = capacities.get(&lun).ok_or_else(|| {
+            EdlError::Session(format!("Flash LUN {lun}: LUN capacity was not queried"))
+        })?;
+        ensure_image_fits_physical_lun(image_sectors, *capacity, lun)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn unique_partition_span_rejects_duplicate_names_in_one_lun() {
+        let entries = [("boot_a", 10, 19), ("vbmeta_a", 20, 29), ("boot_a", 40, 49)];
+        assert!(matches!(
+            EdlSession::unique_partition_span(&entries, "boot_a", 3),
+            Err(EdlError::DuplicatePartition { ref name, lun: 3 }) if name == "boot_a"
+        ));
+        assert_eq!(
+            EdlSession::unique_partition_span(&entries, "vbmeta_a", 3).unwrap(),
+            (20, 29)
+        );
+        assert!(matches!(
+            EdlSession::unique_partition_span(&entries, "missing", 3),
+            Err(EdlError::PartitionNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn ensure_images_fit_physical_luns_checks_every_lun() {
+        let caps = std::collections::BTreeMap::from([(0u8, 100u64), (1, 50)]);
+        assert!(ensure_images_fit_physical_luns(&[(0, 100), (1, 50)], &caps).is_ok());
+        let err = ensure_images_fit_physical_luns(&[(0, 10), (1, 51)], &caps).unwrap_err();
+        assert!(err.to_string().contains("LUN 1"), "{err}");
+        assert!(ensure_images_fit_physical_luns(&[(2, 1)], &caps).is_err());
+    }
 
     #[test]
     fn flash_percent_clamps_and_avoids_overflow() {
