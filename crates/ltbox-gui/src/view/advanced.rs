@@ -843,10 +843,7 @@ impl App {
                 confirm_definition_row(self.t("flash_confirm_region_edit"), &region_patch_off),
                 confirm_definition_row(self.t("flash_confirm_rollback"), &off),
             ],
-            vec![confirm_definition_row(
-                self.t("flash_confirm_folder"),
-                &folder,
-            )],
+            vec![confirm_path_row(self.t("flash_confirm_folder"), &folder)],
         )
     }
 }

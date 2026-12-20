@@ -185,7 +185,8 @@ fn partition_file_button(
     glyph: iced::widget::Text<'static, Theme, iced::Renderer>,
     on_press: Option<Message>,
     clear: bool,
-) -> button::Button<'static, Message> {
+    tooltip_label: Option<String>,
+) -> Element<'static, Message> {
     let enabled = on_press.is_some();
     let mut action = button(
         container(glyph.size(15))
@@ -233,7 +234,18 @@ fn partition_file_button(
     if let Some(message) = on_press {
         action = action.on_press(message);
     }
-    action
+    if let Some(label) = tooltip_label {
+        widget::tooltip(
+            action,
+            container(text(label).size(11.0))
+                .padding([6, 10])
+                .style(|t: &Theme| theme::tooltip_style(t, theme::shape::SM)),
+            widget::tooltip::Position::Top,
+        )
+        .into()
+    } else {
+        action.into()
+    }
 }
 
 /// What one of the four EDL partition/physical tools puts into the shared
@@ -297,13 +309,20 @@ impl App {
                     wizard_step_body(self.t(step.title_key).to_string(), step.body),
                 )
             };
-            let leading_label = if step.leading == WizardLeadingAction::Cancel {
-                self.t("btn_cancel")
+            // Back on the loader step returns to the Advanced grid, so keep it
+            // as the single leading button instead of duplicating Cancel + Back.
+            let (leading_action, leading_label, back_msg) = if on_loader {
+                (WizardLeadingAction::Cancel, self.t("btn_back"), step.close)
             } else {
-                self.t("btn_back")
+                let label = if step.leading == WizardLeadingAction::Cancel {
+                    self.t("btn_cancel")
+                } else {
+                    self.t("btn_back")
+                };
+                (step.leading, label, step.back)
             };
             let nav = wizard_nav(
-                step.leading,
+                leading_action,
                 self.t(step.next_label_key),
                 if step.destructive {
                     WizardPrimaryRole::Destructive
@@ -313,7 +332,7 @@ impl App {
                 step.can_next,
                 step.block_reason,
                 leading_label,
-                if on_loader { step.close } else { step.back },
+                back_msg,
                 step.next,
             );
             (subtitle, step_bar, body, nav)
@@ -646,35 +665,30 @@ impl App {
                             key.clone()
                         ))),
                         false,
+                        Some(self.t("btn_pick").to_string()),
                     ),
                     text("—").size(12.0).style(muted_style),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center)
                 .into(),
-                (FlashRowState::Write, Some(path)) => {
-                    let file_disp = std::path::Path::new(path)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.clone());
-                    row![
-                        partition_file_button(
-                            icon::fab_cancel(),
-                            Some(Message::FlashParts(FlashPartsMsg::FlashPartsClearRowFile(
-                                key.clone()
-                            ),)),
-                            true,
-                        ),
-                        container(view::components::compact_review_path(&file_disp))
-                            .width(Length::Fill),
-                    ]
-                    .spacing(8)
-                    .align_y(iced::Alignment::Center)
-                    .into()
-                }
+                (FlashRowState::Write, Some(path)) => row![
+                    partition_file_button(
+                        icon::fab_cancel(),
+                        Some(Message::FlashParts(FlashPartsMsg::FlashPartsClearRowFile(
+                            key.clone()
+                        ),)),
+                        true,
+                        Some(self.t("btn_clear").to_string()),
+                    ),
+                    container(view::components::compact_review_path(path)).width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
+                .into(),
                 // Erase never owns a file; the Action column names the erase.
                 (FlashRowState::Erase, _) => row![
-                    partition_file_button(icon::fab_open_folder(), None, false),
+                    partition_file_button(icon::fab_open_folder(), None, false, None),
                     text("—").size(12.0),
                 ]
                 .spacing(8)
@@ -712,10 +726,13 @@ impl App {
                 text(r.lun.to_string())
                     .size(12.0)
                     .width(Length::Fixed(FLASH_PARTS_LUN_COLUMN_WIDTH)),
-                text(r.label.clone())
-                    .size(12.0)
-                    .width(Length::Fixed(FLASH_PARTS_LABEL_COLUMN_WIDTH))
-                    .wrapping(iced::widget::text::Wrapping::None),
+                container(
+                    text(r.label.clone())
+                        .size(12.0)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                )
+                .width(Length::Fixed(FLASH_PARTS_LABEL_COLUMN_WIDTH))
+                .clip(true),
                 text(r.start_sector.to_string())
                     .size(12.0)
                     .width(Length::Fixed(FLASH_PARTS_START_COLUMN_WIDTH))
@@ -1291,15 +1308,13 @@ impl App {
                 Some(Message::FlashPhys(FlashPhysMsg::FlashPhysToggleRow(idx))),
             );
 
-            let file_disp = self.flash_phys.file_paths[idx]
-                .as_ref()
-                .map(|p| {
-                    std::path::Path::new(p)
-                        .file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_else(|| p.clone())
-                })
-                .unwrap_or_default();
+            let file_value: Element<'_, Message> = match self.flash_phys.file_paths[idx].as_deref()
+            {
+                Some(path) => container(view::components::compact_review_path(path))
+                    .width(Length::Fill)
+                    .into(),
+                None => Space::new().width(Length::Fill).into(),
+            };
 
             // Same folder-button affordance as the partition table; a row
             // double-click would announce nothing.
@@ -1309,11 +1324,12 @@ impl App {
                     .size(12.0)
                     .width(Length::FillPortion(2)),
                 row![
-                    text(file_disp).size(12.0).width(Length::Fill),
+                    file_value,
                     partition_file_button(
                         icon::fab_open_folder(),
                         Some(Message::FlashPhys(FlashPhysMsg::FlashPhysPickRowFile(idx))),
                         false,
+                        Some(self.t("btn_pick").to_string()),
                     ),
                 ]
                 .spacing(8.0)
@@ -1348,14 +1364,17 @@ impl App {
             ]
             .spacing(4.0);
             for (lun, path) in &pairs {
-                let fname = std::path::Path::new(path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.clone());
                 list = list.push(
-                    text(format!("• LUN {lun} ← {fname}"))
-                        .size(12.0)
-                        .style(muted_style),
+                    row![
+                        text(format!("• LUN {lun} ←"))
+                            .size(12.0)
+                            .style(muted_style)
+                            .wrapping(widget::text::Wrapping::None),
+                        container(view::components::compact_review_path(path)).width(Length::Fill),
+                    ]
+                    .spacing(6.0)
+                    .align_y(iced::Alignment::Center)
+                    .width(Length::Fill),
                 );
             }
             leading.push(container(list).padding(14.0).width(Length::Fill).into());

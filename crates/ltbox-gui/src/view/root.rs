@@ -254,12 +254,17 @@ impl App {
         .padding(28.0)
         .width(Length::Fill)
         .align_x(iced::Alignment::Center);
-        container(col)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .align_y(iced::alignment::Vertical::Top)
-            .into()
+        container(
+            scrollable(col)
+                .style(m3_scrollable_style)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .align_y(iced::alignment::Vertical::Top)
+        .into()
     }
 
     pub(crate) fn root_run_id_popup(&self) -> Element<'_, Message> {

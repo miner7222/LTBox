@@ -2331,16 +2331,23 @@ impl App {
 
 /// Shared pointer and keyboard entry point for persistent explanatory copy.
 pub(crate) fn help_button(title: String, body: String) -> Element<'static, Message> {
-    button(
-        container(lucide_icon(icon::help_context(), 24.0, |t: &Theme| {
-            pal_of(t).on_surface_variant
-        }))
-        .center_x(48)
-        .center_y(48),
+    let tip = title.clone();
+    widget::tooltip(
+        button(
+            container(lucide_icon(icon::help_context(), 24.0, |t: &Theme| {
+                pal_of(t).on_surface_variant
+            }))
+            .center_x(48)
+            .center_y(48),
+        )
+        .padding(0)
+        .on_press(Message::HelpShow(title, body))
+        .style(m3_standard_icon_button_style),
+        container(text(tip).size(11.0))
+            .padding([6, 10])
+            .style(|t: &Theme| theme::tooltip_style(t, theme::shape::SM)),
+        widget::tooltip::Position::Top,
     )
-    .padding(0)
-    .on_press(Message::HelpShow(title, body))
-    .style(m3_standard_icon_button_style)
     .into()
 }
 

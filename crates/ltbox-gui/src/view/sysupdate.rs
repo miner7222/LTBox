@@ -2,7 +2,7 @@
 
 use crate::focus_button::button;
 use crate::*;
-use iced::widget::{column, container, row, text};
+use iced::widget::{column, container, row, scrollable, text};
 use iced::{Element, Length, Theme};
 
 fn cumulative_flash_percent(snapshot: &ltbox_device::edl::FlashProgress) -> u8 {
@@ -645,13 +645,18 @@ impl App {
             WindowSizeClass::Expanded => Length::Fixed(340.0),
             WindowSizeClass::Compact => Length::Fixed(260.0),
         };
-        let checklist = container(checklist_rows)
-            .padding([8, 16])
-            .width(checklist_width)
-            .height(Length::Fill)
-            .style(|t: &Theme| {
-                theme::surface_card_style(t, theme::SurfaceLevel::Default, theme::shape::MD)
-            });
+        let checklist = container(
+            scrollable(checklist_rows)
+                .style(m3_scrollable_style)
+                .width(Length::Fill)
+                .height(Length::Fill),
+        )
+        .padding([8, 16])
+        .width(checklist_width)
+        .height(Length::Fill)
+        .style(|t: &Theme| {
+            theme::surface_card_style(t, theme::SurfaceLevel::Default, theme::shape::MD)
+        });
 
         let save_action: Element<'_, Message> = button(
             text(self.t("btn_save").to_string())

@@ -499,6 +499,13 @@ impl KonaBessWizard {
         true
     }
 
+    /// Whether Revert can discard changes: either the committed table differs
+    /// from stock or a cell holds unparsed invalid input.
+    pub(crate) fn can_revert(&self) -> bool {
+        self.stock_table.is_some()
+            && (self.edited_dirty || self.cell_edits.values().any(|edit| edit.has_error))
+    }
+
     pub(crate) fn revert_edits(&mut self) -> bool {
         let Some(stock) = self.stock_table.clone() else {
             return false;
@@ -1359,5 +1366,25 @@ mod konabess_tests {
             wizard.row_detail_findings(&validation, 0, 9),
             (false, false)
         );
+    }
+
+    #[test]
+    fn first_invalid_edit_enables_revert_without_marking_committed_table_dirty() {
+        let mut wizard = ready_wizard(700_000_000);
+        wizard.step = KonaBessStep::Table;
+        assert!(!wizard.edited_dirty);
+        assert!(!wizard.can_revert());
+        assert!(wizard.can_next());
+
+        let freq_key = GpuCellKey::level(0, 0, 1, 0);
+        assert!(!wizard.edit_cell(freq_key, "not-a-number".into()));
+        assert!(!wizard.edited_dirty);
+        assert!(!wizard.can_next());
+        assert!(wizard.can_revert());
+
+        assert!(wizard.revert_edits());
+        assert!(!wizard.edited_dirty);
+        assert!(!wizard.can_revert());
+        assert!(wizard.can_next());
     }
 }

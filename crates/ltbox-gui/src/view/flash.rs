@@ -1,6 +1,6 @@
 //! Flash wizard view and steps (region, target, data, folder, confirm, exec).
 
-use super::components::{confirm_definition_content, confirm_path_row, elide_path_middle};
+use super::components::{compact_review_path, confirm_definition_content, confirm_path_row};
 use crate::focus_button::{self as button, button};
 use crate::*;
 use iced::widget::{Space, column, container, row, scrollable, text};
@@ -75,53 +75,40 @@ fn flash_confirm_definition_row(
     caution: Option<String>,
     on_open: Message,
 ) -> Element<'static, Message> {
-    let value_text = text(value)
-        .size(
-            if matches!(on_open, Message::Flash(FlashMsg::FlashSelectFolder)) {
-                theme::text_size::BODY_SMALL
+    let value_element: Element<'static, Message> =
+        if matches!(on_open, Message::Flash(FlashMsg::FlashSelectFolder)) {
+            compact_review_path(&value)
+        } else {
+            let value_text = text(value)
+                .size(theme::text_size::BODY_MEDIUM)
+                .font(theme::emphasis::medium())
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .style(move |t: &Theme| iced::widget::text::Style {
+                    color: Some(if destructive {
+                        pal_of(t).error
+                    } else {
+                        pal_of(t).on_surface
+                    }),
+                });
+            // The alert glyph keeps the destructive signal when colour is not seen.
+            if destructive {
+                row![
+                    icon::banner_error()
+                        .size(16)
+                        .style(|t: &Theme| iced::widget::text::Style {
+                            color: Some(pal_of(t).error),
+                        }),
+                    value_text
+                ]
+                .spacing(6)
+                .align_y(iced::Alignment::Center)
+                .width(Length::Fill)
+                .into()
             } else {
-                theme::text_size::BODY_MEDIUM
-            },
-        )
-        .font(
-            if matches!(on_open, Message::Flash(FlashMsg::FlashSelectFolder)) {
-                theme::mono_font()
-            } else {
-                theme::emphasis::medium()
-            },
-        )
-        .width(Length::Fill)
-        .wrapping(
-            if matches!(on_open, Message::Flash(FlashMsg::FlashSelectFolder)) {
-                iced::widget::text::Wrapping::None
-            } else {
-                iced::widget::text::Wrapping::WordOrGlyph
-            },
-        )
-        .style(move |t: &Theme| iced::widget::text::Style {
-            color: Some(if destructive {
-                pal_of(t).error
-            } else {
-                pal_of(t).on_surface
-            }),
-        });
-    // The alert glyph keeps the destructive signal when colour is not seen.
-    let value_element: Element<'static, Message> = if destructive {
-        row![
-            icon::banner_error()
-                .size(16)
-                .style(|t: &Theme| iced::widget::text::Style {
-                    color: Some(pal_of(t).error),
-                }),
-            value_text
-        ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center)
-        .width(Length::Fill)
-        .into()
-    } else {
-        value_text.into()
-    };
+                value_text.into()
+            }
+        };
     let mut value_column = column![value_element]
         .spacing(2)
         .width(Length::Fill)
@@ -1018,20 +1005,7 @@ impl App {
             .unwrap_or_else(|| dash.clone());
         let folder_row = flash_confirm_definition_row(
             self.t("flash_confirm_folder").to_string(),
-            elide_path_middle(
-                &folder_owned,
-                ((self.window_size.0
-                    - if self.window_size_class() == WindowSizeClass::Expanded {
-                        SIDEBAR_EXPANDED_WIDTH
-                    } else {
-                        SIDEBAR_RAIL_WIDTH
-                    })
-                .min(FLASH_CONFIRM_MAX_WIDTH)
-                    - 56.0
-                    - FLASH_CONFIRM_LABEL_WIDTH
-                    - 16.0)
-                    .max(60.0),
-            ),
+            folder_owned,
             None,
             false,
             false,

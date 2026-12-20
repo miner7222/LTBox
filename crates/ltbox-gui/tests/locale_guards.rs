@@ -13,6 +13,10 @@ use iced::{Font, Pixels, Size, alignment};
 mod layout_constraints;
 use layout_constraints::*;
 
+#[path = "../src/translations.rs"]
+#[allow(dead_code)]
+mod translations;
+
 #[derive(Debug, Clone, Copy)]
 enum RustTokenKind<'a> {
     Ident(&'a str),
@@ -86,24 +90,27 @@ fn template_parameters(template: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn log_template_parameters_match_in_every_locale() {
+fn template_parameters_match_in_every_locale() {
     let english = load_locale("en");
     for locale in translated_locale_codes() {
         let table = load_locale(&locale);
         for (key, template) in &english {
-            if key.starts_with("live_") || key.starts_with("log_") {
-                assert_eq!(
-                    template_parameters(template),
-                    template_parameters(&table[key]),
-                    "{locale}/{key}: localized log must preserve every named parameter"
-                );
-            }
+            assert_eq!(
+                template_parameters(template),
+                template_parameters(&table[key]),
+                "{locale}/{key}: localized copy must preserve every named parameter"
+            );
         }
     }
 }
 
+/// Parameters intentionally left unsubstituted by a lower crate for the GUI to
+/// fill once the running operation is known.
+const DEFERRED_TEMPLATE_PARAMETERS: &[(&str, &[&str])] =
+    &[("err_avb_signing_key_unknown", &["work"])];
+
 #[test]
-fn literal_log_macro_calls_supply_the_complete_template() {
+fn literal_tr_args_calls_supply_the_complete_template() {
     fn inspect(stream: proc_macro2::TokenStream, table: &BTreeMap<String, String>, file: &Path) {
         use proc_macro2::TokenTree;
         let tokens: Vec<_> = stream.into_iter().collect();
@@ -130,12 +137,18 @@ fn literal_log_macro_calls_supply_the_complete_template() {
                 continue;
             };
             let key = key.value();
-            if !(key.starts_with("live_") || key.starts_with("log_")) {
-                continue;
-            }
             let Some(template) = table.get(&key) else {
                 continue;
             };
+            let mut expected = template_parameters(template);
+            if let Some((_, deferred)) = DEFERRED_TEMPLATE_PARAMETERS
+                .iter()
+                .find(|(allowed_key, _)| *allowed_key == key)
+            {
+                for param in *deferred {
+                    expected.remove(*param);
+                }
+            }
             let supplied: BTreeSet<_> = args
                 .windows(3)
                 .filter_map(|window| match window {
@@ -147,19 +160,19 @@ fn literal_log_macro_calls_supply_the_complete_template() {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(
-                template_parameters(template),
-                supplied,
-                "{}: {key}",
-                file.display()
-            );
+            assert_eq!(expected, supplied, "{}: {key}", file.display());
         }
     }
     let mut files = Vec::new();
     collect_rust_sources(&workspace_dir().join("crates"), &mut files);
     let table = load_locale("en");
     for file in files {
-        if !file.components().any(|part| part.as_os_str() == "src") {
+        if !file.components().any(|part| part.as_os_str() == "src")
+            || file
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("_tests.rs"))
+        {
             continue;
         }
         let source = production_source(&std::fs::read_to_string(&file).unwrap());
@@ -708,13 +721,107 @@ fn every_localized_character_is_in_the_bundled_subset_for_its_locale() {
     );
 }
 
+#[test]
+fn ui_rust_string_literals_use_bundled_font_glyphs() {
+    fn collect_literals(stream: proc_macro2::TokenStream, out: &mut Vec<(usize, String)>) {
+        use proc_macro2::TokenTree;
+        for token in stream {
+            match token {
+                TokenTree::Group(group) => collect_literals(group.stream(), out),
+                TokenTree::Literal(lit) => {
+                    if let Ok(parsed) = syn::parse_str::<syn::LitStr>(&lit.to_string()) {
+                        out.push((lit.span().start().line, parsed.value()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let noto_dir = manifest_dir().join("fonts/noto");
+    let mut all_faces = Vec::new();
+    for region in ["KR", "JP", "SC"] {
+        for weight in ["Regular", "Medium", "Bold"] {
+            let face = format!("NotoSans{region}-{weight}.subset.otf");
+            let covered = subset_codepoints(&noto_dir.join(&face));
+            all_faces.push((face, covered));
+        }
+    }
+
+    let src_dir = manifest_dir().join("src");
+    let mut files = Vec::new();
+    collect_rust_sources(&src_dir.join("view"), &mut files);
+    files.push(src_dir.join("widgets.rs"));
+
+    let mut failures = Vec::new();
+    for file in files {
+        if file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("_tests.rs"))
+        {
+            continue;
+        }
+        let relative = file
+            .strip_prefix(workspace_dir())
+            .expect("UI file must live under workspace")
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        let source = production_source(
+            &std::fs::read_to_string(&file)
+                .unwrap_or_else(|error| panic!("failed to read {}: {error}", file.display())),
+        );
+        let mut literals = Vec::new();
+        collect_literals(
+            source
+                .parse()
+                .unwrap_or_else(|error| panic!("failed to lex {relative}: {error}")),
+            &mut literals,
+        );
+        for (line, value) in literals {
+            let missing_chars: BTreeSet<char> = value
+                .chars()
+                .filter(|ch| !ch.is_whitespace() && !PLATFORM_FALLBACK_CHARS.contains(ch))
+                .filter(|ch| {
+                    let cp = *ch as u32;
+                    all_faces.iter().any(|(_, covered)| !covered.contains(&cp))
+                })
+                .collect();
+            if !missing_chars.is_empty() {
+                let detail = missing_chars
+                    .iter()
+                    .map(|ch| format!("{ch} (U+{:04X})", *ch as u32))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                failures.push(format!("{relative}:{line}: {detail} in {value:?}"));
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "UI Rust string literals contain glyphs absent from bundled Noto subsets (replace with bundled icons, drawn shapes, or covered glyphs):\n- {}",
+        failures.join("\n- ")
+    );
+}
+
+#[test]
+fn language_list_matches_shipped_locale_files() {
+    let shipped: BTreeSet<String> = locale_codes().into_iter().collect();
+    let app_codes: BTreeSet<String> = translations::LANGUAGES
+        .iter()
+        .map(|lang| lang.code().to_string())
+        .collect();
+    assert_eq!(
+        shipped, app_codes,
+        "translations::LANGUAGES must match the shipped lang/*.json files"
+    );
+}
+
 #[derive(Debug, Clone, Copy)]
 enum CopySource {
     Key(&'static str),
-    Literal {
-        name: &'static str,
-        value: &'static str,
-    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -769,6 +876,7 @@ enum SlotKind {
     Card(CardSlot),
     ListRow(ListRowSlot),
     PickList(PickListSlot),
+    LanguagePickList,
     Header(HeaderSlot),
     ActionRow(ActionRowSlot),
     AppBarSubtitle(AppBarSubtitleSlot),
@@ -868,28 +976,6 @@ const SYSUPDATE_LIST_ROWS: &[ListRowCopy] = &[
     },
 ];
 
-const LANGUAGE_OPTIONS: &[CopySource] = &[
-    CopySource::Literal {
-        name: "language_en",
-        value: "English",
-    },
-    CopySource::Literal {
-        name: "language_ko",
-        value: "한국어",
-    },
-    CopySource::Literal {
-        name: "language_zh",
-        value: "中文",
-    },
-    CopySource::Literal {
-        name: "language_ru",
-        value: "Русский",
-    },
-    CopySource::Literal {
-        name: "language_ja",
-        value: "日本語",
-    },
-];
 const THEME_OPTIONS: &[CopySource] = &[key("theme_system"), key("theme_light"), key("theme_dark")];
 const THEME_SEED_OPTIONS: &[CopySource] = &[
     key("theme_seed_indigo"),
@@ -998,6 +1084,7 @@ const APP_BAR_FLOWS: &[AppBarFlow] = &[
             LOADER_SUBTITLES[1],
             LOADER_SUBTITLES[2],
             "adv_src_flash_partitions",
+            "flash_parts_select_subtitle",
             EXEC_SUBTITLE,
         ],
     },
@@ -1080,6 +1167,15 @@ const APP_BAR_FLOWS: &[AppBarFlow] = &[
             EXEC_SUBTITLE,
         ],
     },
+    AppBarFlow {
+        title: "adv_rpmb_region",
+        writes_to_device: true,
+        subtitles: &[
+            "adv_rpmb_region_desc",
+            "adv_rpmb_region_target_subtitle",
+            EXEC_SUBTITLE,
+        ],
+    },
 ];
 
 // Keep each constrained widget as one row. Adding the next guard is a single
@@ -1107,9 +1203,7 @@ const CONSTRAINED_SLOTS: &[ConstrainedSlot] = &[
     },
     ConstrainedSlot {
         name: "settings.language-pick-list",
-        kind: SlotKind::PickList(PickListSlot {
-            options: LANGUAGE_OPTIONS,
-        }),
+        kind: SlotKind::LanguagePickList,
     },
     ConstrainedSlot {
         name: "settings.theme-pick-list",
@@ -1266,7 +1360,6 @@ fn localized_copy(table: &BTreeMap<String, String>, source: CopySource) -> (&'st
                 .get(key)
                 .unwrap_or_else(|| panic!("constrained slot references missing locale key {key}")),
         ),
-        CopySource::Literal { name, value } => (name, value),
     }
 }
 
@@ -1470,6 +1563,39 @@ fn bundled_locale_copy_fits_constrained_layout_slots() {
                             failures.push(overflow_message(
                                 slot.name,
                                 key,
+                                locale,
+                                format!("{measured:.1}px"),
+                                format!("{SETTINGS_PICK_LIST_WIDTH:.1}px"),
+                            ));
+                        }
+                    }
+                    println!(
+                        "HEADROOM slot={} locale={} measured={:.1}px budget={:.1}px",
+                        slot.name, locale, widest, SETTINGS_PICK_LIST_WIDTH,
+                    );
+                }
+                SlotKind::LanguagePickList => {
+                    let reserved = SETTINGS_PICK_LIST_TEXT_SIZE
+                        + M3_FIELD_PADDING.left
+                        + M3_FIELD_PADDING.left
+                        + M3_FIELD_PADDING.right;
+                    let mut widest = 0.0_f32;
+                    for lang in translations::LANGUAGES {
+                        let value = lang.label();
+                        let text_width = measure_text(
+                            locale,
+                            value,
+                            SETTINGS_PICK_LIST_TEXT_SIZE,
+                            Weight::Normal,
+                            None,
+                        )
+                        .width;
+                        let measured = text_width + reserved;
+                        widest = widest.max(measured);
+                        if measured > SETTINGS_PICK_LIST_WIDTH + f32::EPSILON {
+                            failures.push(overflow_message(
+                                slot.name,
+                                &format!("language_{}", lang.code()),
                                 locale,
                                 format!("{measured:.1}px"),
                                 format!("{SETTINGS_PICK_LIST_WIDTH:.1}px"),

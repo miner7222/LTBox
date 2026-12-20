@@ -642,9 +642,12 @@ impl App {
         let copy_btn = iced::widget::tooltip(
             m3_icon_button(icon::action_copy(), 18.0, m3_standard_icon_button_style)
                 .on_press_maybe(copy_payload.map(Message::CopyToClipboard)),
-            text(self.t("qfil_popup_copy").to_string()),
+            container(text(self.t("qfil_popup_copy").to_string()).size(11))
+                .padding([6, 10])
+                .style(|t: &Theme| theme::tooltip_style(t, theme::shape::SM)),
             iced::widget::tooltip::Position::Bottom,
-        );
+        )
+        .gap(6);
         let header = iced::widget::row![title, Space::new().width(Length::Fill), copy_btn]
             .align_y(iced::Alignment::Center);
         let serial_line = text(tr_args!(
@@ -660,24 +663,25 @@ impl App {
             DeviceInfoState::Error(e) => {
                 self.popup_error_view("device_info_popup_error", e, Message::DeviceInfoRetry)
             }
-            DeviceInfoState::Ready => {
-                let info = match self.queries.info_cache.get(&serial) {
-                    Some(i) => i,
-                    None => {
-                        return container(text("")).into();
-                    }
-                };
-                let fields = info
-                    .fields
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone().unwrap_or_default()))
-                    .collect();
-                scrollable(info_key_value_table(fields))
-                    .style(m3_scrollable_style)
-                    .height(Length::Fixed(420.0))
-                    .width(Length::Fill)
-                    .into()
-            }
+            DeviceInfoState::Ready => match self.queries.info_cache.get(&serial) {
+                Some(info) => {
+                    let fields = info
+                        .fields
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone().unwrap_or_default()))
+                        .collect();
+                    scrollable(info_key_value_table(fields))
+                        .style(m3_scrollable_style)
+                        .height(Length::Fixed(420.0))
+                        .width(Length::Fill)
+                        .into()
+                }
+                None => self.popup_error_view(
+                    "device_info_popup_error",
+                    self.t("common_unknown"),
+                    Message::DeviceInfoRetry,
+                ),
+            },
         };
 
         let close_btn =
@@ -1007,7 +1011,7 @@ impl App {
         let Some(floors) = self.device.rollback_floors else {
             return container(text("")).into();
         };
-        let slot = active_slot_suffix(Some(&self.device.slot));
+        let slot = rollback_detail_slot_suffix(&self.device);
 
         let title = text(self.t("rollback_popup_title").to_string())
             .size(theme::text_size::DIALOG_HEADLINE)
@@ -1035,18 +1039,36 @@ impl App {
         .spacing(6)
         .align_y(iced::Alignment::Center);
 
+        let (boot_label, vbmeta_label) = match slot {
+            Some(suffix) => (format!("boot{suffix}"), format!("vbmeta_system{suffix}")),
+            None => ("boot".to_string(), "vbmeta_system".to_string()),
+        };
         let rows = column![
-            self.rollback_floor_row(&format!("boot{slot}"), floors.boot_index),
-            self.rollback_floor_row(&format!("vbmeta_system{slot}"), floors.vbmeta_system_index),
+            self.rollback_floor_row(&boot_label, floors.boot_index),
+            self.rollback_floor_row(&vbmeta_label, floors.vbmeta_system_index),
         ]
         .spacing(4);
+
+        let mut body = column![desc, format_hint].spacing(14);
+        if slot.is_none() {
+            body = body.push(
+                text(tr_args!(
+                    "label_value",
+                    label = self.t("device_slot"),
+                    value = self.t("common_unknown")
+                ))
+                .size(theme::text_size::BODY_SMALL)
+                .style(muted_style),
+            );
+        }
+        body = body.push(rows);
 
         let close_btn = m3_outlined_button(self.t("btn_close").to_string())
             .on_press(Message::RollbackDetailClose);
 
         let content = popup_sections(
             title,
-            column![desc, format_hint, rows].spacing(14),
+            body,
             row![Space::new().width(Length::Fill), close_btn].align_y(iced::Alignment::Center),
             theme::DIALOG_WIDTH_MD,
             false,
@@ -1854,6 +1876,22 @@ impl App {
     }
 }
 
+/// Return the slot suffix (`_a` / `_b`) to attach to rollback floor partition
+/// labels, or `None` when the slot is unknown or stale relative to freshly
+/// polled fastboot rollback floors.
+fn rollback_detail_slot_suffix(device: &device_snapshot::DeviceSnapshot) -> Option<&'static str> {
+    if device.is_fresh(device_snapshot::SnapshotField::RollbackFloors)
+        && !device.is_fresh(device_snapshot::SnapshotField::Slot)
+    {
+        return None;
+    }
+    match device.slot.trim() {
+        s if s.eq_ignore_ascii_case("_a") || s.eq_ignore_ascii_case("a") => Some("_a"),
+        s if s.eq_ignore_ascii_case("_b") || s.eq_ignore_ascii_case("b") => Some("_b"),
+        _ => None,
+    }
+}
+
 // The locale guard measures these buttons via shared layout constants, but the
 // buttons size from their type role. Pin the two together.
 const _: () = {
@@ -1902,5 +1940,48 @@ mod country_popup_tests {
         assert!(country_matches_search(korea, "KORE"));
         assert!(country_matches_search(korea, "  korea  "));
         assert!(!country_matches_search(korea, "japan"));
+    }
+
+    #[test]
+    fn rollback_detail_slot_is_unknown_when_missing_or_stale() {
+        let floors = ltbox_patch::rollback::FastbootRollbackFloors {
+            vbmeta_system_location: 2,
+            vbmeta_system_index: 100,
+            boot_location: 3,
+            boot_index: 200,
+        };
+
+        let mut snapshot = device_snapshot::DeviceSnapshot::default();
+        assert_eq!(rollback_detail_slot_suffix(&snapshot), None);
+
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Fastboot,
+            serial: "SER1".into(),
+            slot: String::new(),
+            rollback_floors: Some(floors),
+            ..DevicePollResult::default()
+        });
+        assert_eq!(rollback_detail_slot_suffix(&snapshot), None);
+
+        // Fresh fastboot poll with explicit slot _b.
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Fastboot,
+            serial: "SER1".into(),
+            slot: "_b".into(),
+            rollback_floors: Some(floors),
+            ..DevicePollResult::default()
+        });
+        assert_eq!(rollback_detail_slot_suffix(&snapshot), Some("_b"));
+
+        // Fresh fastboot rollback floors without a slot observation must not
+        // reuse the stale slot from the previous poll.
+        snapshot.apply(DevicePollResult {
+            status: ConnectionStatus::Fastboot,
+            serial: "SER1".into(),
+            slot: String::new(),
+            rollback_floors: Some(floors),
+            ..DevicePollResult::default()
+        });
+        assert_eq!(rollback_detail_slot_suffix(&snapshot), None);
     }
 }

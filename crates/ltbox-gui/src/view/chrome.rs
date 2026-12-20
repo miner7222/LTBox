@@ -770,11 +770,20 @@ impl App {
         // it started would be stale, so only the model stays.
         let mut connection = row![].spacing(6).align_y(iced::Alignment::Center);
         if !self.operation.is_running() {
-            connection = connection.push(
-                text(format!("●  {status_label}"))
-                    .size(12)
-                    .color(status_color),
-            );
+            let dot = container(Space::new())
+                .width(Length::Fixed(8.0))
+                .height(Length::Fixed(8.0))
+                .style(move |_t: &Theme| container::Style {
+                    background: Some(status_color.into()),
+                    border: iced::Border {
+                        radius: theme::shape::FULL.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+            connection = connection
+                .push(dot)
+                .push(text(status_label).size(12).color(status_color));
             if !model_text.is_empty() {
                 connection = connection.push(text("-").size(12).style(muted_style));
             }

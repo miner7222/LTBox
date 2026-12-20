@@ -278,6 +278,14 @@ impl Interaction<'_> {
         if matches!(self.action, Some(Message::StartupDisclaimerToggled(_))) {
             return Some("startup-acknowledgement".into());
         }
+        if matches!(
+            self.action,
+            Some(Message::FlashParts(
+                crate::FlashPartsMsg::FlashPartsSelectedOnlyToggled(_)
+            ))
+        ) {
+            return Some("flash-parts-selected-only".into());
+        }
         self.cycle
             .as_ref()
             .map(|(id, _)| id.clone())
@@ -690,6 +698,26 @@ mod tests {
         let mut disabled = actionable(iced::widget::Space::new(), None);
         disabled.as_widget_mut().diff(&mut tree);
         assert!(!tree.state.downcast_ref::<State>().is_focused());
+    }
+
+    #[test]
+    fn toggling_flash_parts_selected_only_keeps_keyboard_focus() {
+        let original = actionable(
+            iced::widget::Space::new(),
+            Some(Message::FlashParts(
+                crate::FlashPartsMsg::FlashPartsSelectedOnlyToggled(true),
+            )),
+        );
+        let mut tree = Tree::new(&original);
+        tree.state.downcast_mut::<State>().focus();
+        let mut toggled = actionable(
+            iced::widget::Space::new(),
+            Some(Message::FlashParts(
+                crate::FlashPartsMsg::FlashPartsSelectedOnlyToggled(false),
+            )),
+        );
+        toggled.as_widget_mut().diff(&mut tree);
+        assert!(tree.state.downcast_ref::<State>().is_focused());
     }
 
     #[test]

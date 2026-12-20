@@ -81,6 +81,9 @@ impl App {
                 Task::none()
             }
             DumpPhysMsg::DumpPhysClose => {
+                // Leaving the wizard drops its error banner, as Start over does.
+                self.error_msg = None;
+                self.operation_error = None;
                 self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.dump_phys.reset();
                 Task::none()
@@ -211,6 +214,9 @@ impl App {
                 Task::none()
             }
             FlashPhysMsg::FlashPhysClose => {
+                // Leaving the wizard drops its error banner, as Start over does.
+                self.error_msg = None;
+                self.operation_error = None;
                 self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.flash_phys.reset();
                 Task::none()
@@ -301,6 +307,9 @@ impl App {
                 Task::none()
             }
             DumpPartsMsg::DumpPartsClose => {
+                // Leaving the wizard drops its error banner, as Start over does.
+                self.error_msg = None;
+                self.operation_error = None;
                 self.set_advanced_wizard_open(AdvancedWizardOpen::None);
                 self.dump_parts.reset();
                 Task::none()
@@ -508,6 +517,9 @@ impl App {
                 Task::none()
             }
             FlashPartsMsg::FlashPartsClose => {
+                // Leaving the wizard drops its error banner, as Start over does.
+                self.error_msg = None;
+                self.operation_error = None;
                 if matches!(
                     self.flash_parts.step,
                     FlashPartsStep::Select | FlashPartsStep::Confirm
