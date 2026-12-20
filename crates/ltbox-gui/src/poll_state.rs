@@ -234,7 +234,9 @@ pub(crate) fn active_slot_suffix(slot: Option<&str>) -> &'static str {
     }
 }
 
-/// Route device into EDL (Qualcomm 9008). Shared by Root/Unroot/Flash.
+/// Route device into EDL (Qualcomm 9008). Used by Flash and system-update Rescue.
+/// Root, Unroot and KonaBess use the slot-aware transition, which checks the
+/// Fastboot slot on the ADB hop or, when that hop is skipped, in EDL.
 ///
 /// Already-EDL: no-op. Fastboot live: continue system boot, wait for ADB,
 /// then `adb reboot edl`. ADB live: `adb reboot edl`. If ADB is not

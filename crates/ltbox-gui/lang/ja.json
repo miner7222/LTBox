@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "このデバイスのファームウェアは Lenovo 鍵で署名されているため、{work} を実行できません。",
   "err_edl_probe_work_dir_failed": "EDL プローブ作業フォルダーの作成に失敗しました：{error}",
   "err_edl_session_open_failed": "EDL セッションを開けませんでした：{error}",
+  "err_edl_slot_mismatch": "再起動中にアクティブスロットが {expected} から {actual} に変わったため、変更前に中止しました。",
+  "err_edl_slot_unconfirmed": "EDL でアクティブスロット {expected} を確認できませんでした（{error}）。変更前に中止しました。",
   "err_edl_transition_failed": "デバイスを EDL モードで再起動できませんでした。",
   "err_efisp_asset_missing": "efisp EFI: gbl_root_baldur {tag} に '{suffix}' アセットがありません。",
   "err_efisp_asset_unknown": "efisp EFI: 固定タグ {tag} の gbl_root_baldur で未知のアセット '{asset}' を拒否しました。",

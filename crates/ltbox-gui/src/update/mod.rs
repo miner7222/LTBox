@@ -72,7 +72,8 @@ fn probe_transports(r: &mut DevicePollResult, probe_edl: bool) {
             } else {
                 ConnectionStatus::Adb
             };
-            r.model = strip_twrp_prefix(&raw_model);
+            let model = strip_twrp_prefix(&raw_model);
+            r.model = ltbox_core::model::known_model(&model).map_or(model, String::from);
             r.android_version = adb
                 .shell("getprop ro.build.version.release")
                 .unwrap_or_default()
@@ -110,7 +111,8 @@ fn probe_transports(r: &mut DevicePollResult, probe_edl: bool) {
         r.status = ConnectionStatus::Fastboot;
         r.fastboot_userspace = dev.is_userspace();
         let vars = dev.get_all_vars().unwrap_or_default();
-        r.model = vars.model.unwrap_or_default();
+        let model = vars.model.unwrap_or_default();
+        r.model = ltbox_core::model::known_model(&model).map_or(model, String::from);
         r.slot = vars.current_slot.unwrap_or_default();
         let fw_raw = vars.build_display_id.unwrap_or_default();
         r.firmware = trim_build_display(&fw_raw);

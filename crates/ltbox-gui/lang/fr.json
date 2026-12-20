@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "Le firmware de cet appareil est signé avec la clé Lenovo : {work} ne peut pas s’exécuter.",
   "err_edl_probe_work_dir_failed": "Échec de la création du dossier de travail de la sonde EDL : {error}",
   "err_edl_session_open_failed": "Échec de l’ouverture de la session EDL : {error}",
+  "err_edl_slot_mismatch": "Le slot actif est passé de {expected} à {actual} pendant le redémarrage ; arrêt avant toute modification.",
+  "err_edl_slot_unconfirmed": "Impossible de confirmer le slot actif {expected} en EDL ({error}) ; arrêt avant toute modification.",
   "err_edl_transition_failed": "Impossible de redémarrer l’appareil en mode EDL.",
   "err_efisp_asset_missing": "EFI efisp : aucun fichier « {suffix} » dans gbl_root_baldur {tag}.",
   "err_efisp_asset_unknown": "EFI efisp : fichier inconnu « {asset} » refusé pour la version épinglée {tag} de gbl_root_baldur.",

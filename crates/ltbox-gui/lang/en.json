@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "This device is on firmware signed with the Lenovo key, so {work} cannot run.",
   "err_edl_probe_work_dir_failed": "EDL probe work folder creation failed: {error}",
   "err_edl_session_open_failed": "EDL session open failed: {error}",
+  "err_edl_slot_mismatch": "The active slot changed from {expected} to {actual} during the reboot; stopped before any change.",
+  "err_edl_slot_unconfirmed": "Could not confirm active slot {expected} in EDL ({error}); stopped before any change.",
   "err_edl_transition_failed": "Could not reboot the device to EDL mode.",
   "err_efisp_asset_missing": "efisp EFI: no '{suffix}' asset in gbl_root_baldur {tag}.",
   "err_efisp_asset_unknown": "efisp EFI: refused unknown asset '{asset}' for pinned gbl_root_baldur tag {tag}.",

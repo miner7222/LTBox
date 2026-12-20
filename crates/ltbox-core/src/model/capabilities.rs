@@ -203,6 +203,10 @@ fn names_profile(fp: &str, name: &str) -> bool {
 /// `ro.product.model` read as `TB 320FC` resolves). `None` for an empty or
 /// unrecognized name; unlike [`capabilities`] there is no generic fallback.
 pub fn known_model(name: &str) -> Option<&'static str> {
+    known_profile(name).map(|(model, _)| model)
+}
+
+fn known_profile(name: &str) -> Option<(&'static str, &'static ModelCapabilities)> {
     let name = name.replace(' ', "");
     if name.is_empty() {
         return None;
@@ -210,7 +214,7 @@ pub fn known_model(name: &str) -> Option<&'static str> {
     PROFILES
         .iter()
         .find(|(profile, _)| profile.eq_ignore_ascii_case(&name))
-        .map(|(profile, _)| *profile)
+        .copied()
 }
 
 /// Whether a fingerprint names at least one known model, by token or codename.
@@ -218,14 +222,11 @@ pub fn fingerprint_names_known_model(fp: &str) -> bool {
     fingerprint_models(fp).next().is_some()
 }
 
-/// Resolve an exact model name, ignoring ASCII case, or use the generic profile.
+/// Resolve a model name like [`known_model`], or use the generic profile.
 ///
 /// This fallback does not authorize an unknown physical device for operations.
 pub fn capabilities(model: &str) -> &'static ModelCapabilities {
-    PROFILES
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(model))
-        .map_or(&GENERIC, |(_, profile)| *profile)
+    known_profile(model).map_or(&GENERIC, |(_, profile)| profile)
 }
 
 /// Resolve a case-sensitive model token with alphanumeric boundaries.
@@ -405,17 +406,17 @@ mod tests {
 
     #[test]
     fn exact_model_names_accept_case_and_lavie_but_reject_suffixes() {
-        for model in ["TB320FC", "tb320fc", "LAVIETab9QHD1", "lavietab9qhd1"] {
+        for model in [
+            "TB320FC",
+            "tb320fc",
+            " TB320FC",
+            " tb 320fc ",
+            "LAVIETab9QHD1",
+            "lavietab9qhd1",
+        ] {
             assert_eq!(capabilities(model), &TB320FC, "{model}");
         }
-        for model in [
-            "",
-            "Generic",
-            "unknown",
-            "TB320FCX",
-            " TB320FC",
-            "TB376FC_ROW",
-        ] {
+        for model in ["", "Generic", "unknown", "TB320FCX", "TB376FC_ROW"] {
             assert_eq!(capabilities(model), &GENERIC, "{model}");
         }
     }

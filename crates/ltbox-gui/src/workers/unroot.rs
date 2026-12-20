@@ -3,7 +3,7 @@
 
 use crate::{
     ConnectionStatus, PhaseReporter, UnrootType, find_edl_loader, open_edl_session,
-    transition_to_edl,
+    transition_to_edl_for_slot,
 };
 use ltbox_core::{i18n::tr, live, live_tr, tr_args};
 
@@ -28,7 +28,7 @@ pub(crate) fn unroot_worker(
     conn: ConnectionStatus,
     phases: PhaseReporter,
 ) -> Result<(), String> {
-    // Where an abort has to leave the device. Captured before `transition_to_edl`
+    // Where an abort has to leave the device. Captured before `transition_to_edl_for_slot`
     // moves it: a user who was already in EDL stays there, anyone else goes back
     // to system.
     let edl_start = matches!(conn, ConnectionStatus::Edl);
@@ -159,10 +159,20 @@ pub(crate) fn unroot_worker(
     }
 
     live!("[Unroot] {}", phases.marker(2));
-    transition_to_edl(conn)?;
+    let expected =
+        transition_to_edl_for_slot(conn, &slot).inspect_err(|_| crate::reset_if_in_edl(&loader))?;
 
     live!("[Unroot] {}", phases.marker(3));
     let mut session = open_edl_session(&loader)?;
+    let reset_before_write = |session: &mut ltbox_device::edl::EdlSession| {
+        if edl_start {
+            let _ = session.reset_to_edl();
+        } else {
+            let _ = session.reset();
+        }
+    };
+    crate::verify_edl_slot(expected, || session.active_slot_suffix())
+        .inspect_err(|_| reset_before_write(&mut session))?;
 
     live!("[Unroot] {}", phases.marker(4));
     // Nothing to compare on the testkey efisp/GBL route: its root run never ran
@@ -182,11 +192,7 @@ pub(crate) fn unroot_worker(
             ) {
                 Ok(verified) => verified,
                 Err(error) => {
-                    if edl_start {
-                        let _ = session.reset_to_edl();
-                    } else {
-                        let _ = session.reset();
-                    }
+                    reset_before_write(&mut session);
                     return Err(error);
                 }
             }

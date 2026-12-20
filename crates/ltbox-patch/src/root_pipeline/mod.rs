@@ -141,9 +141,8 @@ pub fn resolve_root_image_target(
 /// `boot` is chained except on models with `boot_vbmeta_is_hash` (currently
 /// TB320FC), whose stock `boot.img` footer is `NONE`-signed because vbmeta
 /// carries the digest. `init_boot` is always hashed by a parent; descriptor
-/// inspection decides whether vbmeta or vbmeta_system owns it. The model is
-/// already known over ADB or Fastboot, so this resolves before EDL and the dump
-/// can skip vbmeta when it plays no part.
+/// inspection decides whether vbmeta or vbmeta_system owns it. Resolve the model from the
+/// device or image fingerprint before deciding which parents to dump.
 pub fn root_run_rebuilds_vbmeta(target: RootImageTarget, device_model: &str) -> bool {
     match target {
         RootImageTarget::InitBoot => true,

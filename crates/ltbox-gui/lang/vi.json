@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "Thiết bị này đang dùng firmware ký bằng khóa Lenovo nên không thể chạy {work}.",
   "err_edl_probe_work_dir_failed": "Tạo thư mục làm việc dò EDL thất bại: {error}",
   "err_edl_session_open_failed": "Mở phiên EDL thất bại: {error}",
+  "err_edl_slot_mismatch": "Slot đang hoạt động đã đổi từ {expected} sang {actual} khi khởi động lại; đã dừng trước khi có thay đổi nào.",
+  "err_edl_slot_unconfirmed": "Không xác nhận được slot đang hoạt động {expected} trong EDL ({error}); đã dừng trước khi có thay đổi nào.",
   "err_edl_transition_failed": "Không thể khởi động lại thiết bị vào chế độ EDL.",
   "err_efisp_asset_missing": "efisp EFI: không có tệp '{suffix}' trong gbl_root_baldur {tag}.",
   "err_efisp_asset_unknown": "efisp EFI: đã từ chối tệp không xác định '{asset}' cho tag gbl_root_baldur cố định {tag}.",

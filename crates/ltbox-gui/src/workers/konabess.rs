@@ -3,7 +3,7 @@
 
 use crate::{
     ConnectionStatus, KonaBessPrepared, LiveLabels, PhaseReporter, open_edl_session,
-    prepare_canoe_efisp, provision_canoe_efisp, transition_to_edl,
+    prepare_canoe_efisp, provision_canoe_efisp, transition_to_edl_for_slot,
 };
 use ltbox_core::{live, live_tr, tr_args};
 use ltbox_patch::konabess::{GpuTable, KonaBessAvbOutput, KonaBessBuildStage, VendorBootDtbInfo};
@@ -84,7 +84,7 @@ fn image_identity(fingerprint: Option<&str>, device_model: &str) -> ImageIdentit
 trait KonaBessInspectionBackend {
     fn resolve_active_slot(&mut self) -> Result<String, String>;
     fn resolve_probable_dtb_index(&mut self) -> Option<usize>;
-    fn enter_edl(&mut self) -> Result<(), String>;
+    fn enter_edl(&mut self, slot: &str) -> Result<(), String>;
     fn dump_partition(&mut self, partition: &str, destination: &Path) -> Result<(), String>;
     fn run_exploit_gate(
         &mut self,
@@ -137,10 +137,11 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
             .ok()
     }
 
-    fn enter_edl(&mut self) -> Result<(), String> {
-        transition_to_edl(self.conn)?;
+    fn enter_edl(&mut self, slot: &str) -> Result<(), String> {
+        let expected = transition_to_edl_for_slot(self.conn, slot)?;
         self.session = Some(open_edl_session(self.loader)?);
-        Ok(())
+        let session = self.session()?;
+        crate::verify_edl_slot(expected, || session.active_slot_suffix())
     }
 
     fn dump_partition(&mut self, partition: &str, destination: &Path) -> Result<(), String> {
@@ -234,9 +235,7 @@ impl KonaBessInspectionBackend for DeviceBackend<'_> {
             self.session = None;
             return;
         }
-        if let Ok(mut session) = ltbox_device::edl::EdlSession::open(self.loader) {
-            session.reset_tolerant();
-        }
+        crate::reset_if_in_edl(self.loader);
     }
 }
 
@@ -272,7 +271,7 @@ fn execute_inspection<B: KonaBessInspectionBackend>(
     // Upstream KonaBess uses this Android-only property as a selection hint.
     // Missing or malformed values are normal and must not block inspection.
     let probable_dtb_index = backend.resolve_probable_dtb_index();
-    backend.enter_edl()?;
+    backend.enter_edl(&slot_suffix)?;
 
     live!("[KonaBess] {}", phases.marker(2));
     let vendor_boot_partition = format!("vendor_boot{slot_suffix}");
@@ -705,7 +704,8 @@ mod tests {
             self.probable_dtb_index
         }
 
-        fn enter_edl(&mut self) -> Result<(), String> {
+        fn enter_edl(&mut self, slot: &str) -> Result<(), String> {
+            assert_eq!(slot, "_b");
             self.events.push("edl".into());
             Ok(())
         }

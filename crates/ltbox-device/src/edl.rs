@@ -1229,6 +1229,33 @@ impl EdlSession {
         }
     }
 
+    /// Read both boot entries from one GPT snapshot. Never infer activity
+    /// from priority or boot success when the ACTIVE bits disagree with A/B exclusivity.
+    pub fn active_slot_suffix(&mut self) -> Result<Option<&'static str>> {
+        let lun = ltbox_core::partition_lun::lun_for_partition("boot").ok_or_else(|| {
+            EdlError::Session(ltbox_core::tr_args!(
+                "err_no_hardcoded_lun",
+                partition = "boot"
+            ))
+        })?;
+        let gpt = self.read_gpt_for_lun(0, lun)?;
+        let entries: Vec<_> = gpt
+            .iter()
+            .map(|(_, p)| (p.partition_name.as_str(), p.starting_lba, p.ending_lba))
+            .collect();
+        let attributes = |name: &str| -> Result<u64> {
+            Self::unique_partition_span(&entries, name, lun)?;
+            gpt.iter()
+                .find(|(_, p)| p.partition_name.as_str() == name)
+                .map(|(_, p)| p.attribute_bits)
+                .ok_or_else(|| EdlError::PartitionNotFound(name.into()))
+        };
+        Ok(boot_slot_from_attributes(
+            attributes("boot_a")?,
+            attributes("boot_b")?,
+        ))
+    }
+
     /// GPT lookup by partition name.
     fn find_partition(&mut self, part_name: &str, slot: u8, lun: u8) -> Result<(u64, u64)> {
         let gpt = self.read_gpt_for_lun(slot, lun)?;
@@ -1841,10 +1868,36 @@ pub fn ensure_images_fit_physical_luns(
     Ok(())
 }
 
+// Qualcomm A/B GPT attributes (PART_ATT_* masks):
+// https://github.com/bkerler/edl/blob/master/edlclient/Library/gpt.py
+const ACTIVE: u64 = 1 << 50;
+
+fn boot_slot_from_attributes(a: u64, b: u64) -> Option<&'static str> {
+    match (a & ACTIVE != 0, b & ACTIVE != 0) {
+        (true, false) => Some("_a"),
+        (false, true) => Some("_b"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+
+    #[test]
+    fn only_one_active_boot_entry_identifies_the_slot() {
+        // Remaining Qualcomm A/B fields in the layout cited above.
+        const PRIORITY: u64 = 0b11 << 48;
+        const RETRY: u64 = 0b111 << 51;
+        const SUCCESSFUL: u64 = 1 << 54;
+        const UNBOOTABLE: u64 = 1 << 55;
+        let other = PRIORITY | RETRY | SUCCESSFUL | UNBOOTABLE;
+        assert_eq!(boot_slot_from_attributes(ACTIVE, other), Some("_a"));
+        assert_eq!(boot_slot_from_attributes(other, ACTIVE | other), Some("_b"));
+        assert_eq!(boot_slot_from_attributes(other, 0), None);
+        assert_eq!(boot_slot_from_attributes(ACTIVE, ACTIVE | other), None);
+    }
 
     #[test]
     fn unique_partition_span_rejects_duplicate_names_in_one_lun() {

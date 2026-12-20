@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "此设备的固件由联想密钥签名，无法执行{work}。",
   "err_edl_probe_work_dir_failed": "创建 EDL 探测工作文件夹失败：{error}",
   "err_edl_session_open_failed": "打开 EDL 会话失败：{error}",
+  "err_edl_slot_mismatch": "重启期间活动槽位从 {expected} 变为 {actual}；已在更改前停止。",
+  "err_edl_slot_unconfirmed": "无法在 EDL 中确认活动槽位 {expected}（{error}）；已在更改前停止。",
   "err_edl_transition_failed": "无法将设备重启到 EDL 模式。",
   "err_efisp_asset_missing": "efisp EFI：gbl_root_baldur {tag} 中没有 '{suffix}' 资源。",
   "err_efisp_asset_unknown": "efisp EFI：已拒绝固定标签 {tag} 的 gbl_root_baldur 中未知资源 '{asset}'。",

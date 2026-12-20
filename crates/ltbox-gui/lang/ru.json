@@ -245,6 +245,8 @@
   "err_device_key_lenovo": "На устройстве установлена прошивка, подписанная ключом Lenovo, поэтому операцию «{work}» выполнить невозможно.",
   "err_edl_probe_work_dir_failed": "Не удалось создать рабочую папку EDL-проверки: {error}",
   "err_edl_session_open_failed": "Не удалось открыть EDL-сессию: {error}",
+  "err_edl_slot_mismatch": "Активный слот изменился с {expected} на {actual} во время перезагрузки; операция остановлена до внесения изменений.",
+  "err_edl_slot_unconfirmed": "Не удалось подтвердить активный слот {expected} в EDL ({error}); операция остановлена до внесения изменений.",
   "err_edl_transition_failed": "Не удалось перезагрузить устройство в режим EDL.",
   "err_efisp_asset_missing": "efisp EFI: в gbl_root_baldur {tag} нет ресурса '{suffix}'.",
   "err_efisp_asset_unknown": "efisp EFI: отклонён неизвестный ресурс '{asset}' для зафиксированного тега gbl_root_baldur {tag}.",
