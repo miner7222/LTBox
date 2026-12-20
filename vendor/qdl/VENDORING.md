@@ -141,6 +141,10 @@ carrying the minimal patches we need.
   EDL candidate before opening a handle, including duplicate serial matches.
   Multiple candidates require the user to disconnect other devices. Propagate
   enumeration errors instead of panicking.
+- **Fail on malformed device input (G1-09, G1-12)** (`src/sahara.rs`,
+  `src/usb.rs`). Check READ64 image ranges, validate each Sahara packet's
+  length once on read instead of asserting, and choose only an interface
+  with both a bulk IN and a bulk OUT endpoint.
 
 ## Updating
 

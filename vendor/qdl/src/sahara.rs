@@ -6,7 +6,7 @@ use std::{
     ffi::CStr,
     fs::File,
     io::{Read, Write},
-    mem::{self, size_of_val},
+    mem::size_of_val,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -559,21 +559,17 @@ pub fn sahara_send_img_to_device<T: Read + Write>(
     image_len: u64,
 ) -> Result<usize, anyhow::Error> {
     let image = if img_arr.len() == 1 { 0 } else { image_idx };
-    let Some(Some(buf)) = img_arr.get(image as usize) else {
+    let Some(Some(buf)) = usize::try_from(image).ok().and_then(|i| img_arr.get(i)) else {
         bail!("Sahara requested missing image ID {}", image_idx,);
     };
-    if (image_offset + image_len) as usize > buf.len() {
-        bail!(
-            "Attempted OOB read {} > {}",
-            image_offset + image_len,
-            buf.len()
-        );
-    }
-
-    channel
-        .write_all(&buf[image_offset as usize..(image_offset + image_len) as usize])
-        .map(|_| image_len as usize)
-        .map_err(|e| e.into())
+    let start = usize::try_from(image_offset).context("Attempted OOB read")?;
+    let len = usize::try_from(image_len).context("Attempted OOB read")?;
+    let end = start.checked_add(len).context("Attempted OOB read")?;
+    let data = buf
+        .get(start..end)
+        .with_context(|| format!("Attempted OOB read {end} > {}", buf.len()))?;
+    channel.write_all(data)?;
+    Ok(data.len())
 }
 
 fn sahara_send_generic<T: Read + Write>(
@@ -848,7 +844,20 @@ fn sahara_read_packet<T: Read>(channel: &mut T, verbose: bool) -> Result<SaharaP
     packet[..HEADER_LEN].copy_from_slice(&header);
     channel.read_exact(&mut packet[HEADER_LEN..])?;
 
-    sahara_parse_packet(&packet, verbose)
+    let pkt = sahara_parse_packet(&packet, verbose)?;
+    let body_len = match pkt.cmd {
+        SaharaCmd::SaharaHello => size_of::<HelloReq>(),
+        SaharaCmd::SaharaReadData => size_of::<ReadReq>(),
+        SaharaCmd::SaharaEndOfImage => size_of::<Eoi>(),
+        SaharaCmd::SaharaMemDebug64 => size_of::<Debug64Req>(),
+        SaharaCmd::SaharaReadData64 => size_of::<ReadData64Req>(),
+        SaharaCmd::SaharaCommandReady | SaharaCmd::SaharaResetResp => 0,
+        _ => return Ok(pkt),
+    };
+    if packet_len != HEADER_LEN + body_len {
+        bail!("Invalid Sahara packet length {packet_len}");
+    }
+    Ok(pkt)
 }
 
 pub fn sahara_run<T: QdlChan>(
@@ -861,13 +870,10 @@ pub fn sahara_run<T: QdlChan>(
 ) -> Result<Vec<u8>> {
     loop {
         let pkt = sahara_read_packet(channel, verbose)?;
-        let pktsize = size_of_val(&pkt.cmd) + size_of_val(&pkt.len);
 
         match pkt.cmd {
             SaharaCmd::SaharaHello => {
                 if let SaharaPacketBody::HelloReq(req) = pkt.body {
-                    assert_eq!(pkt.len as usize, pktsize + mem::size_of::<HelloReq>());
-
                     // MemoryDebug mode can only be entered if the device offers it
                     let mode = if sahara_mode == SaharaMode::MemoryDebug
                         && req.mode == SaharaMode::MemoryDebug
@@ -881,7 +887,6 @@ pub fn sahara_run<T: QdlChan>(
             }
             SaharaCmd::SaharaReadData => {
                 if let SaharaPacketBody::ReadReq(rr) = pkt.body {
-                    assert_eq!(pkt.len as usize, pktsize + mem::size_of::<ReadReq>());
                     sahara_send_img_to_device(
                         channel,
                         images,
@@ -893,8 +898,6 @@ pub fn sahara_run<T: QdlChan>(
             }
             SaharaCmd::SaharaEndOfImage => {
                 if let SaharaPacketBody::Eoi(req) = pkt.body {
-                    assert_eq!(pkt.len as usize, pktsize + mem::size_of::<Eoi>());
-
                     if req.status == 0 {
                         sahara_send_done(channel)?;
                     } else {
@@ -916,7 +919,6 @@ pub fn sahara_run<T: QdlChan>(
                 }
             }
             SaharaCmd::SaharaCommandReady => {
-                assert_eq!(pkt.len as usize, pktsize);
                 match sahara_command {
                     Some(cmd) => sahara_send_cmd_exec(channel, cmd),
                     None => bail!("Missing sahara command"),
@@ -945,8 +947,6 @@ pub fn sahara_run<T: QdlChan>(
                     bail!("Device sent an unsolicited Sahara memory-debug request");
                 }
                 if let SaharaPacketBody::Debug64Req(req) = pkt.body {
-                    assert_eq!(pkt.len as usize, pktsize + mem::size_of::<Debug64Req>());
-
                     // Receive the dump info table
                     let dump_tbl = sahara_get_ramdump_tbl(channel, req.addr, req.len, verbose)?;
 
@@ -958,12 +958,10 @@ pub fn sahara_run<T: QdlChan>(
             }
             SaharaCmd::SaharaReadData64 => {
                 if let SaharaPacketBody::ReadData64Req(rr) = pkt.body {
-                    assert_eq!(pkt.len as usize, pktsize + mem::size_of::<ReadData64Req>());
                     sahara_send_img_to_device(channel, images, rr.image, rr.offset, rr.len)?;
                 }
             }
             SaharaCmd::SaharaResetResp => {
-                assert_eq!(pkt.len as usize, pktsize);
                 return Ok(vec![]);
             }
             SaharaCmd::SaharaXML => {
@@ -1390,6 +1388,42 @@ mod golden {
             }
             let parsed = sahara_parse_packet(&unhex(hex), false).unwrap();
             assert_eq!(format!("{parsed:?}"), format!("{packet:?}"), "{name}");
+        }
+    }
+
+    #[test]
+    fn read64_rejects_overflow_and_reads_past_the_image() {
+        for offset in [u64::MAX, 3] {
+            let mut packet = unhex(READ_DATA64);
+            packet[16..24].copy_from_slice(&offset.to_le_bytes());
+            packet[24..32].copy_from_slice(&2u64.to_le_bytes());
+            let mut channel = std::io::Cursor::new(packet);
+            let SaharaPacketBody::ReadData64Req(req) =
+                sahara_read_packet(&mut channel, false).unwrap().body
+            else {
+                panic!("expected READ64");
+            };
+            let mut images = [Some(vec![0; 4])];
+            assert!(
+                sahara_send_img_to_device(
+                    &mut channel,
+                    &mut images,
+                    req.image,
+                    req.offset,
+                    req.len
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_short_and_oversized_hello() {
+        for len in [47u32, 49] {
+            let mut packet = unhex(HELLO);
+            packet[4..8].copy_from_slice(&len.to_le_bytes());
+            packet.resize(len as usize, 0);
+            assert!(sahara_read_packet(&mut packet.as_slice(), false).is_err());
         }
     }
 

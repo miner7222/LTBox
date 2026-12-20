@@ -3,7 +3,9 @@
 use anyhow::{Context, Result, bail};
 use nusb::{
     self, Device, DeviceInfo, MaybeFuture,
+    descriptors::TransferType,
     io::{EndpointRead, EndpointWrite},
+    transfer::Direction,
 };
 use std::{
     io::{BufRead, Error, ErrorKind, Read, Write},
@@ -131,9 +133,40 @@ pub fn setup_usb_device(serial_no: Option<String>) -> Result<QdlUsbConfig> {
     setup_usb_device_from_device(dev)
 }
 
+fn bulk_endpoints(
+    endpoints: impl IntoIterator<Item = (Direction, TransferType, u8)>,
+) -> Result<(u8, u8)> {
+    let mut input = None;
+    let mut output = None;
+    for (direction, kind, address) in endpoints {
+        if kind != TransferType::Bulk {
+            continue;
+        }
+        match direction {
+            Direction::In => input.get_or_insert(address),
+            Direction::Out => output.get_or_insert(address),
+        };
+        if let (Some(input), Some(output)) = (input, output) {
+            return Ok((input, output));
+        }
+    }
+    Err(Error::from(ErrorKind::NotFound)).context("Missing bulk IN or OUT endpoint")
+}
+
 #[cfg(test)]
 mod selection_tests {
-    use super::select_single_edl;
+    use super::{Direction::*, TransferType::*, bulk_endpoints, select_single_edl};
+
+    #[test]
+    fn requires_bulk_endpoints_in_both_directions() {
+        let incomplete = [(In, Bulk, 0x81), (In, Bulk, 0x82), (Out, Interrupt, 3)];
+        assert!(bulk_endpoints(incomplete).is_err());
+        assert!(bulk_endpoints([(Out, Bulk, 3)]).is_err());
+        assert_eq!(
+            bulk_endpoints(incomplete.into_iter().chain([(Out, Bulk, 4)])).unwrap(),
+            (0x81, 4)
+        );
+    }
 
     #[test]
     fn ambiguous_enumeration_never_selects_the_first_device() {
@@ -147,34 +180,24 @@ mod selection_tests {
 }
 
 fn setup_usb_device_from_device(dev: Device) -> Result<QdlUsbConfig> {
-    // TODO: is there always precisely one interface like this?
     let cfg_desc = dev.active_configuration()?;
-    let intf_desc = cfg_desc
+    let (intf_desc, (in_ep, out_ep)) = cfg_desc
         .interface_alt_settings()
-        .find(|d| {
+        .filter(|d| {
             d.class() == 0xFF
                 && d.subclass() == 0xFF
                 && INTF_DESC_PROTO_CODES.contains(&d.protocol())
                 && d.num_endpoints() >= 2
         })
-        .ok_or::<anyhow::Error>(Error::from(ErrorKind::NotFound).into())?;
-
-    let in_ep = intf_desc
-        .endpoints()
-        .find(|e| {
-            e.direction() == nusb::transfer::Direction::In
-                && e.transfer_type() == nusb::descriptors::TransferType::Bulk
+        .find_map(|d| {
+            let endpoints = d
+                .endpoints()
+                .map(|e| (e.direction(), e.transfer_type(), e.address()));
+            let pair = bulk_endpoints(endpoints).ok()?;
+            Some((d, pair))
         })
-        .unwrap()
-        .address();
-    let out_ep = intf_desc
-        .endpoints()
-        .find(|e| {
-            e.direction() == nusb::transfer::Direction::Out
-                && e.transfer_type() == nusb::descriptors::TransferType::Bulk
-        })
-        .unwrap()
-        .address();
+        .ok_or_else(|| Error::from(ErrorKind::NotFound))
+        .context("No EDL interface with both bulk IN and OUT endpoints")?;
 
     // Make sure we can actually poke at the device
     let intf = dev
