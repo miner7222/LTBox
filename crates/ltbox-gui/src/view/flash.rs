@@ -752,7 +752,7 @@ impl App {
                 } else if selected && !analyzing {
                     pal_of(theme).error
                 } else {
-                    pal_of(theme).outline
+                    pal_of(theme).on_surface_variant
                 }),
             });
 

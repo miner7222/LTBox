@@ -481,7 +481,11 @@ impl App {
         let status_style = move |t: &Theme| {
             let p = pal_of(t);
             iced::widget::text::Style {
-                color: Some(if selected { p.success } else { p.outline }),
+                color: Some(if selected {
+                    p.success
+                } else {
+                    p.on_surface_variant
+                }),
             }
         };
         let col = column![
