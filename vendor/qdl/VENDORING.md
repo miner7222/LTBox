@@ -152,6 +152,15 @@ carrying the minimal patches we need.
   Checked here beyond that file: the table length is checked before it is
   requested, must be non-empty and whole 64-byte entries, and the response must
   name the command that was sent.
+- **Match linux-msm/qdl on the EDL interface and Sahara endings**
+  (`src/usb.rs`, `src/serial.rs`, `src/sahara.rs`). Accept interface
+  protocol 0x13 and skip bulk endpoints whose max packet size is 0
+  (nusb divides by it), as `src/usb.c` does. Each USB write waits for its
+  transfer, so an OUT stall fails the write that caused it; the ZLP rule is
+  unchanged. On Windows serial, assert DTR and RTS after raw mode, as
+  `src/qud.c` does, but only warn if the driver refuses. Accept a Sahara
+  RESET_RESP only after a reset was sent (we never send one), and a
+  DONE_RESP only at its 12-byte length.
 
 ## Updating
 

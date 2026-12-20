@@ -74,6 +74,18 @@ pub fn setup_serial_device(dev_path: Option<String>) -> Result<QdlSerialConfig> 
             eprintln!("[qdl] serial: best-effort termios apply on {path} failed ({e}); proceeding");
         }
     }
+    // Windows raw mode clears both lines. Some QDLoader drivers gate reads on
+    // them. Sessions worked without them before, so a driver that refuses the
+    // request is not a reason to fail.
+    #[cfg(windows)]
+    for (line, result) in [
+        ("DTR", serport.set_dtr(true)),
+        ("RTS", serport.set_rts(true)),
+    ] {
+        if let Err(e) = result {
+            eprintln!("[qdl] serial: asserting {line} on {path} failed ({e}); proceeding");
+        }
+    }
     serport.set_read_timeout(Duration::from_secs(10))?;
     serport.set_write_timeout(Duration::from_secs(10))?;
 

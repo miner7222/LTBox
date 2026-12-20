@@ -882,6 +882,7 @@ fn sahara_read_packet<T: Read>(channel: &mut T, verbose: bool) -> Result<SaharaP
         SaharaCmd::SaharaHello => size_of::<HelloReq>(),
         SaharaCmd::SaharaReadData => size_of::<ReadReq>(),
         SaharaCmd::SaharaEndOfImage => size_of::<Eoi>(),
+        SaharaCmd::SaharaDoneResp => size_of::<DoneResp>(),
         SaharaCmd::SaharaMemDebug64 => size_of::<Debug64Req>(),
         SaharaCmd::SaharaReadData64 => size_of::<ReadData64Req>(),
         SaharaCmd::SaharaCommandReady | SaharaCmd::SaharaResetResp => 0,
@@ -997,9 +998,8 @@ pub fn sahara_run<T: QdlChan>(
                     sahara_send_img_to_device(channel, images, rr.image, rr.offset, rr.len)?;
                 }
             }
-            SaharaCmd::SaharaResetResp => {
-                return Ok(vec![]);
-            }
+            // This loop never sends RESET, so an acknowledgement cannot signal success.
+            SaharaCmd::SaharaResetResp => bail!("Unexpected Sahara RESET_RESP"),
             SaharaCmd::SaharaXML => {
                 // Todo: make this optionally "fine"
                 println!("Device booted into the loader already");
@@ -1087,6 +1087,40 @@ fn sahara_parse_packet(buf: &[u8], verbose: bool) -> Result<SaharaPacket> {
 mod tests {
     use super::{DoneResp, Eoi, SaharaCmd, SaharaPacket, SaharaPacketBody, sahara_read_packet};
     use std::io::{BufReader, Cursor, ErrorKind};
+
+    impl crate::types::QdlReadWrite for Cursor<[u8; 8]> {}
+
+    #[test]
+    fn rejects_unsolicited_reset_response() {
+        let mut channel = crate::types::QdlDevice {
+            rw: Box::new(Cursor::new([8, 0, 0, 0, 8, 0, 0, 0])),
+            fh_cfg: Default::default(),
+            reset_on_drop: false,
+        };
+        let error = super::sahara_run(
+            &mut channel,
+            super::SaharaMode::WaitingForImage,
+            None,
+            &mut [None],
+            vec![],
+            false,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("RESET_RESP"));
+    }
+
+    #[test]
+    fn rejects_oversized_done_response() {
+        let mut packet = done_response_packet();
+        packet[4..8].copy_from_slice(&16u32.to_le_bytes());
+        packet.extend([0; 4]);
+        let error = sahara_read_packet(&mut Cursor::new(packet), false).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Invalid Sahara packet length 16")
+        );
+    }
 
     fn eoi_packet() -> Vec<u8> {
         SaharaPacket {

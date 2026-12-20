@@ -27,7 +27,8 @@ pub struct QdlUsbConfig {
 impl Write for QdlUsbConfig {
     fn write(&mut self, buf: &[u8]) -> Result<usize, std::io::Error> {
         self.writer.write_all(buf)?;
-        self.writer.submit_end();
+        // Terminate once per payload (including any ZLP) and wait for completion.
+        self.writer.flush_end()?;
         Ok(buf.len())
     }
 
@@ -74,7 +75,7 @@ impl QdlReadWrite for QdlUsbConfig {}
 
 const USB_VID_QCOM: u16 = 0x05c6;
 const USB_PID_EDL: [u16; 2] = [0x9008 /* EDL */, 0x900e /* Ramdump */];
-const INTF_DESC_PROTO_CODES: [u8; 3] = [0x10, 0x11, 0xFF];
+const INTF_DESC_PROTO_CODES: [u8; 4] = [0x10, 0x11, 0x13, 0xFF];
 
 fn find_usb_handle_by_sn(
     devices: &mut dyn Iterator<Item = DeviceInfo>,
@@ -134,12 +135,12 @@ pub fn setup_usb_device(serial_no: Option<String>) -> Result<QdlUsbConfig> {
 }
 
 fn bulk_endpoints(
-    endpoints: impl IntoIterator<Item = (Direction, TransferType, u8)>,
+    endpoints: impl IntoIterator<Item = (Direction, TransferType, u8, usize)>,
 ) -> Result<(u8, u8)> {
     let mut input = None;
     let mut output = None;
-    for (direction, kind, address) in endpoints {
-        if kind != TransferType::Bulk {
+    for (direction, kind, address, max_packet_size) in endpoints {
+        if kind != TransferType::Bulk || max_packet_size == 0 {
             continue;
         }
         match direction {
@@ -155,15 +156,40 @@ fn bulk_endpoints(
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Direction::*, TransferType::*, bulk_endpoints, select_single_edl};
+    use super::{
+        Direction::*, INTF_DESC_PROTO_CODES, TransferType::*, bulk_endpoints, select_single_edl,
+    };
+
+    #[test]
+    fn accepts_sahara_protocol_13() {
+        assert!(INTF_DESC_PROTO_CODES.contains(&0x13));
+    }
+
+    #[test]
+    fn skips_zero_packet_size_endpoints() {
+        let input = (In, Bulk, 0x81, 512);
+        let output = (Out, Bulk, 2, 512);
+        let bad_in = (In, Bulk, 0x83, 0);
+        let bad_out = (Out, Bulk, 4, 0);
+        assert!(bulk_endpoints([bad_in, output]).is_err());
+        assert!(bulk_endpoints([input, bad_out]).is_err());
+        assert_eq!(
+            bulk_endpoints([bad_in, bad_out, input, output]).unwrap(),
+            (0x81, 2)
+        );
+    }
 
     #[test]
     fn requires_bulk_endpoints_in_both_directions() {
-        let incomplete = [(In, Bulk, 0x81), (In, Bulk, 0x82), (Out, Interrupt, 3)];
+        let incomplete = [
+            (In, Bulk, 0x81, 512),
+            (In, Bulk, 0x82, 512),
+            (Out, Interrupt, 3, 64),
+        ];
         assert!(bulk_endpoints(incomplete).is_err());
-        assert!(bulk_endpoints([(Out, Bulk, 3)]).is_err());
+        assert!(bulk_endpoints([(Out, Bulk, 3, 512)]).is_err());
         assert_eq!(
-            bulk_endpoints(incomplete.into_iter().chain([(Out, Bulk, 4)])).unwrap(),
+            bulk_endpoints(incomplete.into_iter().chain([(Out, Bulk, 4, 512)])).unwrap(),
             (0x81, 4)
         );
     }
@@ -190,9 +216,14 @@ fn setup_usb_device_from_device(dev: Device) -> Result<QdlUsbConfig> {
                 && d.num_endpoints() >= 2
         })
         .find_map(|d| {
-            let endpoints = d
-                .endpoints()
-                .map(|e| (e.direction(), e.transfer_type(), e.address()));
+            let endpoints = d.endpoints().map(|e| {
+                (
+                    e.direction(),
+                    e.transfer_type(),
+                    e.address(),
+                    e.max_packet_size(),
+                )
+            });
             let pair = bulk_endpoints(endpoints).ok()?;
             Some((d, pair))
         })
