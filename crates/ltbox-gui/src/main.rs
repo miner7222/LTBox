@@ -199,6 +199,7 @@ const fn package_upgrade_command(
 }
 
 fn main() -> iced::Result {
+    install_panic_log();
     #[cfg(feature = "demo")]
     {
         let mut args = std::env::args_os().skip(1);
@@ -453,6 +454,44 @@ pub(crate) fn log_dir() -> std::path::PathBuf {
         .map(|d| d.join("ltbox").join("logs"))
         .filter(|d| d.to_str().is_some())
         .unwrap_or_else(|| std::env::temp_dir().join("ltbox-logs"))
+}
+
+fn format_panic_report(message: &str, location: &str, backtrace: &str) -> String {
+    format!("panic at {location}: {message}\nbacktrace:\n{backtrace}\n")
+}
+
+fn install_panic_log() {
+    use std::io::Write;
+
+    let directory = log_dir();
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        // An abort may leave the asynchronous tracing writer no time to drain.
+        if std::fs::create_dir_all(&directory).is_ok()
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(directory.join("panic.log"))
+        {
+            let report = format_panic_report(
+                info.payload_as_str().unwrap_or("non-string panic payload"),
+                &info
+                    .location()
+                    .map_or_else(|| "unknown".into(), ToString::to_string),
+                &std::backtrace::Backtrace::force_capture().to_string(),
+            );
+            let _ = file.write_all(report.as_bytes());
+        }
+        previous(info);
+    }));
+}
+
+#[test]
+fn panic_report_includes_location_message_and_backtrace() {
+    assert_eq!(
+        format_panic_report("failed", "worker.rs:12:4", "frame 1\nframe 2"),
+        "panic at worker.rs:12:4: failed\nbacktrace:\nframe 1\nframe 2\n"
+    );
 }
 
 /// Default `RUST_LOG` directives for the log file.

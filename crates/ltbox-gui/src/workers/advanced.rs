@@ -228,9 +228,8 @@ pub(crate) fn advanced_file_worker(
                 ));
             }
             ltbox_core::live!("[Crypto] {}", phases.marker(2));
-            for src in entries {
-                let stem = src.file_stem().unwrap_or_default();
-                let output = output_dir.join(stem).with_extension("xml");
+            let outputs = super::flash::xml_outputs(&entries, &output_dir)?;
+            for (src, output) in entries.into_iter().zip(outputs) {
                 match ltbox_core::crypto::decrypt_file(&src, &output) {
                     Ok(size) => {
                         live_tr!("Crypto", "live_crypto_decrypted", bytes = size.to_string())

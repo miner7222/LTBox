@@ -192,8 +192,48 @@ pub(crate) struct RootRequest {
     pub(crate) kpm_paths: Vec<std::path::PathBuf>,
     pub(crate) nightly_run_id: Option<u64>,
     pub(crate) release_tag: Option<String>,
-    /// Magisk-only; empty when no preinit device was resolved.
-    pub(crate) preinit_device: String,
+}
+
+fn magisk_preflight(
+    mounts: &str,
+    state: &str,
+    kind: &str,
+    metadata: &str,
+) -> Option<(&'static str, Option<String>)> {
+    if mounts.is_empty() {
+        return None;
+    }
+    let encryption = ltbox_patch::magisk::derive_encrypt_type(state, kind, metadata);
+    let device = ltbox_patch::magisk::resolve_preinit_device(mounts, encryption);
+    Some((encryption, device))
+}
+
+fn probe_magisk_preinit() -> String {
+    let result = ltbox_device::adb::AdbManager::new_if_connected().and_then(|mut adb| {
+        magisk_preflight(
+            &adb.shell("cat /proc/self/mountinfo").unwrap_or_default(),
+            &adb.shell("getprop ro.crypto.state").unwrap_or_default(),
+            &adb.shell("getprop ro.crypto.type").unwrap_or_default(),
+            &adb.shell("getprop ro.crypto.metadata.enabled")
+                .unwrap_or_default(),
+        )
+    });
+    let Some((encrypt_type, device)) = result else {
+        live_tr!("Magisk", "log_magisk_preinit_adb_unavailable");
+        return String::new();
+    };
+    live_tr!(
+        "Magisk",
+        "log_magisk_crypto_state",
+        encrypt_type = encrypt_type
+    );
+    if let Some(name) = device {
+        live_tr!("Magisk", "log_magisk_preinit_resolved", name = name);
+        name
+    } else {
+        live_tr!("Magisk", "log_magisk_preinit_none");
+        String::new()
+    }
 }
 
 pub(crate) fn root_worker(
@@ -215,7 +255,6 @@ pub(crate) fn root_worker(
         kpm_paths,
         nightly_run_id,
         release_tag,
-        preinit_device,
     } = request;
     if !ltbox_core::model::capabilities(&device_model).root {
         return Err(tr_args!("model_unsupported", model = device_model.as_str()));
@@ -323,6 +362,14 @@ pub(crate) fn root_worker(
     // Phase 1/8 — Inspect the device, slot, and kernel. Front-loaded so the user sees progress
     // before the long manager-APK / payload download.
     live!("[Root] {}", phases.marker(1));
+    // After every input check, before the EDL transition takes ADB offline.
+    let preinit_device = if family == Family::Magisk
+        && matches!(conn, ConnectionStatus::Adb | ConnectionStatus::AdbRecovery)
+    {
+        probe_magisk_preinit()
+    } else {
+        String::new()
+    };
     // Slot detection must succeed: root flashes the resolved target + vbmeta_<slot>, and defaulting
     // to `_a` would write the wrong slot on a `_b` device. Poll ADB + Fastboot up to 30 s; on failure
     // the helper's diagnostic names the transport that last failed and what to do.
@@ -376,7 +423,7 @@ pub(crate) fn root_worker(
         output_dir: output_dir.clone(),
         loader: loader.clone(),
         slot_suffix: slot_suffix.clone(),
-        preinit_device: preinit_device.clone(),
+        preinit_device,
         kernel_version: kernel_version.clone(),
         kernel_gki_branch: kernel_gki_branch.clone(),
         gki_kernel_zip: if is_gki_route {
@@ -849,6 +896,20 @@ fn should_reset_after_root_device_error(writes_started: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magisk_preflight_gates_userdata_and_distinguishes_missing_mounts() {
+        let mounts = "1 0 8:1 / /data rw - ext4 /dev/block/by-name/userdata rw";
+        assert_eq!(magisk_preflight("", "", "", ""), None);
+        assert_eq!(
+            magisk_preflight(mounts, "encrypted", "file", "false"),
+            Some(("file", Some("userdata".into())))
+        );
+        assert_eq!(
+            magisk_preflight(mounts, "encrypted", "file", "true"),
+            Some(("metadata", None))
+        );
+    }
 
     #[test]
     fn skroot_result_debug_redacts_key_and_backup_preserves_it() {

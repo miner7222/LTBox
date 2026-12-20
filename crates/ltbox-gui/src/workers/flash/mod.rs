@@ -511,6 +511,35 @@ fn restore_abl_best_effort(
     }
 }
 
+/// Validate the entire batch before decrypting, including on case-insensitive volumes.
+pub(super) fn xml_outputs(
+    sources: &[std::path::PathBuf],
+    dir: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut seen = std::collections::HashSet::new();
+    sources
+        .iter()
+        .map(|src| {
+            let name = src.file_name().ok_or_else(|| {
+                tr_args!(
+                    "err_decrypt_file_failed",
+                    path = src.display(),
+                    error = std::io::ErrorKind::InvalidInput
+                )
+            })?;
+            let output = dir.join(name).with_extension("xml");
+            if !seen.insert(output.to_string_lossy().to_lowercase()) {
+                return Err(tr_args!(
+                    "err_decrypt_file_failed",
+                    path = output.display(),
+                    error = std::io::ErrorKind::AlreadyExists
+                ));
+            }
+            Ok(output)
+        })
+        .collect()
+}
+
 /// Decrypt every shipped rawprogram `.x` in `fw_dir` in place to a sibling `<stem>.xml` so the
 /// catalog scan can resolve image paths. The encrypted Sahara manifest
 /// (`qsahara_device_programmer.x`) is a loader, not a flash image; `EdlSession::open` decrypts it.
@@ -538,9 +567,8 @@ fn decrypt_rawprogram_x_files(fw_dir: &std::path::Path) -> std::result::Result<u
         return Ok(0);
     }
     let mut decrypted = 0usize;
-    for src in &x_entries {
-        let stem = src.file_stem().unwrap_or_default();
-        let output = fw_dir.join(stem).with_extension("xml");
+    let outputs = xml_outputs(&x_entries, fw_dir)?;
+    for (src, output) in x_entries.iter().zip(outputs) {
         ltbox_core::crypto::decrypt_file(src, &output).map_err(|e| {
             tr_args!(
                 "err_decrypt_file_failed",
@@ -1130,6 +1158,30 @@ pub(crate) use simple::simple_flash_worker;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn xml_outputs_replace_only_the_last_extension() {
+        use std::path::Path;
+        let dir = Path::new("out");
+        let inputs = ["rawprogram0.one.x", "rawprogram0.two.x", "rawprogram0.x"].map(Into::into);
+        assert_eq!(
+            super::xml_outputs(&inputs, dir).unwrap(),
+            [
+                "rawprogram0.one.xml",
+                "rawprogram0.two.xml",
+                "rawprogram0.xml"
+            ]
+            .map(|name| dir.join(name))
+        );
+    }
+
+    #[test]
+    fn xml_outputs_reject_collisions() {
+        for second in ["rawprogram0.X", "RAWPROGRAM0.x"] {
+            let inputs = ["rawprogram0.x", second].map(Into::into);
+            assert!(super::xml_outputs(&inputs, std::path::Path::new("out")).is_err());
+        }
+    }
+
     /// The session exit travels with the error, so rewording the message cannot change whether the
     /// device stays in EDL.
     #[test]

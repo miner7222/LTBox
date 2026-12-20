@@ -96,61 +96,6 @@ impl App {
             "[Root] {}",
             tr_args!("log_op_starting", what = self.root_route_label())
         ));
-        // Resolve the Magisk preinit device from /proc/self/mountinfo
-        // while ADB is still up (it is gone once in EDL). The encryption
-        // state gates `/data`: block/metadata-encrypted devices must not
-        // get preinit on userdata.
-        let preinit_device: String = if matches!(family, Some(Family::Magisk))
-            && matches!(
-                self.device.connection,
-                ConnectionStatus::Adb | ConnectionStatus::AdbRecovery
-            ) {
-            let (mountinfo, encrypt_type) =
-                if let Some(mut adb) = ltbox_device::adb::AdbManager::new_if_connected() {
-                    let mi = adb.shell("cat /proc/self/mountinfo").unwrap_or_default();
-                    let cs = adb.shell("getprop ro.crypto.state").unwrap_or_default();
-                    let ct = adb.shell("getprop ro.crypto.type").unwrap_or_default();
-                    let cme = adb
-                        .shell("getprop ro.crypto.metadata.enabled")
-                        .unwrap_or_default();
-                    (
-                        mi,
-                        ltbox_patch::magisk::derive_encrypt_type(&cs, &ct, &cme).to_string(),
-                    )
-                } else {
-                    (String::new(), String::from("file"))
-                };
-            if mountinfo.is_empty() {
-                self.log_push(format!(
-                    "[Magisk] {}",
-                    ltbox_core::i18n::tr("log_magisk_preinit_adb_unavailable")
-                ));
-                String::new()
-            } else {
-                self.log_push(format!(
-                    "[Magisk] {}",
-                    tr_args!("log_magisk_crypto_state", encrypt_type = encrypt_type)
-                ));
-                match ltbox_patch::magisk::resolve_preinit_device(&mountinfo, &encrypt_type) {
-                    Some(name) => {
-                        self.log_push(format!(
-                            "[Magisk] {}",
-                            tr_args!("log_magisk_preinit_resolved", name = name)
-                        ));
-                        name
-                    }
-                    None => {
-                        self.log_push(format!(
-                            "[Magisk] {}",
-                            ltbox_core::i18n::tr("log_magisk_preinit_none")
-                        ));
-                        String::new()
-                    }
-                }
-            }
-        } else {
-            String::new()
-        };
         let request = RootRequest {
             family,
             mode: self.root.mode,
@@ -170,7 +115,6 @@ impl App {
                 .collect(),
             nightly_run_id: self.root.run_id.as_deref().and_then(|s| s.parse().ok()),
             release_tag: self.root.release_tag.clone(),
-            preinit_device,
         };
         let ll = self.live_labels();
 
