@@ -380,7 +380,7 @@ impl App {
         );
 
         let seed_control = settings_segmented_control(
-            [ThemeSeed::Indigo, ThemeSeed::Teal, ThemeSeed::Rose]
+            [ThemeSeed::Indigo, ThemeSeed::Teal, ThemeSeed::Slate]
                 .into_iter()
                 .map(|seed| {
                     (

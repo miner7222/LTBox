@@ -329,6 +329,12 @@ impl PickerTarget {
     }
 }
 
+/// Accent seed restored at startup. A code this build no longer offers (a
+/// retired seed such as "rose") falls back to the default seed.
+pub(crate) fn startup_theme_seed(saved: &str) -> ThemeSeed {
+    ThemeSeed::from_code(saved).unwrap_or_default()
+}
+
 impl Default for App {
     fn default() -> Self {
         let persisted = settings_store::load();
@@ -343,7 +349,7 @@ impl Default for App {
                 ThemeChoice::System
             }
         });
-        let theme_seed = ThemeSeed::from_code(&persisted.theme_seed).unwrap_or_default();
+        let theme_seed = startup_theme_seed(&persisted.theme_seed);
         let qcom_driver_mode = effective_qcom_driver_mode(
             ltbox_device::driver::QcomDriverMode::from_code(&persisted.qcom_driver_mode),
         );

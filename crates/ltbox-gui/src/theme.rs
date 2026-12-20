@@ -244,18 +244,19 @@ pub const TEAL_DARK: Palette = Palette {
     shadow: color!(0x000000),
 };
 
-/// Rose seed palette for users who want a warmer accent family.
-pub const ROSE_LIGHT: Palette = Palette {
-    primary: color!(0x984061),
+/// Slate seed palette: a cool blue-grey accent kept clear of the error
+/// containers. Hand-derived from seed #5A6B7D.
+pub const SLATE_LIGHT: Palette = Palette {
+    primary: color!(0x445E78),
     on_primary: color!(0xFFFFFF),
-    primary_container: color!(0xFFD9E3),
-    on_primary_container: color!(0x3E001D),
+    primary_container: color!(0xD0E4F9),
+    on_primary_container: color!(0x091E32),
 
-    secondary: color!(0x74565F),
-    secondary_container: color!(0xFFD9E3),
-    on_secondary_container: color!(0x2B151D),
+    secondary: color!(0x53606E),
+    secondary_container: color!(0xD6E4F2),
+    on_secondary_container: color!(0x101D29),
 
-    tertiary: color!(0x7D5635),
+    tertiary: color!(0x6A5778),
     on_tertiary: color!(0xFFFFFF),
 
     error: LIGHT.error,
@@ -269,40 +270,40 @@ pub const ROSE_LIGHT: Palette = Palette {
     warning_container: LIGHT.warning_container,
     on_warning_container: LIGHT.on_warning_container,
 
-    background: color!(0xFFFBFF),
+    background: color!(0xF8F9FC),
 
-    surface: color!(0xFFFBFF),
-    surface_bright: color!(0xFFFBFF),
-    inverse_surface: color!(0x352F33),
-    inverse_on_surface: color!(0xFCEFF4),
-    inverse_primary: color!(0xFFB1C8),
+    surface: color!(0xF8F9FC),
+    surface_bright: color!(0xF8F9FC),
+    inverse_surface: color!(0x2D3135),
+    inverse_on_surface: color!(0xEFF0F4),
+    inverse_primary: color!(0xA9C7E6),
     surface_container_lowest: color!(0xFFFFFF),
-    surface_container_low: color!(0xFCF0F4),
-    surface_container: color!(0xF6EAEE),
-    surface_container_high: color!(0xF0E4E8),
-    surface_container_highest: color!(0xEADFE3),
+    surface_container_low: color!(0xF2F4F7),
+    surface_container: color!(0xECEEF2),
+    surface_container_high: color!(0xE6E8EC),
+    surface_container_highest: color!(0xE0E3E7),
     on_surface: LIGHT.on_surface,
-    on_surface_variant: color!(0x514349),
+    on_surface_variant: color!(0x42474E),
 
-    outline: color!(0x82737A),
-    outline_variant: color!(0xD4C2C8),
+    outline: color!(0x72787F),
+    outline_variant: color!(0xC2C7CF),
 
     scrim: color!(0x000000),
     shadow: color!(0x000000),
 };
 
-pub const ROSE_DARK: Palette = Palette {
-    primary: color!(0xFFB1C8),
-    on_primary: color!(0x5E1134),
-    primary_container: color!(0x7B2949),
-    on_primary_container: color!(0xFFD9E3),
+pub const SLATE_DARK: Palette = Palette {
+    primary: color!(0xA9C7E6),
+    on_primary: color!(0x12314A),
+    primary_container: color!(0x2B4760),
+    on_primary_container: color!(0xD0E4F9),
 
-    secondary: color!(0xE3BDC8),
-    secondary_container: color!(0x5A3F49),
-    on_secondary_container: color!(0xFFD9E3),
+    secondary: color!(0xBAC8D6),
+    secondary_container: color!(0x3B4856),
+    on_secondary_container: color!(0xD6E4F2),
 
-    tertiary: color!(0xF2BD91),
-    on_tertiary: color!(0x49290D),
+    tertiary: color!(0xD6BEE4),
+    on_tertiary: color!(0x3A2A47),
 
     error: DARK.error,
     on_error: DARK.on_error,
@@ -315,23 +316,23 @@ pub const ROSE_DARK: Palette = Palette {
     warning_container: DARK.warning_container,
     on_warning_container: DARK.on_warning_container,
 
-    background: color!(0x171216),
+    background: color!(0x111417),
 
-    surface: color!(0x171216),
-    surface_bright: color!(0x3F373C),
-    inverse_surface: color!(0xEADFE3),
-    inverse_on_surface: color!(0x352F33),
-    inverse_primary: color!(0x984061),
-    surface_container_lowest: color!(0x120D10),
-    surface_container_low: color!(0x211A1E),
-    surface_container: color!(0x261E23),
-    surface_container_high: color!(0x30282D),
-    surface_container_highest: color!(0x3B3337),
+    surface: color!(0x111417),
+    surface_bright: color!(0x37393E),
+    inverse_surface: color!(0xE1E2E8),
+    inverse_on_surface: color!(0x2E3135),
+    inverse_primary: color!(0x445E78),
+    surface_container_lowest: color!(0x0C0E12),
+    surface_container_low: color!(0x191C20),
+    surface_container: color!(0x1D2024),
+    surface_container_high: color!(0x282A2E),
+    surface_container_highest: color!(0x33353A),
     on_surface: DARK.on_surface,
-    on_surface_variant: color!(0xD4C2C8),
+    on_surface_variant: color!(0xC2C7CF),
 
-    outline: color!(0x9C8D93),
-    outline_variant: color!(0x514349),
+    outline: color!(0x8C9199),
+    outline_variant: color!(0x42474E),
 
     scrim: color!(0x000000),
     shadow: color!(0x000000),
@@ -342,7 +343,7 @@ pub enum ThemeSeed {
     #[default]
     Indigo,
     Teal,
-    Rose,
+    Slate,
 }
 
 impl ThemeSeed {
@@ -350,7 +351,7 @@ impl ThemeSeed {
         match self {
             Self::Indigo => "theme_seed_indigo",
             Self::Teal => "theme_seed_teal",
-            Self::Rose => "theme_seed_rose",
+            Self::Slate => "theme_seed_slate",
         }
     }
 
@@ -358,7 +359,7 @@ impl ThemeSeed {
         match self {
             Self::Indigo => "indigo",
             Self::Teal => "teal",
-            Self::Rose => "rose",
+            Self::Slate => "slate",
         }
     }
 
@@ -366,7 +367,7 @@ impl ThemeSeed {
         match code {
             "indigo" => Some(Self::Indigo),
             "teal" => Some(Self::Teal),
-            "rose" => Some(Self::Rose),
+            "slate" => Some(Self::Slate),
             _ => None,
         }
     }
@@ -415,8 +416,8 @@ pub fn palette_for(seed: ThemeSeed, dark_mode: bool) -> Palette {
         (ThemeSeed::Indigo, true) => DARK,
         (ThemeSeed::Teal, false) => TEAL_LIGHT,
         (ThemeSeed::Teal, true) => TEAL_DARK,
-        (ThemeSeed::Rose, false) => ROSE_LIGHT,
-        (ThemeSeed::Rose, true) => ROSE_DARK,
+        (ThemeSeed::Slate, false) => SLATE_LIGHT,
+        (ThemeSeed::Slate, true) => SLATE_DARK,
     }
 }
 
@@ -740,6 +741,137 @@ pub fn elevation(level: u8, dark_mode: bool) -> iced::Shadow {
             offset: Vector::new(0.0, 8.0),
             blur_radius: 12.0,
         },
+    }
+}
+
+#[cfg(test)]
+mod slate_seed_tests {
+    use super::*;
+
+    /// WCAG 2.x relative luminance of an sRGB colour.
+    fn luminance(c: Color) -> f32 {
+        let channel = |v: f32| {
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// HSL hue in degrees.
+    fn hue(c: Color) -> f32 {
+        let max = c.r.max(c.g).max(c.b);
+        let min = c.r.min(c.g).min(c.b);
+        let d = max - min;
+        if d == 0.0 {
+            return 0.0;
+        }
+        let h = if max == c.r {
+            ((c.g - c.b) / d).rem_euclid(6.0)
+        } else if max == c.g {
+            (c.b - c.r) / d + 2.0
+        } else {
+            (c.r - c.g) / d + 4.0
+        };
+        h * 60.0
+    }
+
+    fn hue_distance(a: Color, b: Color) -> f32 {
+        let d = (hue(a) - hue(b)).abs();
+        d.min(360.0 - d)
+    }
+
+    #[test]
+    fn slate_text_pairs_meet_aa_contrast_in_light_and_dark() {
+        for (mode, p) in [("light", SLATE_LIGHT), ("dark", SLATE_DARK)] {
+            let pairs = [
+                ("on_surface/surface", p.on_surface, p.surface),
+                (
+                    "on_surface_variant/surface_container_lowest",
+                    p.on_surface_variant,
+                    p.surface_container_lowest,
+                ),
+                (
+                    "on_surface_variant/surface_container_low",
+                    p.on_surface_variant,
+                    p.surface_container_low,
+                ),
+                (
+                    "on_surface_variant/surface_container",
+                    p.on_surface_variant,
+                    p.surface_container,
+                ),
+                (
+                    "on_surface_variant/surface_container_high",
+                    p.on_surface_variant,
+                    p.surface_container_high,
+                ),
+                (
+                    "on_surface_variant/surface_container_highest",
+                    p.on_surface_variant,
+                    p.surface_container_highest,
+                ),
+                ("on_primary/primary", p.on_primary, p.primary),
+                (
+                    "on_primary_container/primary_container",
+                    p.on_primary_container,
+                    p.primary_container,
+                ),
+                (
+                    "on_secondary_container/secondary_container",
+                    p.on_secondary_container,
+                    p.secondary_container,
+                ),
+            ];
+            for (name, fg, bg) in pairs {
+                let ratio = contrast(fg, bg);
+                assert!(ratio >= 4.5, "{mode} {name}: {ratio:.2}:1 is below 4.5:1");
+            }
+        }
+    }
+
+    /// The error containers are red (hue about 5 degrees light, 355 dark).
+    /// Rose's primary container (#FFD9E3, hue about 344) sat within 25
+    /// degrees of them, which is why it read as an error. A third of the hue
+    /// circle apart keeps the accent container from reading as an error one.
+    #[test]
+    fn slate_primary_container_is_clear_of_the_error_container() {
+        for (mode, p) in [("light", SLATE_LIGHT), ("dark", SLATE_DARK)] {
+            let distance = hue_distance(p.primary_container, p.error_container);
+            assert!(
+                distance >= 120.0,
+                "{mode}: primary_container is only {distance:.0} degrees from error_container"
+            );
+        }
+        // The threshold rejects the retired Rose container.
+        assert!(hue_distance(color!(0xFFD9E3), LIGHT.error_container) < 120.0);
+    }
+
+    #[test]
+    fn slate_borrows_the_shared_status_roles() {
+        for (p, base) in [(SLATE_LIGHT, LIGHT), (SLATE_DARK, DARK)] {
+            assert_eq!(p.error_container, base.error_container);
+            assert_eq!(p.on_surface, base.on_surface);
+            assert_eq!(p.success, base.success);
+            assert_eq!(p.warning_container, base.warning_container);
+        }
+    }
+
+    #[test]
+    fn a_saved_rose_seed_starts_on_indigo() {
+        assert_eq!(ThemeSeed::from_code("rose"), None);
+        assert_eq!(ThemeSeed::from_code("slate"), Some(ThemeSeed::Slate));
+        assert_eq!(ThemeSeed::Slate.code(), "slate");
+        assert_eq!(ThemeSeed::Slate.label_key(), "theme_seed_slate");
+        assert_eq!(crate::app::startup_theme_seed("rose"), ThemeSeed::Indigo);
+        assert_eq!(crate::app::startup_theme_seed("slate"), ThemeSeed::Slate);
     }
 }
 

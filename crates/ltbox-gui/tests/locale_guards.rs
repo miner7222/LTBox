@@ -980,7 +980,7 @@ const THEME_OPTIONS: &[CopySource] = &[key("theme_system"), key("theme_light"), 
 const THEME_SEED_OPTIONS: &[CopySource] = &[
     key("theme_seed_indigo"),
     key("theme_seed_teal"),
-    key("theme_seed_rose"),
+    key("theme_seed_slate"),
 ];
 const DRIVER_OPTIONS: &[CopySource] = &[
     key("settings_qcom_driver_mode_userspace"),
