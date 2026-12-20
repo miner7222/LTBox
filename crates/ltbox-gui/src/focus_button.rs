@@ -8,6 +8,7 @@ use iced::{Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Ve
 pub(crate) struct Button<'a, M = Message> {
     inner: iced::widget::Button<'a, M>,
     action: Option<M>,
+    pill: bool,
 }
 
 /// Where the focus ring is drawn relative to the control.
@@ -18,6 +19,9 @@ enum Ring {
     /// Around the bounds: native checkboxes and switches have no padding, so
     /// an inset ring would run through their label.
     Outset,
+    /// Inside the bounds of a control whose state layer is a full pill, such
+    /// as a rail destination: the ring follows the pill's round ends.
+    InsetPill,
 }
 
 const RING_INSET: f32 = 2.0;
@@ -38,7 +42,7 @@ fn ring_geometry(bounds: Rectangle, ring: Ring) -> (Rectangle, f32) {
         ring
     };
     let grow = match ring {
-        Ring::Inset => -RING_INSET,
+        Ring::Inset | Ring::InsetPill => -RING_INSET,
         Ring::Outset => RING_OUTSET,
     };
     let ring_bounds = Rectangle {
@@ -48,7 +52,8 @@ fn ring_geometry(bounds: Rectangle, ring: Ring) -> (Rectangle, f32) {
         height: (bounds.height + 2.0 * grow).max(0.0),
     };
     let half = ring_bounds.width.min(ring_bounds.height) / 2.0;
-    let round = ring == Ring::Inset && (bounds.width - bounds.height).abs() < 1.0;
+    let round = ring == Ring::InsetPill
+        || (ring == Ring::Inset && (bounds.width - bounds.height).abs() < 1.0);
     let radius = if round { half } else { RING_RADIUS.min(half) };
     (ring_bounds, radius)
 }
@@ -57,6 +62,7 @@ pub fn button<'a>(content: impl Into<Element<'a, Message>>) -> Button<'a> {
     Button {
         inner: iced::widget::button(content),
         action: None,
+        pill: false,
     }
 }
 
@@ -87,6 +93,11 @@ impl<'a> Button<'a> {
         self.inner = self.inner.style(style);
         self
     }
+    /// The style draws a full pill, so the focus ring takes its round ends.
+    pub fn pill_ring(mut self) -> Self {
+        self.pill = true;
+        self
+    }
 }
 
 impl<'a> From<Button<'a>> for Element<'a, Message> {
@@ -97,7 +108,11 @@ impl<'a> From<Button<'a>> for Element<'a, Message> {
             inert: false,
             read_only: false,
             cycle: None,
-            ring: Ring::Inset,
+            ring: if button.pill {
+                Ring::InsetPill
+            } else {
+                Ring::Inset
+            },
         })
     }
 }
@@ -650,6 +665,9 @@ mod tests {
         // Pill: never a radius larger than the ring itself.
         assert_eq!(ring_geometry(rect(56.0, 32.0), Ring::Inset).1, 10.0);
         assert_eq!(ring_geometry(rect(56.0, 28.0), Ring::Inset).1, 10.0);
+        // Rail destination with a pill state layer: round ends, not 10 px corners.
+        let (bounds, radius) = ring_geometry(rect(56.0, 48.0), Ring::InsetPill);
+        assert_eq!(radius, bounds.height / 2.0);
         // Unpadded header button: too short for an inset ring.
         let (bounds, _) = ring_geometry(rect(96.0, 16.0), Ring::Inset);
         assert!(bounds.y < 10.0 && bounds.height > 16.0);

@@ -361,7 +361,11 @@ fn wizard_list_option_card_with_role(
         body = body.push(pill_with_tip);
     }
 
-    let min_height = if sub.is_empty() { metrics.height } else { 72.0 };
+    let min_height = if sub.is_empty() {
+        metrics.height
+    } else {
+        crate::layout_constraints::WIZARD_LIST_TWO_LINE_HEIGHT
+    };
     let inner = container(
         row![
             body.width(Length::Fill),

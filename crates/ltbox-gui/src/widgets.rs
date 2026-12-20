@@ -511,9 +511,9 @@ pub(crate) fn empty_wizard_nav<'a>() -> Element<'a, Message> {
     Space::new().height(0).into()
 }
 
-/// Shared action target. Iced paints the whole hit box, so the visible
-/// container also occupies the 48 dp accessible target.
-pub(crate) const M3_BUTTON_HEIGHT: f32 = 48.0;
+/// Shared rectangular action button height (M3 desktop density). Iced paints
+/// the whole hit box, so the visible container is also the pointer target.
+pub(crate) const M3_BUTTON_HEIGHT: f32 = 40.0;
 
 fn m3_button<'a>(
     label: String,
@@ -746,7 +746,7 @@ impl App {
 }
 
 /// Navigation-drawer item and compact-rail geometry.
-pub(crate) const NAV_BTN_HEIGHT: f32 = 56.0;
+pub(crate) const NAV_BTN_HEIGHT: f32 = 48.0;
 /// Keep the same item height during drawer expansion to avoid vertical jumps.
 pub(crate) const NAV_BTN_COLLAPSED_HEIGHT: f32 = NAV_BTN_HEIGHT;
 pub(crate) const NAV_BTN_COLLAPSED_WIDTH: f32 = 56.0;
@@ -872,6 +872,7 @@ pub(crate) fn nav_btn<'a>(
         .into();
 
     let btn = button(content)
+        .pill_ring()
         .padding([0, if collapsed { 16 } else { 20 }])
         .width(item_width)
         .height(Length::Fixed(item_height))

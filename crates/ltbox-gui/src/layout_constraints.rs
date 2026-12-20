@@ -3,7 +3,9 @@
 //! `tests/locale_guards.rs` imports this module directly so the regression
 //! guard measures against the same budgets as the production widgets.
 
-pub(crate) const WIZARD_LIST_CARD_HEIGHT: f32 = 56.0;
+pub(crate) const WIZARD_LIST_CARD_HEIGHT: f32 = 48.0;
+/// Minimum height of a wizard list row that has supporting text.
+pub(crate) const WIZARD_LIST_TWO_LINE_HEIGHT: f32 = 64.0;
 pub(crate) const WIZARD_LIST_MAX_WIDTH: f32 = 720.0;
 pub(crate) const WIZARD_LIST_ICON_SIZE: f32 = 32.0;
 /// List-row icon size for Lucide glyphs. A stroke glyph fills its em box, so it
