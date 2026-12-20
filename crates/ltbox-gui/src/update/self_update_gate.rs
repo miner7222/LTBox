@@ -39,53 +39,358 @@ impl App {
     }
 }
 
+enum UpdatePolicy {
+    Allow,
+    Block,
+    Completion,
+}
+
+impl Message {
+    fn self_update_policy(&self) -> UpdatePolicy {
+        match self {
+            Self::DeviceLookupEvent(..)
+            | Self::OperationEvent(..)
+            | Self::Noop
+            | Self::FocusMove(..)
+            | Self::RebootWaitDismiss
+            | Self::StartupDisclaimerToggled(..)
+            | Self::StartupDisclaimerConfirm
+            | Self::StartupDisclaimerExit
+            | Self::AboutLicensesOpen
+            | Self::AboutLicensesClose
+            | Self::HelpShow(..)
+            | Self::HelpClose
+            | Self::ResumeBusyOperation
+            | Self::OpenExternalUrl(..)
+            | Self::SetTheme(..)
+            | Self::ToggleLogPopup(..)
+            | Self::CountrySearchInput(..)
+            | Self::SelectCountry(..)
+            | Self::CountryPopupConfirm
+            | Self::SkipCountryPatch
+            | Self::DismissCountryPopup
+            | Self::SelectRegionTarget(..)
+            | Self::ConfirmRegionTarget
+            | Self::DismissRegionTargetPopup
+            | Self::FileSelected(..)
+            | Self::FolderSelected(..)
+            | Self::OperationError(..)
+            | Self::OperationDone
+            | Self::DismissError
+            | Self::PollSoftwareFix
+            | Self::SoftwareFixPolled(..)
+            | Self::CancelCloseSoftwareFix
+            | Self::SoftwareFixClosed(..)
+            | Self::DevicePolled(..)
+            | Self::DevicePollFinished(..)
+            | Self::AdbServerKillFinished(..)
+            | Self::DeviceInfoOpen
+            | Self::DeviceInfoFetched(..)
+            | Self::DeviceInfoClose
+            | Self::DeviceInfoRetry
+            | Self::OtaOpen
+            | Self::OtaFetched(..)
+            | Self::OtaClose
+            | Self::OtaRetry
+            | Self::OtaOpenDownload(..)
+            | Self::OtaChangelogAction(..)
+            | Self::QfilOpen
+            | Self::QfilFetched(..)
+            | Self::QfilClose
+            | Self::QfilRetry
+            | Self::CopyToClipboard(..)
+            | Self::ToastShow(..)
+            | Self::ToastClear(..)
+            | Self::SidebarHoverEnter
+            | Self::SidebarHoverExit
+            | Self::RefreshSystemTheme
+            | Self::SidebarAnimTick
+            | Self::RollbackDetailOpen
+            | Self::RollbackDetailClose
+            | Self::RollbackDetailCycleFormat
+            | Self::DriverCheckDone(..)
+            | Self::InstallDriversDone(..)
+            | Self::UpdateCheckDone(..)
+            | Self::OpenUpdate
+            | Self::UpdateDialogClose
+            | Self::InstallSelfUpdate
+            | Self::SelfUpdateFinished(..)
+            | Self::ExitAfterUpdate
+            | Self::OpenUpdateReleasePage
+            | Self::ConnectivityChecked(..)
+            | Self::StartupConnectivityProbed(..)
+            | Self::DriverUpdateCheckDone(..)
+            | Self::DismissDriverUpdate
+            | Self::CloseDriverRestartRecommended
+            | Self::DismissDualUsbAdvisory(..)
+            | Self::CloseDualUsbAdvisory(..)
+            | Self::DrainStdoutTap
+            | Self::LogEditorAction(..)
+            | Self::ImageInfoLogEditorAction(..)
+            | Self::ClearLog
+            | Self::RecentClear(..)
+            | Self::SaveLog
+            | Self::SaveLogPath(..)
+            | Self::LogSaved(..)
+            | Self::WindowResized(..)
+            | Self::WindowMaximized(..)
+            | Self::WindowGeometryMeasured(..)
+            | Self::PersistWindowSize => UpdatePolicy::Allow,
+            Self::Navigate(..)
+            | Self::RecentFilePicked(..)
+            | Self::RecentFolderPicked(..)
+            | Self::StartOver
+            | Self::ForceCloseSoftwareFix
+            | Self::ConfirmCloseSoftwareFix
+            | Self::PollDevice
+            | Self::KillAdbServer
+            | Self::InstallDrivers => UpdatePolicy::Block,
+            Self::Window(
+                WindowMsg::WindowIdReceived(..)
+                | WindowMsg::WindowDrag
+                | WindowMsg::WindowMinimize
+                | WindowMsg::WindowToggleMaximize
+                | WindowMsg::WindowClose
+                | WindowMsg::WindowResize(..),
+            ) => UpdatePolicy::Allow,
+            Self::Flash(
+                FlashMsg::FlashAutoRegionFetched(..)
+                | FlashMsg::FlashFirmwareIdentityInspected(..)
+                | FlashMsg::FlashBootloaderAnalysed(..)
+                | FlashMsg::FlashExecDone,
+            ) => UpdatePolicy::Completion,
+            Self::Flash(
+                FlashMsg::FlashRegion(..)
+                | FlashMsg::FlashRegionAuto
+                | FlashMsg::FlashSerialPromptInput(..)
+                | FlashMsg::FlashSerialPromptSubmit
+                | FlashMsg::FlashSerialPromptSkip
+                | FlashMsg::FlashTarget(..)
+                | FlashMsg::FlashDataMode(..)
+                | FlashMsg::FlashNext
+                | FlashMsg::FlashBack
+                | FlashMsg::FlashSelectFolder
+                | FlashMsg::FlashClearFolder
+                | FlashMsg::FlashFirmwareIdentityDialogAction
+                | FlashMsg::FlashSelectBootloader
+                | FlashMsg::FlashBootloaderChosen(..)
+                | FlashMsg::FlashClearBootloader
+                | FlashMsg::FlashConfirmOpen(..)
+                | FlashMsg::FlashConfirmClose
+                | FlashMsg::FlashConfirmSetRegion(..)
+                | FlashMsg::FlashConfirmSetTarget(..)
+                | FlashMsg::FlashConfirmSetData(..)
+                | FlashMsg::FlashConfirmSetRegionEdit(..)
+                | FlashMsg::FlashConfirmSetRollback(..)
+                | FlashMsg::FlashManualRollbackInput(..)
+                | FlashMsg::FlashManualRollbackCycleFormat
+                | FlashMsg::FlashManualRollbackCancel
+                | FlashMsg::FlashManualRollbackConfirm
+                | FlashMsg::FlashExecStart,
+            ) => UpdatePolicy::Block,
+            Self::Root(RootMsg::RootKernelVersionProbeDone(..) | RootMsg::RootExecDone(..)) => {
+                UpdatePolicy::Completion
+            }
+            Self::Root(
+                RootMsg::RootFamily(..)
+                | RootMsg::RootProvider(..)
+                | RootMsg::RootMode(..)
+                | RootMsg::RootSkrootFlavor(..)
+                | RootMsg::RootVersion(..)
+                | RootMsg::RootReleasesLoaded(..)
+                | RootMsg::RootReleaseSelect(..)
+                | RootMsg::RootReleaseConfirm
+                | RootMsg::RootReleaseCancel
+                | RootMsg::RootNightlySource(..)
+                | RootMsg::RootSelectFile
+                | RootMsg::RootSelectKsuPayload(..)
+                | RootMsg::RootKsuPayloadSelected(..)
+                | RootMsg::RootSelectFolder
+                | RootMsg::RootLoaderChosen(..)
+                | RootMsg::RootNext
+                | RootMsg::RootBack
+                | RootMsg::RootSelectKpm
+                | RootMsg::RootKpmSelected(..)
+                | RootMsg::RootKpmRemove(..)
+                | RootMsg::RootRunIdInput(..)
+                | RootMsg::RootRunIdConfirm
+                | RootMsg::RootRunIdCancel
+                | RootMsg::RootKernelVersionInput(..)
+                | RootMsg::RootKernelVersionConfirm
+                | RootMsg::RootKernelVersionCancel
+                | RootMsg::RootExecStart
+                | RootMsg::CopySkrootKey,
+            ) => UpdatePolicy::Block,
+            Self::Unroot(
+                UnrootMsg::SetUnrootType(..)
+                | UnrootMsg::UnrootSelectFolder
+                | UnrootMsg::UnrootBackupPicked(..)
+                | UnrootMsg::UnrootBackupManifestOpen(..)
+                | UnrootMsg::UnrootBackupManifestClose
+                | UnrootMsg::BackupsLoaded(..)
+                | UnrootMsg::ManifestLoaded(..)
+                | UnrootMsg::UnrootSelectLoader
+                | UnrootMsg::UnrootLoaderChosen(..)
+                | UnrootMsg::UnrootNext
+                | UnrootMsg::UnrootBack
+                | UnrootMsg::UnrootExecStart,
+            ) => UpdatePolicy::Block,
+            Self::Sys(
+                SysMsg::SysAction(..)
+                | SysMsg::SysNext
+                | SysMsg::SysBack
+                | SysMsg::SysExecStart
+                | SysMsg::SysRescueSelectFolder
+                | SysMsg::SysRescueFolderChosen(..)
+                | SysMsg::SysRescueRegion(..)
+                | SysMsg::SysRescueRegionConfirm
+                | SysMsg::SysRescueRegionPopupDismiss,
+            ) => UpdatePolicy::Block,
+            Self::Adv(AdvMsg::AdvImageInfoExecDone(..) | AdvMsg::AdvDetectArbExecDone(..)) => {
+                UpdatePolicy::Completion
+            }
+            Self::Adv(
+                AdvMsg::AdvConfirm(..)
+                | AdvMsg::AdvExec(..)
+                | AdvMsg::AdvFileSelected(..)
+                | AdvMsg::AdvWizOpen(..)
+                | AdvMsg::AdvWizBack
+                | AdvMsg::AdvWizNext
+                | AdvMsg::AdvWizBrowse
+                | AdvMsg::AdvWizBrowseDone(..)
+                | AdvMsg::AdvWizBrowseManyDone(..)
+                | AdvMsg::AdvImageInfoExecStart
+                | AdvMsg::AdvDetectArbExecStart
+                | AdvMsg::AdvWizOpenRegionTarget
+                | AdvMsg::AdvWizOpenOutputFolder,
+            ) => UpdatePolicy::Block,
+            Self::KonaBess(
+                KonaBessMsg::KonaBessInspectionReady(..)
+                | KonaBessMsg::KonaBessInspectionFailed(..)
+                | KonaBessMsg::KonaBessCancelDone
+                | KonaBessMsg::KonaBessFlashDone,
+            ) => UpdatePolicy::Completion,
+            Self::KonaBess(
+                KonaBessMsg::KonaBessSelectLoader
+                | KonaBessMsg::KonaBessLoaderChosen(..)
+                | KonaBessMsg::KonaBessSelectImport
+                | KonaBessMsg::KonaBessImportChosen(..)
+                | KonaBessMsg::KonaBessOpenTarget
+                | KonaBessMsg::KonaBessRevertEdits
+                | KonaBessMsg::KonaBessCellChanged(..)
+                | KonaBessMsg::KonaBessAddLevel(..)
+                | KonaBessMsg::KonaBessRemoveLevel(..)
+                | KonaBessMsg::KonaBessToggleWarnings
+                | KonaBessMsg::KonaBessToggleRowDetails(..)
+                | KonaBessMsg::KonaBessNext
+                | KonaBessMsg::KonaBessBack
+                | KonaBessMsg::KonaBessTargetSelected(..)
+                | KonaBessMsg::KonaBessTargetConfirm
+                | KonaBessMsg::KonaBessTargetDismiss,
+            ) => UpdatePolicy::Block,
+            Self::FlashParts(FlashPartsMsg::FlashPartsScanDone(..)) => UpdatePolicy::Completion,
+            Self::FlashParts(
+                FlashPartsMsg::FlashPartsSelectLoader
+                | FlashPartsMsg::FlashPartsLoaderChosen(..)
+                | FlashPartsMsg::FlashPartsToggleRow(..)
+                | FlashPartsMsg::FlashPartsPickRowFile(..)
+                | FlashPartsMsg::FlashPartsRowFileChosen(..)
+                | FlashPartsMsg::FlashPartsClearRowFile(..)
+                | FlashPartsMsg::FlashPartsNext
+                | FlashPartsMsg::FlashPartsBack
+                | FlashPartsMsg::FlashPartsClose
+                | FlashPartsMsg::FlashPartsScanStart
+                | FlashPartsMsg::FlashPartsExecStart
+                | FlashPartsMsg::FlashPartsSortBy(..)
+                | FlashPartsMsg::FlashPartsSearchInput(..)
+                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..),
+            ) => UpdatePolicy::Block,
+            Self::DumpParts(DumpPartsMsg::DumpPartsScanDone(..)) => UpdatePolicy::Completion,
+            Self::DumpParts(
+                DumpPartsMsg::DumpPartsSelectLoader
+                | DumpPartsMsg::DumpPartsLoaderChosen(..)
+                | DumpPartsMsg::DumpPartsToggleRow(..)
+                | DumpPartsMsg::DumpPartsNext
+                | DumpPartsMsg::DumpPartsBack
+                | DumpPartsMsg::DumpPartsClose
+                | DumpPartsMsg::DumpPartsScanStart
+                | DumpPartsMsg::DumpPartsSelectFolder
+                | DumpPartsMsg::DumpPartsFolderChosen(..)
+                | DumpPartsMsg::DumpPartsSortBy(..)
+                | DumpPartsMsg::DumpPartsToggleAll
+                | DumpPartsMsg::DumpPartsSearchInput(..),
+            ) => UpdatePolicy::Block,
+            Self::DumpPhys(
+                DumpPhysMsg::DumpPhysSelectLoader
+                | DumpPhysMsg::DumpPhysLoaderChosen(..)
+                | DumpPhysMsg::DumpPhysToggleRow(..)
+                | DumpPhysMsg::DumpPhysNext
+                | DumpPhysMsg::DumpPhysBack
+                | DumpPhysMsg::DumpPhysClose
+                | DumpPhysMsg::DumpPhysSelectFolder
+                | DumpPhysMsg::DumpPhysFolderChosen(..),
+            ) => UpdatePolicy::Block,
+            Self::FlashPhys(
+                FlashPhysMsg::FlashPhysSelectLoader
+                | FlashPhysMsg::FlashPhysLoaderChosen(..)
+                | FlashPhysMsg::FlashPhysToggleRow(..)
+                | FlashPhysMsg::FlashPhysPickRowFile(..)
+                | FlashPhysMsg::FlashPhysRowFileChosen(..)
+                | FlashPhysMsg::FlashPhysNext
+                | FlashPhysMsg::FlashPhysBack
+                | FlashPhysMsg::FlashPhysClose
+                | FlashPhysMsg::FlashPhysExecStart,
+            ) => UpdatePolicy::Block,
+            Self::SimpleFlash(
+                SimpleFlashMsg::SimpleFlashNext
+                | SimpleFlashMsg::SimpleFlashBack
+                | SimpleFlashMsg::SimpleFlashClose
+                | SimpleFlashMsg::SimpleFlashSelectFolder
+                | SimpleFlashMsg::SimpleFlashFolderChosen(..)
+                | SimpleFlashMsg::SimpleFlashExecStart,
+            ) => UpdatePolicy::Block,
+            Self::DeviceChoice(
+                DeviceChoiceMsg::Open
+                | DeviceChoiceMsg::Pick(..)
+                | DeviceChoiceMsg::Confirm
+                | DeviceChoiceMsg::Cancel,
+            ) => UpdatePolicy::Allow,
+            Self::Reboot(RebootMsg::RebootDone) => UpdatePolicy::Completion,
+            Self::Reboot(
+                RebootMsg::RebootRequest(..)
+                | RebootMsg::RebootConfirm
+                | RebootMsg::RebootDismiss
+                | RebootMsg::RebootTo(..)
+                | RebootMsg::RebootEdlWithLoader(..),
+            ) => UpdatePolicy::Block,
+            Self::Settings(
+                SettingsMsg::SetLanguage(..)
+                | SettingsMsg::SetThemeSeed(..)
+                | SettingsMsg::SetUseSystemFont(..)
+                | SettingsMsg::RequestQcomDriverMode(..)
+                | SettingsMsg::CancelQcomDriverMode
+                | SettingsMsg::SetRememberEdlLoader(..)
+                | SettingsMsg::SetSkipModelCheck(..)
+                | SettingsMsg::SetGithubRelay(..)
+                | SettingsMsg::OpenBackupFolder
+                | SettingsMsg::CleanupDone
+                | SettingsMsg::TempScanDone(..),
+            ) => UpdatePolicy::Allow,
+            Self::Settings(SettingsMsg::SetQcomDriverMode(..) | SettingsMsg::CleanupTempFiles) => {
+                UpdatePolicy::Block
+            }
+        }
+    }
+}
+
 /// Freeze workflow input, including late picker replies that can launch work.
 /// Preserve worker results so a defensive deferred exit can release its blockers.
 /// Gate at the dispatcher: many starts are reached through Next or picker replies,
 /// not just messages named ExecStart. No worker is cancelled by this gate.
 pub(super) fn blocks_message(msg: &Message) -> bool {
-    match msg {
-        Message::Flash(m) => !matches!(
-            m,
-            FlashMsg::FlashExecDone
-                | FlashMsg::FlashAutoRegionFetched(..)
-                | FlashMsg::FlashFirmwareIdentityInspected(..)
-                | FlashMsg::FlashBootloaderAnalysed(..)
-        ),
-        Message::Root(m) => !matches!(
-            m,
-            RootMsg::RootExecDone(_) | RootMsg::RootKernelVersionProbeDone(_)
-        ),
-        Message::Adv(m) => !matches!(
-            m,
-            AdvMsg::AdvImageInfoExecDone(_) | AdvMsg::AdvDetectArbExecDone(_)
-        ),
-        Message::KonaBess(m) => !matches!(
-            m,
-            KonaBessMsg::KonaBessInspectionReady(_)
-                | KonaBessMsg::KonaBessInspectionFailed(_)
-                | KonaBessMsg::KonaBessCancelDone
-                | KonaBessMsg::KonaBessFlashDone
-        ),
-        Message::FlashParts(m) => !matches!(m, FlashPartsMsg::FlashPartsScanDone(_)),
-        Message::DumpParts(m) => !matches!(m, DumpPartsMsg::DumpPartsScanDone(_)),
-        Message::Reboot(m) => !matches!(m, RebootMsg::RebootDone),
-        Message::Settings(SettingsMsg::CleanupTempFiles | SettingsMsg::SetQcomDriverMode(_))
-        | Message::Unroot(_)
-        | Message::Sys(_)
-        | Message::DumpPhys(_)
-        | Message::FlashPhys(_)
-        | Message::SimpleFlash(_)
-        | Message::Navigate(_)
-        | Message::StartOver
-        | Message::PollDevice
-        | Message::ConfirmCloseSoftwareFix
-        | Message::ForceCloseSoftwareFix
-        | Message::KillAdbServer
-        | Message::InstallDrivers
-        | Message::RecentFilePicked(..)
-        | Message::RecentFolderPicked(..) => true,
-        _ => false,
+    match msg.self_update_policy() {
+        UpdatePolicy::Block => true,
+        UpdatePolicy::Allow | UpdatePolicy::Completion => false,
     }
 }
 

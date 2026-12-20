@@ -86,77 +86,394 @@ pub(super) fn run_device_poll(
     Some(result)
 }
 
+enum PollPolicy<'a> {
+    Immediate,
+    Defer,
+    FolderChosen(Option<&'a str>),
+    FlashNext,
+    RootNext,
+    UnrootNext,
+    SysNext,
+    FlashPartsNext,
+    FlashPartsBack,
+    FlashPartsClose,
+    DumpPartsNext,
+    DumpPartsBack,
+    FlashPhysNext,
+    SimpleFlashNext,
+    KonaBessNext,
+    KonaBessBack,
+    AdvWizNext,
+}
+
+impl Message {
+    fn device_poll_policy(&self) -> PollPolicy<'_> {
+        match self {
+            Self::ForceCloseSoftwareFix
+            | Self::ConfirmCloseSoftwareFix
+            | Self::KillAdbServer
+            | Self::InstallDrivers
+            | Self::InstallSelfUpdate => PollPolicy::Defer,
+            Self::DeviceLookupEvent(..)
+            | Self::OperationEvent(..)
+            | Self::Noop
+            | Self::FocusMove(..)
+            | Self::RebootWaitDismiss
+            | Self::StartupDisclaimerToggled(..)
+            | Self::StartupDisclaimerConfirm
+            | Self::StartupDisclaimerExit
+            | Self::AboutLicensesOpen
+            | Self::AboutLicensesClose
+            | Self::HelpShow(..)
+            | Self::HelpClose
+            | Self::Navigate(..)
+            | Self::ResumeBusyOperation
+            | Self::OpenExternalUrl(..)
+            | Self::SetTheme(..)
+            | Self::ToggleLogPopup(..)
+            | Self::CountrySearchInput(..)
+            | Self::SelectCountry(..)
+            | Self::CountryPopupConfirm
+            | Self::SkipCountryPatch
+            | Self::DismissCountryPopup
+            | Self::SelectRegionTarget(..)
+            | Self::ConfirmRegionTarget
+            | Self::DismissRegionTargetPopup
+            | Self::FileSelected(..)
+            | Self::FolderSelected(..)
+            | Self::RecentFilePicked(..)
+            | Self::RecentFolderPicked(..)
+            | Self::OperationError(..)
+            | Self::OperationDone
+            | Self::DismissError
+            | Self::StartOver
+            | Self::PollSoftwareFix
+            | Self::SoftwareFixPolled(..)
+            | Self::CancelCloseSoftwareFix
+            | Self::SoftwareFixClosed(..)
+            | Self::PollDevice
+            | Self::DevicePolled(..)
+            | Self::DevicePollFinished(..)
+            | Self::AdbServerKillFinished(..)
+            | Self::DeviceInfoOpen
+            | Self::DeviceInfoFetched(..)
+            | Self::DeviceInfoClose
+            | Self::DeviceInfoRetry
+            | Self::OtaOpen
+            | Self::OtaFetched(..)
+            | Self::OtaClose
+            | Self::OtaRetry
+            | Self::OtaOpenDownload(..)
+            | Self::OtaChangelogAction(..)
+            | Self::QfilOpen
+            | Self::QfilFetched(..)
+            | Self::QfilClose
+            | Self::QfilRetry
+            | Self::CopyToClipboard(..)
+            | Self::ToastShow(..)
+            | Self::ToastClear(..)
+            | Self::SidebarHoverEnter
+            | Self::SidebarHoverExit
+            | Self::RefreshSystemTheme
+            | Self::SidebarAnimTick
+            | Self::RollbackDetailOpen
+            | Self::RollbackDetailClose
+            | Self::RollbackDetailCycleFormat
+            | Self::DriverCheckDone(..)
+            | Self::InstallDriversDone(..)
+            | Self::UpdateCheckDone(..)
+            | Self::OpenUpdate
+            | Self::UpdateDialogClose
+            | Self::SelfUpdateFinished(..)
+            | Self::ExitAfterUpdate
+            | Self::OpenUpdateReleasePage
+            | Self::ConnectivityChecked(..)
+            | Self::StartupConnectivityProbed(..)
+            | Self::DriverUpdateCheckDone(..)
+            | Self::DismissDriverUpdate
+            | Self::CloseDriverRestartRecommended
+            | Self::DismissDualUsbAdvisory(..)
+            | Self::CloseDualUsbAdvisory(..)
+            | Self::DrainStdoutTap
+            | Self::LogEditorAction(..)
+            | Self::ImageInfoLogEditorAction(..)
+            | Self::ClearLog
+            | Self::RecentClear(..)
+            | Self::SaveLog
+            | Self::SaveLogPath(..)
+            | Self::LogSaved(..)
+            | Self::WindowResized(..)
+            | Self::WindowMaximized(..)
+            | Self::WindowGeometryMeasured(..)
+            | Self::PersistWindowSize => PollPolicy::Immediate,
+            Self::Window(
+                WindowMsg::WindowIdReceived(..)
+                | WindowMsg::WindowDrag
+                | WindowMsg::WindowMinimize
+                | WindowMsg::WindowToggleMaximize
+                | WindowMsg::WindowClose
+                | WindowMsg::WindowResize(..),
+            ) => PollPolicy::Immediate,
+            Self::Flash(FlashMsg::FlashNext) => PollPolicy::FlashNext,
+            Self::Flash(FlashMsg::FlashExecStart) => PollPolicy::Defer,
+            Self::Flash(
+                FlashMsg::FlashRegion(..)
+                | FlashMsg::FlashRegionAuto
+                | FlashMsg::FlashAutoRegionFetched(..)
+                | FlashMsg::FlashSerialPromptInput(..)
+                | FlashMsg::FlashSerialPromptSubmit
+                | FlashMsg::FlashSerialPromptSkip
+                | FlashMsg::FlashTarget(..)
+                | FlashMsg::FlashDataMode(..)
+                | FlashMsg::FlashBack
+                | FlashMsg::FlashSelectFolder
+                | FlashMsg::FlashClearFolder
+                | FlashMsg::FlashFirmwareIdentityInspected(..)
+                | FlashMsg::FlashFirmwareIdentityDialogAction
+                | FlashMsg::FlashSelectBootloader
+                | FlashMsg::FlashBootloaderChosen(..)
+                | FlashMsg::FlashBootloaderAnalysed(..)
+                | FlashMsg::FlashClearBootloader
+                | FlashMsg::FlashConfirmOpen(..)
+                | FlashMsg::FlashConfirmClose
+                | FlashMsg::FlashConfirmSetRegion(..)
+                | FlashMsg::FlashConfirmSetTarget(..)
+                | FlashMsg::FlashConfirmSetData(..)
+                | FlashMsg::FlashConfirmSetRegionEdit(..)
+                | FlashMsg::FlashConfirmSetRollback(..)
+                | FlashMsg::FlashManualRollbackInput(..)
+                | FlashMsg::FlashManualRollbackCycleFormat
+                | FlashMsg::FlashManualRollbackCancel
+                | FlashMsg::FlashManualRollbackConfirm
+                | FlashMsg::FlashExecDone,
+            ) => PollPolicy::Immediate,
+            Self::Root(RootMsg::RootNext) => PollPolicy::RootNext,
+            Self::Root(RootMsg::RootExecStart) => PollPolicy::Defer,
+            Self::Root(
+                RootMsg::RootFamily(..)
+                | RootMsg::RootProvider(..)
+                | RootMsg::RootMode(..)
+                | RootMsg::RootSkrootFlavor(..)
+                | RootMsg::RootVersion(..)
+                | RootMsg::RootReleasesLoaded(..)
+                | RootMsg::RootReleaseSelect(..)
+                | RootMsg::RootReleaseConfirm
+                | RootMsg::RootReleaseCancel
+                | RootMsg::RootNightlySource(..)
+                | RootMsg::RootSelectFile
+                | RootMsg::RootSelectKsuPayload(..)
+                | RootMsg::RootKsuPayloadSelected(..)
+                | RootMsg::RootSelectFolder
+                | RootMsg::RootLoaderChosen(..)
+                | RootMsg::RootBack
+                | RootMsg::RootSelectKpm
+                | RootMsg::RootKpmSelected(..)
+                | RootMsg::RootKpmRemove(..)
+                | RootMsg::RootRunIdInput(..)
+                | RootMsg::RootRunIdConfirm
+                | RootMsg::RootRunIdCancel
+                | RootMsg::RootKernelVersionInput(..)
+                | RootMsg::RootKernelVersionConfirm
+                | RootMsg::RootKernelVersionCancel
+                | RootMsg::RootKernelVersionProbeDone(..)
+                | RootMsg::RootExecDone(..)
+                | RootMsg::CopySkrootKey,
+            ) => PollPolicy::Immediate,
+            Self::Unroot(UnrootMsg::UnrootNext) => PollPolicy::UnrootNext,
+            Self::Unroot(UnrootMsg::UnrootExecStart) => PollPolicy::Defer,
+            Self::Unroot(
+                UnrootMsg::SetUnrootType(..)
+                | UnrootMsg::UnrootSelectFolder
+                | UnrootMsg::UnrootBackupPicked(..)
+                | UnrootMsg::UnrootBackupManifestOpen(..)
+                | UnrootMsg::UnrootBackupManifestClose
+                | UnrootMsg::BackupsLoaded(..)
+                | UnrootMsg::ManifestLoaded(..)
+                | UnrootMsg::UnrootSelectLoader
+                | UnrootMsg::UnrootLoaderChosen(..)
+                | UnrootMsg::UnrootBack,
+            ) => PollPolicy::Immediate,
+            Self::Sys(SysMsg::SysNext) => PollPolicy::SysNext,
+            Self::Sys(SysMsg::SysExecStart) => PollPolicy::Defer,
+            Self::Sys(
+                SysMsg::SysAction(..)
+                | SysMsg::SysBack
+                | SysMsg::SysRescueSelectFolder
+                | SysMsg::SysRescueFolderChosen(..)
+                | SysMsg::SysRescueRegion(..)
+                | SysMsg::SysRescueRegionConfirm
+                | SysMsg::SysRescueRegionPopupDismiss,
+            ) => PollPolicy::Immediate,
+            Self::Adv(AdvMsg::AdvWizNext) => PollPolicy::AdvWizNext,
+            Self::Adv(AdvMsg::AdvDetectArbExecStart) => PollPolicy::Defer,
+            Self::Adv(
+                AdvMsg::AdvConfirm(..)
+                | AdvMsg::AdvExec(..)
+                | AdvMsg::AdvFileSelected(..)
+                | AdvMsg::AdvWizOpen(..)
+                | AdvMsg::AdvWizBack
+                | AdvMsg::AdvWizBrowse
+                | AdvMsg::AdvWizBrowseDone(..)
+                | AdvMsg::AdvWizBrowseManyDone(..)
+                | AdvMsg::AdvImageInfoExecStart
+                | AdvMsg::AdvImageInfoExecDone(..)
+                | AdvMsg::AdvDetectArbExecDone(..)
+                | AdvMsg::AdvWizOpenRegionTarget
+                | AdvMsg::AdvWizOpenOutputFolder,
+            ) => PollPolicy::Immediate,
+            Self::KonaBess(KonaBessMsg::KonaBessNext) => PollPolicy::KonaBessNext,
+            Self::KonaBess(KonaBessMsg::KonaBessBack) => PollPolicy::KonaBessBack,
+            Self::KonaBess(
+                KonaBessMsg::KonaBessSelectLoader
+                | KonaBessMsg::KonaBessLoaderChosen(..)
+                | KonaBessMsg::KonaBessSelectImport
+                | KonaBessMsg::KonaBessImportChosen(..)
+                | KonaBessMsg::KonaBessOpenTarget
+                | KonaBessMsg::KonaBessRevertEdits
+                | KonaBessMsg::KonaBessCellChanged(..)
+                | KonaBessMsg::KonaBessAddLevel(..)
+                | KonaBessMsg::KonaBessRemoveLevel(..)
+                | KonaBessMsg::KonaBessToggleWarnings
+                | KonaBessMsg::KonaBessToggleRowDetails(..)
+                | KonaBessMsg::KonaBessInspectionReady(..)
+                | KonaBessMsg::KonaBessInspectionFailed(..)
+                | KonaBessMsg::KonaBessTargetSelected(..)
+                | KonaBessMsg::KonaBessTargetConfirm
+                | KonaBessMsg::KonaBessTargetDismiss
+                | KonaBessMsg::KonaBessCancelDone
+                | KonaBessMsg::KonaBessFlashDone,
+            ) => PollPolicy::Immediate,
+            Self::FlashParts(FlashPartsMsg::FlashPartsNext) => PollPolicy::FlashPartsNext,
+            Self::FlashParts(FlashPartsMsg::FlashPartsBack) => PollPolicy::FlashPartsBack,
+            Self::FlashParts(FlashPartsMsg::FlashPartsClose) => PollPolicy::FlashPartsClose,
+            Self::FlashParts(
+                FlashPartsMsg::FlashPartsScanStart | FlashPartsMsg::FlashPartsExecStart,
+            ) => PollPolicy::Defer,
+            Self::FlashParts(
+                FlashPartsMsg::FlashPartsSelectLoader
+                | FlashPartsMsg::FlashPartsLoaderChosen(..)
+                | FlashPartsMsg::FlashPartsToggleRow(..)
+                | FlashPartsMsg::FlashPartsPickRowFile(..)
+                | FlashPartsMsg::FlashPartsRowFileChosen(..)
+                | FlashPartsMsg::FlashPartsClearRowFile(..)
+                | FlashPartsMsg::FlashPartsScanDone(..)
+                | FlashPartsMsg::FlashPartsSortBy(..)
+                | FlashPartsMsg::FlashPartsSearchInput(..)
+                | FlashPartsMsg::FlashPartsSelectedOnlyToggled(..),
+            ) => PollPolicy::Immediate,
+            Self::DumpParts(DumpPartsMsg::DumpPartsNext) => PollPolicy::DumpPartsNext,
+            Self::DumpParts(DumpPartsMsg::DumpPartsBack) => PollPolicy::DumpPartsBack,
+            Self::DumpParts(DumpPartsMsg::DumpPartsScanStart) => PollPolicy::Defer,
+            Self::DumpParts(DumpPartsMsg::DumpPartsFolderChosen(_, folder)) => {
+                PollPolicy::FolderChosen(folder.as_deref())
+            }
+            Self::DumpParts(
+                DumpPartsMsg::DumpPartsSelectLoader
+                | DumpPartsMsg::DumpPartsLoaderChosen(..)
+                | DumpPartsMsg::DumpPartsToggleRow(..)
+                | DumpPartsMsg::DumpPartsClose
+                | DumpPartsMsg::DumpPartsScanDone(..)
+                | DumpPartsMsg::DumpPartsSelectFolder
+                | DumpPartsMsg::DumpPartsSortBy(..)
+                | DumpPartsMsg::DumpPartsToggleAll
+                | DumpPartsMsg::DumpPartsSearchInput(..),
+            ) => PollPolicy::Immediate,
+            Self::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(_, folder)) => {
+                PollPolicy::FolderChosen(folder.as_deref())
+            }
+            Self::DumpPhys(
+                DumpPhysMsg::DumpPhysSelectLoader
+                | DumpPhysMsg::DumpPhysLoaderChosen(..)
+                | DumpPhysMsg::DumpPhysToggleRow(..)
+                | DumpPhysMsg::DumpPhysNext
+                | DumpPhysMsg::DumpPhysBack
+                | DumpPhysMsg::DumpPhysClose
+                | DumpPhysMsg::DumpPhysSelectFolder,
+            ) => PollPolicy::Immediate,
+            Self::FlashPhys(FlashPhysMsg::FlashPhysNext) => PollPolicy::FlashPhysNext,
+            Self::FlashPhys(FlashPhysMsg::FlashPhysExecStart) => PollPolicy::Defer,
+            Self::FlashPhys(
+                FlashPhysMsg::FlashPhysSelectLoader
+                | FlashPhysMsg::FlashPhysLoaderChosen(..)
+                | FlashPhysMsg::FlashPhysToggleRow(..)
+                | FlashPhysMsg::FlashPhysPickRowFile(..)
+                | FlashPhysMsg::FlashPhysRowFileChosen(..)
+                | FlashPhysMsg::FlashPhysBack
+                | FlashPhysMsg::FlashPhysClose,
+            ) => PollPolicy::Immediate,
+            Self::SimpleFlash(SimpleFlashMsg::SimpleFlashNext) => PollPolicy::SimpleFlashNext,
+            Self::SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart) => PollPolicy::Defer,
+            Self::SimpleFlash(
+                SimpleFlashMsg::SimpleFlashBack
+                | SimpleFlashMsg::SimpleFlashClose
+                | SimpleFlashMsg::SimpleFlashSelectFolder
+                | SimpleFlashMsg::SimpleFlashFolderChosen(..),
+            ) => PollPolicy::Immediate,
+            Self::DeviceChoice(
+                DeviceChoiceMsg::Open
+                | DeviceChoiceMsg::Pick(..)
+                | DeviceChoiceMsg::Confirm
+                | DeviceChoiceMsg::Cancel,
+            ) => PollPolicy::Defer,
+            Self::Reboot(
+                RebootMsg::RebootConfirm
+                | RebootMsg::RebootTo(..)
+                | RebootMsg::RebootEdlWithLoader(..),
+            ) => PollPolicy::Defer,
+            Self::Reboot(
+                RebootMsg::RebootRequest(..) | RebootMsg::RebootDismiss | RebootMsg::RebootDone,
+            ) => PollPolicy::Immediate,
+            Self::Settings(SettingsMsg::SetQcomDriverMode(..)) => PollPolicy::Defer,
+            Self::Settings(
+                SettingsMsg::SetLanguage(..)
+                | SettingsMsg::SetThemeSeed(..)
+                | SettingsMsg::SetUseSystemFont(..)
+                | SettingsMsg::RequestQcomDriverMode(..)
+                | SettingsMsg::CancelQcomDriverMode
+                | SettingsMsg::SetRememberEdlLoader(..)
+                | SettingsMsg::SetSkipModelCheck(..)
+                | SettingsMsg::SetGithubRelay(..)
+                | SettingsMsg::OpenBackupFolder
+                | SettingsMsg::CleanupTempFiles
+                | SettingsMsg::CleanupDone
+                | SettingsMsg::TempScanDone(..),
+            ) => PollPolicy::Immediate,
+        }
+    }
+}
+
 pub(super) fn defers_message(app: &App, message: &Message) -> bool {
-    match message {
-        Message::DeviceChoice(_) => true,
-        Message::Flash(FlashMsg::FlashNext) => app.flash.step() == FlashStep::Confirm,
-        Message::Root(RootMsg::RootNext) => app.root.step == RootStep::Confirm,
-        Message::Unroot(UnrootMsg::UnrootNext) => app.unroot.step == UnrootStep::Confirm,
-        Message::Sys(SysMsg::SysNext) => app.sysupdate.step() == SysUpdateStep::Confirm,
-        Message::FlashParts(FlashPartsMsg::FlashPartsNext) => {
-            app.flash_parts.step != FlashPartsStep::Select
-        }
-        Message::FlashParts(FlashPartsMsg::FlashPartsBack) => {
-            app.flash_parts.step == FlashPartsStep::Select
-        }
-        Message::FlashParts(FlashPartsMsg::FlashPartsClose) => {
+    match message.device_poll_policy() {
+        PollPolicy::Immediate => false,
+        PollPolicy::Defer => true,
+        PollPolicy::FolderChosen(folder) => folder.is_some(),
+        PollPolicy::FlashNext => app.flash.step() == FlashStep::Confirm,
+        PollPolicy::RootNext => app.root.step == RootStep::Confirm,
+        PollPolicy::UnrootNext => app.unroot.step == UnrootStep::Confirm,
+        PollPolicy::SysNext => app.sysupdate.step() == SysUpdateStep::Confirm,
+        PollPolicy::FlashPartsNext => app.flash_parts.step != FlashPartsStep::Select,
+        PollPolicy::FlashPartsBack => app.flash_parts.step == FlashPartsStep::Select,
+        PollPolicy::FlashPartsClose => {
             matches!(
                 app.flash_parts.step,
                 FlashPartsStep::Select | FlashPartsStep::Confirm
             )
         }
-        Message::DumpParts(DumpPartsMsg::DumpPartsNext) => {
-            app.dump_parts.step == DumpPartsStep::Loader
-        }
-        Message::DumpParts(DumpPartsMsg::DumpPartsBack) => {
-            app.dump_parts.step == DumpPartsStep::Select
-        }
-        Message::FlashPhys(FlashPhysMsg::FlashPhysNext) => {
-            app.flash_phys.step == FlashPhysStep::Confirm
-        }
-        Message::SimpleFlash(SimpleFlashMsg::SimpleFlashNext) => {
-            app.simple_flash.is_on_confirm_step()
-        }
-        Message::KonaBess(KonaBessMsg::KonaBessNext) => app.konabess.step != KonaBessStep::Table,
-        Message::KonaBess(KonaBessMsg::KonaBessBack) => {
+        PollPolicy::DumpPartsNext => app.dump_parts.step == DumpPartsStep::Loader,
+        PollPolicy::DumpPartsBack => app.dump_parts.step == DumpPartsStep::Select,
+        PollPolicy::FlashPhysNext => app.flash_phys.step == FlashPhysStep::Confirm,
+        PollPolicy::SimpleFlashNext => app.simple_flash.is_on_confirm_step(),
+        PollPolicy::KonaBessNext => app.konabess.step != KonaBessStep::Table,
+        PollPolicy::KonaBessBack => {
             app.konabess.step == KonaBessStep::Table && app.konabess.prepared.is_some()
         }
-        Message::Adv(AdvMsg::AdvWizNext) => {
+        PollPolicy::AdvWizNext => {
             matches!(app.adv_wizard.action, Some(AdvAction::DetectArb))
                 || (matches!(
                     app.adv_wizard.action,
                     Some(AdvAction::PatchDevinfo | AdvAction::RpmbRegion)
                 ) && app.adv_wizard.is_confirm_step())
         }
-        _ => matches!(
-            message,
-            Message::InstallSelfUpdate
-                | Message::KillAdbServer
-                | Message::InstallDrivers
-                | Message::ConfirmCloseSoftwareFix
-                | Message::ForceCloseSoftwareFix
-                | Message::Flash(FlashMsg::FlashExecStart)
-                | Message::Root(RootMsg::RootExecStart)
-                | Message::Unroot(UnrootMsg::UnrootExecStart)
-                | Message::Sys(SysMsg::SysExecStart)
-                | Message::Adv(AdvMsg::AdvDetectArbExecStart)
-                | Message::FlashParts(
-                    FlashPartsMsg::FlashPartsScanStart | FlashPartsMsg::FlashPartsExecStart
-                )
-                | Message::DumpParts(
-                    DumpPartsMsg::DumpPartsScanStart
-                        | DumpPartsMsg::DumpPartsFolderChosen(_, Some(_))
-                )
-                | Message::DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(_, Some(_)))
-                | Message::FlashPhys(FlashPhysMsg::FlashPhysExecStart)
-                | Message::SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart)
-                | Message::Reboot(
-                    RebootMsg::RebootConfirm
-                        | RebootMsg::RebootTo(_)
-                        | RebootMsg::RebootEdlWithLoader(..)
-                )
-                | Message::Settings(SettingsMsg::SetQcomDriverMode(_))
-        ),
     }
 }
 
@@ -256,5 +573,96 @@ impl App {
                 Some((self.device.connection, self.device.serial.clone()));
         }
         Task::batch(tasks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::self_update_gate::blocks_message;
+    use super::*;
+
+    #[test]
+    fn device_gates_preserve_message_decisions() {
+        use Message::*;
+        use ltbox_device::driver::QcomDriverMode;
+
+        let mut app = App::default();
+        app.flash_parts.step = FlashPartsStep::Select;
+        app.adv_wizard.action = Some(AdvAction::DetectArb);
+        let parts = |folder| {
+            DumpParts(DumpPartsMsg::DumpPartsFolderChosen(
+                PickerOrigin::default(),
+                folder,
+            ))
+        };
+        let physical = |folder| {
+            DumpPhys(DumpPhysMsg::DumpPhysFolderChosen(
+                PickerOrigin::default(),
+                folder,
+            ))
+        };
+
+        // Decisions at 70110250: wait for a poll, block during a self-update.
+        for (message, defer, block) in [
+            (Noop, false, false),
+            (InstallSelfUpdate, true, false),
+            (PollDevice, false, true),
+            (InstallDrivers, true, true),
+            (Window(WindowMsg::WindowClose), false, false),
+            (Flash(FlashMsg::FlashExecStart), true, true),
+            (Flash(FlashMsg::FlashExecDone), false, false),
+            (Root(RootMsg::RootNext), false, true),
+            (
+                Root(RootMsg::RootKernelVersionProbeDone(None)),
+                false,
+                false,
+            ),
+            (Unroot(UnrootMsg::UnrootExecStart), true, true),
+            (Sys(SysMsg::SysExecStart), true, true),
+            (Adv(AdvMsg::AdvWizNext), true, true),
+            (Adv(AdvMsg::AdvImageInfoExecStart), false, true),
+            (Adv(AdvMsg::AdvDetectArbExecDone(Ok(()))), false, false),
+            (KonaBess(KonaBessMsg::KonaBessNext), true, true),
+            (KonaBess(KonaBessMsg::KonaBessCancelDone), false, false),
+            (FlashParts(FlashPartsMsg::FlashPartsNext), false, true),
+            (FlashParts(FlashPartsMsg::FlashPartsBack), true, true),
+            (FlashParts(FlashPartsMsg::FlashPartsClose), true, true),
+            (
+                FlashParts(FlashPartsMsg::FlashPartsScanDone(Default::default())),
+                false,
+                false,
+            ),
+            (
+                DumpParts(DumpPartsMsg::DumpPartsScanDone(Default::default())),
+                false,
+                false,
+            ),
+            (parts(None), false, true),
+            (parts(Some(String::new())), true, true),
+            (physical(None), false, true),
+            (physical(Some(String::new())), true, true),
+            (FlashPhys(FlashPhysMsg::FlashPhysExecStart), true, true),
+            (
+                SimpleFlash(SimpleFlashMsg::SimpleFlashExecStart),
+                true,
+                true,
+            ),
+            (Reboot(RebootMsg::RebootConfirm), true, true),
+            (Reboot(RebootMsg::RebootDone), false, false),
+            (DeviceChoice(DeviceChoiceMsg::Cancel), true, false),
+            (
+                Settings(SettingsMsg::SetQcomDriverMode(QcomDriverMode::Kernel)),
+                true,
+                true,
+            ),
+            (Settings(SettingsMsg::CleanupTempFiles), false, true),
+            (Settings(SettingsMsg::CleanupDone), false, false),
+        ] {
+            assert_eq!(
+                (defers_message(&app, &message), blocks_message(&message)),
+                (defer, block),
+                "{message:?}"
+            );
+        }
     }
 }
