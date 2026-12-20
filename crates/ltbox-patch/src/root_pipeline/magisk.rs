@@ -11,7 +11,7 @@ use ltbox_core::github::{GitHubClient, WorkflowArtifact};
 use ltbox_core::github_relay::download_to_file;
 use ltbox_core::{LtboxError, Result, live_tr, tr_args};
 
-use super::apk::{collect_apks_recursive, pick_preferred_apk_path};
+use super::apk::{apk_preference_score, collect_apks_recursive, pick_preferred_apk_path};
 use super::{
     RootProvider, download_nightly_artifact, nightly_artifact, provider_repo, resolve_nightly_run,
 };
@@ -86,7 +86,12 @@ fn stage_nightly_apk(
 ) -> Result<()> {
     let raw_apk;
     if staging.exists() {
-        fs::remove_dir_all(staging).ok();
+        fs::remove_dir_all(staging).map_err(|e| {
+            LtboxError::Patch(tr_args!(
+                "err_root_work_dir_failed",
+                error = format!("{}: {e}", staging.display())
+            ))
+        })?;
     }
     fs::create_dir_all(staging)?;
     {
@@ -94,13 +99,13 @@ fn stage_nightly_apk(
         let mut archive = zip::ZipArchive::new(f)
             .map_err(|e| LtboxError::Patch(format!("{repo}: nightly artifact not a zip: {e}")))?;
         // An APK is a ZIP with its manifest at the root; a bundle never has one.
-        raw_apk = archive.by_name("AndroidManifest.xml").is_ok();
-        // Stage only the `.apk` entries, each streamed under a per-entry size cap;
-        // `archive.extract` would write every entry unbounded (decompression
-        // bomb). `enclosed_name` rejects zip-slip paths.
+        raw_apk = archive.index_for_name("AndroidManifest.xml").is_some();
+        // Rank enclosed paths from the central directory before opening any
+        // payload. Keep directory names in the score for nested ABI builds.
+        let mut best = None;
         for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
+            let entry = archive
+                .by_index_data(i)
                 .map_err(|e| LtboxError::Patch(format!("{repo}: read nightly entry {i}: {e}")))?;
             if !entry.is_file() {
                 continue;
@@ -108,34 +113,37 @@ fn stage_nightly_apk(
             let Some(rel) = entry.enclosed_name() else {
                 continue;
             };
-            let is_apk = rel
+            if rel
                 .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
-            if !is_apk {
-                continue;
+                .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
+                && (repo != "topjohnwu/Magisk" || magisk_bundle_apk(&rel))
+            {
+                let score = apk_preference_score(&rel.to_string_lossy().to_lowercase());
+                // Equal scores go to the greatest ZIP path, so the pick does
+                // not depend on the archive's entry order.
+                if best.as_ref().is_none_or(|(previous, _, previous_rel)| {
+                    (score, &rel) > (*previous, previous_rel)
+                }) {
+                    best = Some((score, i, rel));
+                }
             }
-            let dst = staging.join(&rel);
-            if let Some(parent) = dst.parent() {
-                fs::create_dir_all(parent)?;
-            }
+        }
+        if let Some((_, i, rel)) = best {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| LtboxError::Patch(format!("{repo}: read nightly entry {i}: {e}")))?;
+            // Archive directory depth and names need never reach the filesystem.
             crate::zip_util::copy_capped(
                 &mut entry,
-                &dst,
+                &staging.join("manager.apk"),
                 crate::zip_util::MAX_ENTRY_BYTES,
                 rel.display(),
             )?;
         }
     }
 
-    // Walk the extracted artifact recursively — some providers nest
-    // their APK under `<artifact>/manager/`, `<arch>/`, or
-    // `app-release-arm64-v8a/`, which a flat `read_dir` would miss.
     let mut apk_candidates: Vec<PathBuf> = Vec::new();
     collect_apks_recursive(staging, &mut apk_candidates);
-    if repo == "topjohnwu/Magisk" {
-        apk_candidates.retain(|path| magisk_bundle_apk(path));
-    }
     let apk_src = match pick_preferred_apk_path(&apk_candidates) {
         Some(inner) => inner.clone(),
         None if raw_apk => outer_zip_path.to_path_buf(),
@@ -257,6 +265,26 @@ mod tests {
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    #[test]
+    fn nightly_extracts_only_the_preferred_member() {
+        let tmp = tempfile::tempdir().unwrap();
+        let artifact = tmp.path().join("bundle.zip");
+        let staging = tmp.path().join("arm64-debug-stage");
+        let dst = tmp.path().join("manager.apk");
+        write_zip(
+            &artifact,
+            &[
+                ("debug/app-debug.apk", b"debug"),
+                ("arm64-v8a/app-manager.APK", b"winner"),
+                ("release/app-release.apk", b"release"),
+                ("arm64/stub.apk", b"stub"),
+            ],
+        );
+        stage_nightly_apk("topjohnwu/Magisk", "sha", &artifact, &staging, &dst).unwrap();
+        assert_eq!(fs::read(dst).unwrap(), b"winner");
+        assert_eq!(fs::read_dir(staging).unwrap().count(), 0);
     }
 
     #[test]

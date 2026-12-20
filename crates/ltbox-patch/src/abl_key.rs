@@ -1,14 +1,11 @@
 //! Extraction of the AVB public key embedded in Qualcomm ABL images.
 
-use std::{collections::HashSet, io::Read, path::Path};
+use std::{collections::HashSet, path::Path};
 
-use ltbox_core::LtboxError;
-use lzma_rust2::LzmaReader;
+use ltbox_core::{LtboxError, tr_args};
 use sha1::{Digest, Sha1};
 
-use crate::abl_pe::{
-    self, MAX_DECOMPRESSED_SIZE, MAX_INPUT_SIZE, PeImage, TieBreak, read_u32_le, sign_extend,
-};
+use crate::abl_pe::{self, Decoder, MAX_INPUT_SIZE, PeImage, TieBreak, read_u32_le, sign_extend};
 
 const RSA_KEY_BITS: [u32; 3] = [2048, 4096, 8192];
 
@@ -34,7 +31,14 @@ pub fn extract_abl_avb_pubkey_sha1(path: &Path) -> Result<String, LtboxError> {
 }
 
 fn extract_from_bytes(raw: &[u8]) -> Result<String, LtboxError> {
-    let pe = load_linuxloader(raw)
+    let pe = abl_pe::load_linuxloader(raw, Decoder::LzmaRust, TieBreak::Last)
+        .map_err(|error| {
+            LtboxError::Avb(tr_args!(
+                "err_root_image_inspect_failed",
+                image = "ABL",
+                error = error
+            ))
+        })?
         .ok_or_else(|| LtboxError::Avb("ABL LinuxLoader EFI not found".to_string()))?;
     let mut keys = find_key_blobs(&pe);
     let highest = keys
@@ -62,28 +66,9 @@ fn read_u32_be(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_be_bytes(bytes))
 }
 
-fn decode_complete_stream(candidate: &[u8]) -> Option<Vec<u8>> {
-    let mut reader =
-        LzmaReader::new_mem_limit(candidate, (MAX_DECOMPRESSED_SIZE / 1024) as u32, None).ok()?;
-    let mut decoded = Vec::new();
-    reader
-        .by_ref()
-        .take((MAX_DECOMPRESSED_SIZE + 1) as u64)
-        .read_to_end(&mut decoded)
-        .ok()?;
-    (64..=MAX_DECOMPRESSED_SIZE)
-        .contains(&decoded.len())
-        .then_some(decoded)
-}
-
 #[cfg(test)]
 fn lzma_decode(stream: &[u8]) -> Option<Vec<u8>> {
-    abl_pe::lzma_decode(stream, decode_complete_stream)
-}
-
-fn load_linuxloader(raw: &[u8]) -> Option<PeImage> {
-    // The last of several equally large PEs wins (`Iterator::max_by_key`).
-    abl_pe::load_linuxloader(raw, decode_complete_stream, TieBreak::Last)
+    abl_pe::lzma_decode(stream, Decoder::LzmaRust)
 }
 
 fn bit_length_be(value: &[u8]) -> usize {

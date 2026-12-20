@@ -4,7 +4,7 @@
 //! The two callers decompress LZMA with different libraries and break
 //! candidate ties differently; both differences are explicit parameters here.
 
-use std::{collections::HashSet, ops::Range};
+use std::{io::Read, ops::Range};
 
 pub(super) const LZMA_OFFSET: usize = 0x1078;
 pub(super) const MAX_DECOMPRESSED_SIZE: usize = 64 * 1024 * 1024;
@@ -94,9 +94,23 @@ impl PeCandidate {
     }
 }
 
-/// Decodes one complete LZMA-alone stream (already length-checked by
-/// `lzma_decode`); each caller supplies its own decoder and validation.
-pub(super) type LzmaStreamDecoder = fn(&[u8]) -> Option<Vec<u8>>;
+#[derive(Clone, Copy)]
+pub(super) enum Decoder {
+    LibLzma,
+    LzmaRust,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(super) enum AblScanError {
+    #[error("ABL input exceeds {MAX_INPUT_SIZE} bytes")]
+    Input,
+    #[error("ABL LZMA scan exceeds {MAX_LZMA_STARTS} candidate offsets")]
+    Starts,
+    #[error("ABL LZMA output reached the {MAX_DECODED_BYTES}-byte scan limit")]
+    Bytes,
+    #[error("ABL scan exceeds {MAX_PE_LAYERS} PE layers")]
+    Layers,
+}
 
 /// Which of several equally large PE candidates wins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,66 +141,79 @@ pub(super) fn sign_extend(value: u32, bits: u32) -> i64 {
     ((i64::from(value)) << shift) >> shift
 }
 
-/// Try the stream as-is, then with an unknown-size header spliced in, handing
-/// each well-formed attempt to `decode`.
-pub(super) fn lzma_decode(stream: &[u8], decode: LzmaStreamDecoder) -> Option<Vec<u8>> {
-    if stream.is_empty() || stream.len() > MAX_INPUT_SIZE {
-        return None;
-    }
+const MAX_LZMA_STARTS: usize = 256;
+const MAX_DECODED_BYTES: usize = 2 * MAX_DECOMPRESSED_SIZE;
+const MAX_PE_LAYERS: usize = 16;
 
-    let mut spliced = Vec::new();
-    let mut attempts = vec![stream];
-    if stream.len() >= 5 && stream.first() == Some(&0x5d) {
-        spliced.reserve(stream.len().checked_add(8)?);
-        spliced.extend_from_slice(stream.get(..5)?);
-        spliced.extend_from_slice(&[0xff; 8]);
-        spliced.extend_from_slice(stream.get(5..)?);
-        attempts.push(&spliced);
-    }
-
-    for candidate in attempts {
-        if candidate.len() < 13 {
-            continue;
-        }
-        let declared_size = read_u64_le(candidate, 5)?;
-        if declared_size != u64::MAX && declared_size > MAX_DECOMPRESSED_SIZE as u64 {
-            continue;
-        }
-
-        if let Some(decoded) = decode(candidate) {
-            return Some(decoded);
-        }
-    }
-    None
+#[cfg(test)]
+pub(super) fn lzma_decode(stream: &[u8], decoder: Decoder) -> Option<Vec<u8>> {
+    let mut remaining = MAX_DECODED_BYTES;
+    decode_layer(stream, decoder, &mut remaining).unwrap()
 }
 
-/// One decompressed LZMA payload that contains at least one PE.
-struct Layer {
-    data: Vec<u8>,
-    candidates: Vec<PeCandidate>,
+fn decode_layer(
+    stream: &[u8],
+    decoder: Decoder,
+    remaining: &mut usize,
+) -> Result<Option<Vec<u8>>, AblScanError> {
+    if stream.len() > MAX_INPUT_SIZE {
+        return Err(AblScanError::Input);
+    }
+    if let Some(size) = read_u64_le(stream, 5)
+        && (size == u64::MAX || size <= MAX_DECOMPRESSED_SIZE as u64)
+        && let Some(data) = attempt(stream, decoder, remaining)?
+    {
+        return Ok(Some(data));
+    }
+    let Some((properties, payload)) = stream.split_at_checked(5) else {
+        return Ok(None);
+    };
+    if properties.first() != Some(&0x5d) {
+        return Ok(None);
+    }
+    let mut header = [0xff; 13];
+    header[..5].copy_from_slice(properties);
+    attempt(header.as_slice().chain(payload), decoder, remaining)
 }
 
-fn decompressed_layers(raw: &[u8], decode: LzmaStreamDecoder) -> Vec<Layer> {
-    let mut starts = Vec::new();
-    if raw.len() > LZMA_OFFSET {
-        starts.push(LZMA_OFFSET);
-    }
-    for (offset, window) in raw.windows(3).enumerate() {
-        if window == [0x5d, 0, 0] {
-            starts.push(offset);
+fn attempt(
+    input: impl std::io::BufRead,
+    decoder: Decoder,
+    remaining: &mut usize,
+) -> Result<Option<Vec<u8>>, AblScanError> {
+    let limit = (*remaining).min(MAX_DECOMPRESSED_SIZE + 1) as u64;
+    let mut data = Vec::new();
+    // Account for partial output before checking the stream ending or size.
+    let (result, produced) = match decoder {
+        Decoder::LibLzma => {
+            let Ok(stream) =
+                liblzma::stream::Stream::new_lzma_decoder(MAX_DECOMPRESSED_SIZE as u64)
+            else {
+                return Ok(None);
+            };
+            let mut reader = liblzma::bufread::XzDecoder::new_stream(input, stream);
+            let result = reader.by_ref().take(limit).read_to_end(&mut data);
+            // liblzma may emit bytes in the same call that reports corruption.
+            (result, reader.total_out() as usize)
         }
+        Decoder::LzmaRust => {
+            let Ok(reader) = lzma_rust2::LzmaReader::new_mem_limit(
+                input,
+                (MAX_DECOMPRESSED_SIZE / 1024) as u32,
+                None,
+            ) else {
+                return Ok(None);
+            };
+            let result = reader.take(limit).read_to_end(&mut data);
+            (result, data.len())
+        }
+    };
+    *remaining = remaining.checked_sub(produced).ok_or(AblScanError::Bytes)?;
+    // At the aggregate boundary take() can hide a truncated stream.
+    if *remaining == 0 {
+        return Err(AblScanError::Bytes);
     }
-
-    let mut seen = HashSet::new();
-    starts
-        .into_iter()
-        .filter(|start| seen.insert(*start))
-        .filter_map(|start| lzma_decode(raw.get(start..)?, decode))
-        .filter_map(|data| {
-            let candidates = find_pe_candidates(&data);
-            (!candidates.is_empty()).then_some(Layer { data, candidates })
-        })
-        .collect()
+    Ok((result.is_ok() && (64..=MAX_DECOMPRESSED_SIZE).contains(&data.len())).then_some(data))
 }
 
 /// Locate PE images in `data` without copying them, stopping after
@@ -333,39 +360,58 @@ pub(super) fn find_pe_candidates(data: &[u8]) -> Vec<PeCandidate> {
 /// callers differ here for parity with their original detectors.
 pub(super) fn load_linuxloader(
     raw: &[u8],
-    decode: LzmaStreamDecoder,
+    decoder: Decoder,
     tie: TieBreak,
-) -> Option<PeImage> {
-    fn consider<'a>(
-        best: &mut Option<(&'a [u8], &'a PeCandidate)>,
-        data: &'a [u8],
-        candidates: &'a [PeCandidate],
-        tie: TieBreak,
-    ) {
-        for candidate in candidates {
-            let wins = best.is_none_or(|(_, current)| match tie {
-                TieBreak::First => candidate.len() > current.len(),
-                TieBreak::Last => candidate.len() >= current.len(),
-            });
-            if wins {
-                *best = Some((data, candidate));
+) -> Result<Option<PeImage>, AblScanError> {
+    fn largest(data: &[u8], tie: TieBreak) -> Option<PeCandidate> {
+        let mut candidates = find_pe_candidates(data);
+        // max_by_key returns the last maximum.
+        if tie == TieBreak::First {
+            candidates.reverse();
+        }
+        candidates.into_iter().max_by_key(PeCandidate::len)
+    }
+
+    if raw.starts_with(b"MZ") {
+        return Ok(largest(raw, tie).and_then(|candidate| candidate.to_image(raw)));
+    }
+    if raw.len() > MAX_INPUT_SIZE {
+        return Err(AblScanError::Input);
+    }
+    // Reject dense markers before invoking either decoder. Keep the fixed
+    // offset first and skip its duplicate to preserve tie ordering.
+    let mut starts = Vec::new();
+    if raw.len() > LZMA_OFFSET {
+        starts.push(LZMA_OFFSET);
+    }
+    for (offset, window) in raw.windows(3).enumerate() {
+        if window == [0x5d, 0, 0] && offset != LZMA_OFFSET {
+            if starts.len() >= MAX_LZMA_STARTS {
+                return Err(AblScanError::Starts);
             }
+            starts.push(offset);
         }
     }
 
-    let mut best = None;
-    let direct;
-    let layers;
-    if raw.starts_with(b"MZ") {
-        direct = find_pe_candidates(raw);
-        consider(&mut best, raw, &direct, tie);
-    } else {
-        layers = decompressed_layers(raw, decode);
-        for layer in &layers {
-            consider(&mut best, &layer.data, &layer.candidates, tie);
+    let mut bytes = MAX_DECODED_BYTES;
+    let mut layers = MAX_PE_LAYERS;
+    let mut best: Option<(Vec<u8>, PeCandidate)> = None;
+    for start in starts {
+        let Some(data) = decode_layer(&raw[start..], decoder, &mut bytes)? else {
+            continue;
+        };
+        let Some(candidate) = largest(&data, tie) else {
+            continue;
+        };
+        layers = layers.checked_sub(1).ok_or(AblScanError::Layers)?;
+        if best.as_ref().is_none_or(|(_, current)| match tie {
+            TieBreak::First => candidate.len() > current.len(),
+            TieBreak::Last => candidate.len() >= current.len(),
+        }) {
+            best = Some((data, candidate));
         }
     }
-    best.and_then(|(data, candidate)| candidate.to_image(data))
+    Ok(best.and_then(|(data, candidate)| candidate.to_image(&data)))
 }
 
 #[cfg(test)]
@@ -393,8 +439,64 @@ mod tests {
         b
     }
 
-    fn no_decoder(_: &[u8]) -> Option<Vec<u8>> {
-        None
+    #[test]
+    fn dense_markers_fail_before_decoding() {
+        let raw = [0x5d, 0, 0].repeat(1 << 20);
+        assert_eq!(
+            load_linuxloader(&raw, Decoder::LibLzma, TieBreak::First).unwrap_err(),
+            AblScanError::Starts
+        );
+    }
+
+    fn compress(data: &[u8]) -> Vec<u8> {
+        use lzma_rust2::{LzmaOptions, LzmaWriter};
+        use std::io::Write;
+        let mut writer =
+            LzmaWriter::new_use_header(Vec::new(), &LzmaOptions::default(), None).unwrap();
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap()
+    }
+
+    #[test]
+    fn rejected_attempts_consume_the_shared_budget() {
+        let stream = compress(&[7; 4096]);
+        for decoder in [Decoder::LibLzma, Decoder::LzmaRust] {
+            let mut remaining = 5000;
+            assert!(
+                attempt(&stream[..stream.len() - 1], decoder, &mut remaining)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(remaining < 4096);
+            assert_eq!(
+                attempt(stream.as_slice(), decoder, &mut remaining),
+                Err(AblScanError::Bytes)
+            );
+            assert_eq!(remaining, 0);
+        }
+    }
+
+    #[test]
+    fn layer_limit_discards_prior_winner() {
+        let stream = compress(&block(BLOCK as u32));
+        assert!(
+            load_linuxloader(
+                &stream.repeat(MAX_PE_LAYERS),
+                Decoder::LibLzma,
+                TieBreak::First
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(
+            load_linuxloader(
+                &stream.repeat(MAX_PE_LAYERS + 1),
+                Decoder::LibLzma,
+                TieBreak::First
+            )
+            .unwrap_err(),
+            AblScanError::Layers
+        );
     }
 
     #[test]
@@ -416,7 +518,9 @@ mod tests {
             assert_eq!(candidate.sections.len(), 1);
         }
 
-        let image = load_linuxloader(&data, no_decoder, TieBreak::First).unwrap();
+        let image = load_linuxloader(&data, Decoder::LibLzma, TieBreak::First)
+            .unwrap()
+            .unwrap();
         assert_eq!(image.data.len(), 0x1_0000);
         assert_eq!(&image.data[..2], b"MZ");
     }
@@ -429,8 +533,12 @@ mod tests {
             b[0xff] = marker;
             data.extend_from_slice(&b);
         }
-        let first = load_linuxloader(&data, no_decoder, TieBreak::First).unwrap();
-        let last = load_linuxloader(&data, no_decoder, TieBreak::Last).unwrap();
+        let first = load_linuxloader(&data, Decoder::LibLzma, TieBreak::First)
+            .unwrap()
+            .unwrap();
+        let last = load_linuxloader(&data, Decoder::LibLzma, TieBreak::Last)
+            .unwrap()
+            .unwrap();
         assert_eq!(first.data[0xff], 1);
         assert_eq!(last.data[0xff], 3);
     }

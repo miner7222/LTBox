@@ -1,7 +1,6 @@
 //! Static efisp loader detection, ported from check_efisp_load.py.
-use liblzma::stream::{Action, Status, Stream};
 
-use crate::abl_pe::{self, MAX_DECOMPRESSED_SIZE, PeImage, TieBreak, read_u32_le, sign_extend};
+use crate::abl_pe::{self, Decoder, PeImage, TieBreak, read_u32_le, sign_extend};
 
 const LOAD: &[u8] = b"Loading GBL app";
 const START: &[u8] = b"Starting GBL app";
@@ -25,46 +24,14 @@ pub fn detect(data: &[u8]) -> EfispLoad {
 }
 #[cfg(test)]
 fn lzma_decode(stream: &[u8]) -> Option<Vec<u8>> {
-    abl_pe::lzma_decode(stream, decode_complete_stream)
-}
-
-/// Use the same decoder family as Python. A declared output length alone is
-/// insufficient: malformed range-coder endings must not yield a usable ABL.
-fn decode_complete_stream(candidate: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = Stream::new_lzma_decoder(MAX_DECOMPRESSED_SIZE as u64).ok()?;
-    let mut decoded = Vec::new();
-    let mut buffer = [0; 16 * 1024];
-    loop {
-        let before = (decoder.total_in(), decoder.total_out());
-        let input_offset = usize::try_from(before.0).ok()?;
-        let remaining = (MAX_DECOMPRESSED_SIZE + 1).checked_sub(decoded.len())?;
-        if remaining == 0 {
-            return None;
-        }
-        let limit = remaining.min(buffer.len());
-        let status = decoder
-            .process(
-                candidate.get(input_offset..)?,
-                &mut buffer[..limit],
-                Action::Run,
-            )
-            .ok()?;
-        let written = usize::try_from(decoder.total_out() - before.1).ok()?;
-        decoded.extend_from_slice(&buffer[..written]);
-        if status == Status::StreamEnd {
-            return (64..=MAX_DECOMPRESSED_SIZE)
-                .contains(&decoded.len())
-                .then_some(decoded);
-        }
-        if before == (decoder.total_in(), decoder.total_out()) {
-            return None;
-        }
-    }
+    abl_pe::lzma_decode(stream, Decoder::LibLzma)
 }
 
 fn load_linuxloader(raw: &[u8]) -> Option<PeImage> {
-    // The first of several equally large PEs wins, unlike `abl_key`.
-    abl_pe::load_linuxloader(raw, decode_complete_stream, TieBreak::First)
+    // A scan limit leaves the chain unverified, so detect returns Undetermined.
+    abl_pe::load_linuxloader(raw, Decoder::LibLzma, TieBreak::First)
+        .ok()
+        .flatten()
 }
 
 fn string_rvas(pe: &PeImage, needle: &[u8]) -> Vec<i64> {
