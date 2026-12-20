@@ -257,10 +257,10 @@ impl FastbootDevice {
 
         let deadline = std::time::Instant::now() + COMMAND_DEADLINE;
         loop {
-            check_deadline(deadline, cmd)?;
+            check_deadline(deadline, cmd, &mut self.poisoned)?;
             let data = self.bulk_read()?;
 
-            match classify_packet(&data)? {
+            match classify_packet_poisoning(&data, &mut self.poisoned)? {
                 Packet::Okay(payload) | Packet::Data(payload) => return Ok(payload.to_string()),
                 Packet::Fail(payload) => {
                     return Err(FastbootError::CommandFailed(payload.to_string()));
@@ -277,9 +277,9 @@ impl FastbootDevice {
         let mut lines = Vec::new();
         let deadline = std::time::Instant::now() + COMMAND_DEADLINE;
         loop {
-            check_deadline(deadline, cmd)?;
+            check_deadline(deadline, cmd, &mut self.poisoned)?;
             let data = self.bulk_read()?;
-            match classify_packet(&data)? {
+            match classify_packet_poisoning(&data, &mut self.poisoned)? {
                 Packet::Info(payload) => lines.push(payload.to_string()),
                 Packet::Text(_) => continue,
                 Packet::Okay(_) | Packet::Data(_) => break,
@@ -317,15 +317,22 @@ impl FastbootDevice {
         let mut vars = FastbootVars::default();
         // Best-effort: a transient failure here must not discard the
         // getvar:all fields (an Err would blank the whole poll).
+        // A poisoned handle (deadline, framing error) must not be queried
+        // further and its partial result must not read as a poll: stop with
+        // the error at the first step that poisons it.
         if let Ok(slot) = self.get_slot_suffix() {
             vars.current_slot = slot;
         }
+        ensure_transport_ready(self.poisoned)?;
         if let Ok(sn) = self.getvar("serialno")
             && !sn.is_empty()
         {
             vars.serialno = Some(sn);
         }
-        if let Ok(lines) = self.command_all("getvar:all") {
+        ensure_transport_ready(self.poisoned)?;
+        let all = self.command_all("getvar:all");
+        ensure_transport_ready(self.poisoned)?;
+        if let Ok(lines) = all {
             vars.getvar_all_ok = true;
             for line in &lines {
                 apply_getvar_all_line(&mut vars, line);
@@ -344,6 +351,7 @@ impl FastbootDevice {
         if let Ok(p) = self.get_model() {
             vars.product = p;
         }
+        ensure_transport_ready(self.poisoned)?;
         Ok(vars)
     }
 
@@ -371,17 +379,15 @@ impl FastbootDevice {
         // would open a download phase this caller never serves.
         let deadline = std::time::Instant::now() + COMMAND_DEADLINE;
         loop {
-            check_deadline(deadline, &cmd)?;
+            check_deadline(deadline, &cmd, &mut self.poisoned)?;
             let data = self.bulk_read()?;
-            match classify_packet(&data)? {
+            match classify_packet_poisoning(&data, &mut self.poisoned)? {
                 Packet::Okay(payload) => return Ok(payload.to_string()),
                 Packet::Fail(payload) => {
                     return Err(FastbootError::CommandFailed(payload.to_string()));
                 }
                 Packet::Data(payload) => {
-                    return Err(FastbootError::CommandFailed(format!(
-                        "unexpected DATA response: {payload}"
-                    )));
+                    return Err(unexpected_oem_data(payload, &mut self.poisoned));
                 }
                 Packet::Info(_) | Packet::Text(_) => continue,
             }
@@ -445,10 +451,24 @@ fn classify_packet(data: &[u8]) -> Result<Packet<'_>> {
     }
 }
 
+/// [`classify_packet`] for a live handle: a short or unknown-status frame means
+/// the reply stream is out of step, so the handle is poisoned and a late
+/// OKAY can never answer the next command.
+fn classify_packet_poisoning<'a>(data: &'a [u8], poisoned: &mut bool) -> Result<Packet<'a>> {
+    classify_packet(data).inspect_err(|_| *poisoned = true)
+}
+
+/// An `oem` command answered with DATA: the device opened a download phase this
+/// caller never serves, so the stream is out of step and the handle is poisoned.
+fn unexpected_oem_data(payload: &str, poisoned: &mut bool) -> FastbootError {
+    *poisoned = true;
+    FastbootError::CommandFailed(format!("unexpected DATA response: {payload}"))
+}
+
 fn ensure_transport_ready(poisoned: bool) -> Result<()> {
     if poisoned {
         return Err(FastbootError::Usb(
-            "fastboot transport timed out earlier; reopen the device".into(),
+            "fastboot transport lost sync earlier (timeout or bad reply); reopen the device".into(),
         ));
     }
     Ok(())
@@ -468,8 +488,10 @@ fn transfer_error(error: nusb::transfer::TransferError, poisoned: &mut bool) -> 
 }
 
 /// A bootloader streaming INFO lines forever must not hold the caller.
-fn check_deadline(deadline: std::time::Instant, cmd: &str) -> Result<()> {
+/// A missed deadline poisons the handle: the command's reply is still owed.
+fn check_deadline(deadline: std::time::Instant, cmd: &str, poisoned: &mut bool) -> Result<()> {
     if std::time::Instant::now() >= deadline {
+        *poisoned = true;
         return Err(FastbootError::CommandFailed(format!(
             "{cmd}: no OKAY/FAIL within {} s",
             COMMAND_DEADLINE.as_secs()
@@ -855,8 +877,43 @@ mod tests {
         assert!(poisoned);
         assert!(
             matches!(ensure_transport_ready(poisoned), Err(FastbootError::Usb(message))
-            if message == "fastboot transport timed out earlier; reopen the device")
+            if message == "fastboot transport lost sync earlier (timeout or bad reply); reopen the device")
         );
+    }
+
+    #[test]
+    fn command_deadline_poisons_transport() {
+        let mut poisoned = false;
+        let future = std::time::Instant::now() + Duration::from_secs(60);
+        assert!(check_deadline(future, "getvar:all", &mut poisoned).is_ok());
+        assert!(!poisoned);
+        let past = std::time::Instant::now() - Duration::from_secs(1);
+        assert!(check_deadline(past, "getvar:all", &mut poisoned).is_err());
+        assert!(poisoned);
+        assert!(ensure_transport_ready(poisoned).is_err());
+    }
+
+    #[test]
+    fn unexpected_oem_data_poisons_transport() {
+        let mut poisoned = false;
+        let err = unexpected_oem_data("00001000", &mut poisoned);
+        assert!(poisoned);
+        assert!(matches!(err, FastbootError::CommandFailed(m) if m.contains("unexpected DATA")));
+    }
+
+    #[test]
+    fn framing_errors_poison_transport_but_valid_frames_do_not() {
+        let mut poisoned = false;
+        assert!(classify_packet_poisoning(b"OKAYx", &mut poisoned).is_ok());
+        assert!(classify_packet_poisoning(b"FAILno", &mut poisoned).is_ok());
+        assert!(classify_packet_poisoning(b"DATA0001", &mut poisoned).is_ok());
+        assert!(!poisoned);
+        assert!(classify_packet_poisoning(b"WHAT", &mut poisoned).is_err());
+        assert!(poisoned);
+
+        let mut poisoned = false;
+        assert!(classify_packet_poisoning(b"OK", &mut poisoned).is_err());
+        assert!(poisoned);
     }
 
     #[test]

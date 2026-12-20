@@ -74,12 +74,17 @@ pub(crate) fn detect_arb_run(
     if rollback_query_uses_fastboot(conn, &device_model) {
         let mut bridge = AbortGuard::new(None::<FastbootDevice>, |device| {
             if conn != ConnectionStatus::Fastboot {
-                if let Some(dev) = device {
+                let rebooted = device.as_mut().is_some_and(|dev| {
                     ltbox_core::live!("[ARB] {i_reboot_system}");
-                    if let Err(e) = dev.reboot() {
-                        live_tr!("ARB", "live_fastboot_reboot_failed", error = e.to_string());
-                    }
-                } else {
+                    dev.reboot()
+                        .inspect_err(|e| {
+                            live_tr!("ARB", "live_fastboot_reboot_failed", error = e.to_string());
+                        })
+                        .is_ok()
+                });
+                if !rebooted {
+                    // No handle, or a poisoned one: reboot through a fresh handle.
+                    drop(device.take());
                     crate::workers::flash::reboot_fastboot_to_system_after_pre_edl_abort(false);
                 }
             }
