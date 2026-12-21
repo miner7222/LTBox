@@ -10,19 +10,6 @@ pub(crate) const PICKER_BODY_PADDING: iced::Padding = iced::Padding {
 };
 
 impl App {
-    /// Width available to picker text after the navigation rail and step padding.
-    pub(crate) fn picker_text_width(&self, actions: usize) -> f32 {
-        let sidebar = if self.window_size_class() == WindowSizeClass::Expanded {
-            SIDEBAR_EXPANDED_WIDTH
-        } else {
-            SIDEBAR_RAIL_WIDTH
-        };
-        let content_width = self.window_size.0 - sidebar;
-        let main_width =
-            content_width.min(WIZARD_LIST_MAX_WIDTH) - 2.0 * WIZARD_STEP_HORIZONTAL_PADDING;
-        (main_width - 80.0 - actions as f32 * 90.0).max(60.0)
-    }
-
     pub(crate) fn wizard_picker_row(
         &self,
         path: Option<&str>,
@@ -31,12 +18,7 @@ impl App {
         clear: Option<Message>,
     ) -> Element<'static, Message> {
         let mut controls = row![
-            picker_path_field(
-                path,
-                self.t(kind.placeholder_key()).to_string(),
-                false,
-                self.picker_text_width(if clear.is_some() { 2 } else { 1 })
-            ),
+            picker_path_field(path, self.t(kind.placeholder_key()).to_string(), false,),
             picker_action_button(self.t("btn_pick").to_string(), select, true),
         ]
         .spacing(8)
@@ -175,12 +157,16 @@ impl App {
                 .width(Length::Fill);
                 if !parent.is_empty() {
                     lines = lines.push(
-                        text(elide_path_middle(&parent, width))
-                            .font(theme::mono_font())
-                            .size(theme::text_size::LABEL_SMALL)
-                            .style(muted_style)
-                            .width(Length::Fill)
-                            .wrapping(iced::widget::text::Wrapping::None),
+                        text(elide_path_middle_at(
+                            &parent,
+                            width,
+                            theme::text_size::LABEL_SMALL,
+                        ))
+                        .font(theme::mono_font())
+                        .size(theme::text_size::LABEL_SMALL)
+                        .style(muted_style)
+                        .width(Length::Fill)
+                        .wrapping(iced::widget::text::Wrapping::None),
                     );
                 }
                 container(lines)
@@ -550,15 +536,19 @@ fn recent_row_chip(label: String, tone: RecentChipTone) -> Element<'static, Mess
 /// dropped in favour of a longer piece of the name itself.
 const ELIDE_MIN_COMPONENT_UNITS: usize = 12;
 
-/// Shorten a path to `width` by whole components. The root and the last two
-/// components survive when they fit, then the root and the last component;
-/// parents collapse into a single ellipsis. Only a last component that cannot
-/// fit alone is cut, in its middle, so its head and tail both remain.
+/// Shorten a path set in the monospace face at `BODY_SMALL` to `width`.
 pub(crate) fn elide_path_middle(path: &str, width: f32) -> String {
+    elide_path_middle_at(path, width, theme::text_size::BODY_SMALL)
+}
+
+/// Shorten a path set in the monospace face at `size` to `width` by whole
+/// components. The root stays, and as many trailing components as fit stay
+/// beside it; the parents dropped between them collapse into one ellipsis.
+/// Only a last component that cannot fit alone is cut, in its middle, so its
+/// head and tail both remain.
+pub(crate) fn elide_path_middle_at(path: &str, width: f32, size: f32) -> String {
     // Monospace Latin glyphs occupy roughly 0.6em; CJK glyphs occupy one em.
-    let budget = (width / (theme::text_size::BODY_SMALL * 0.62))
-        .floor()
-        .max(1.0) as usize;
+    let budget = (width / (size * 0.62)).floor().max(1.0) as usize;
     let chars: Vec<char> = path.chars().collect();
     let units = |c: char| if c as u32 >= 0x1100 { 2usize } else { 1usize };
     let measure = |part: &[char]| part.iter().map(|c| units(*c)).sum::<usize>();
@@ -595,10 +585,14 @@ pub(crate) fn elide_path_middle(path: &str, width: f32) -> String {
         .iter()
         .rposition(|c| is_sep(*c))
         .map_or(0, |index| index + 1);
-    let prev_start = rest[..last_start.saturating_sub(1)]
+    // Where each component after the first begins, outermost first, so the
+    // first start that fits keeps the most trailing components.
+    let starts: Vec<usize> = rest[..body_end]
         .iter()
-        .rposition(|c| is_sep(*c))
-        .map_or(0, |index| index + 1);
+        .enumerate()
+        .filter(|(_, c)| is_sep(**c))
+        .map(|(index, _)| index + 1)
+        .collect();
     let last = &rest[last_start..];
 
     // `parents_sep` is the separator that follows the ellipsis standing in for
@@ -616,22 +610,26 @@ pub(crate) fn elide_path_middle(path: &str, width: f32) -> String {
         shown.extend(tail.iter());
         Some(shown)
     };
-    if last_start > 0 {
-        if prev_start > 0
-            && let Some(shown) = join(prefix, Some(rest[prev_start - 1]), &rest[prev_start..])
-        {
-            return shown;
-        }
-        let sep = rest[last_start - 1];
-        if let Some(shown) = join(prefix, Some(sep), last) {
-            return shown;
-        }
-        // A root wider than the budget (long UNC names) is the first thing to go.
-        if !prefix.is_empty()
-            && let Some(shown) = join(&[], Some(sep), last)
-        {
-            return shown;
-        }
+    let keep_trailing = |prefix: &[char]| {
+        starts
+            .iter()
+            .find_map(|&start| join(prefix, Some(rest[start - 1]), &rest[start..]))
+    };
+    if let Some(shown) = keep_trailing(prefix) {
+        return shown;
+    }
+    // A root wider than the budget (long UNC names) is the first thing to go,
+    // and with it gone every component after it is a candidate, the first too.
+    if let Some(&root_sep) = prefix.last().filter(|c| is_sep(**c))
+        && body_end > 0
+        && let Some(shown) = join(&[], Some(root_sep), rest)
+    {
+        return shown;
+    }
+    if !prefix.is_empty()
+        && let Some(shown) = keep_trailing(&[])
+    {
+        return shown;
     }
 
     // The last component alone is too wide: keep its head and its tail.
@@ -666,34 +664,42 @@ pub(crate) fn picker_path_field(
     value: Option<&str>,
     placeholder: String,
     filled_background: bool,
-    width: f32,
 ) -> Element<'static, Message> {
+    let value = value.map(str::to_string);
     let selected = value.is_some();
-    let shown = value
-        .map(|path| elide_path_middle(path, width))
-        .unwrap_or(placeholder);
-    let path = text(shown)
-        .size(if selected {
-            theme::text_size::BODY_SMALL
-        } else {
-            theme::text_size::BODY_MEDIUM
-        })
-        .font_maybe(selected.then_some(theme::mono_font()))
-        .width(Length::Fill)
-        .align_x(iced::alignment::Horizontal::Left)
-        .wrapping(iced::widget::text::Wrapping::None)
-        .style(move |t: &Theme| iced::widget::text::Style {
-            color: Some(if selected {
-                pal_of(t).on_surface
+    // Elide against the width the field actually gets, not an estimate.
+    let path = iced::widget::responsive(move |size| {
+        let shown = value
+            .as_deref()
+            .map(|path| elide_path_middle(path, size.width))
+            .unwrap_or_else(|| placeholder.clone());
+        let label = text(shown)
+            .size(if selected {
+                theme::text_size::BODY_SMALL
             } else {
-                pal_of(t).on_surface_variant
-            }),
-        });
+                theme::text_size::BODY_MEDIUM
+            })
+            .font_maybe(selected.then_some(theme::mono_font()))
+            .width(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Left)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |t: &Theme| iced::widget::text::Style {
+                color: Some(if selected {
+                    pal_of(t).on_surface
+                } else {
+                    pal_of(t).on_surface_variant
+                }),
+            });
+        container(label)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(iced::alignment::Vertical::Center)
+            .into()
+    });
     container(path)
         .width(Length::Fill)
         .height(Length::Fixed(PICKER_PATH_HEIGHT))
         .padding([0, 12])
-        .align_y(iced::alignment::Vertical::Center)
         .clip(true)
         .style(move |t: &Theme| container::Style {
             background: filled_background.then_some(pal_of(t).background.into()),
@@ -830,7 +836,29 @@ mod picker_path_tests {
         assert_eq!(elide_path_middle(path, 180.0), r"D:\…\image");
         assert_eq!(
             elide_path_middle("/Users/ltbox/Firmware/build/image", 200.0),
-            "/…/build/image"
+            "/…/Firmware/build/image"
+        );
+    }
+
+    #[test]
+    fn spare_width_keeps_every_trailing_component_that_fits() {
+        let path = r"D:\Firmware\TB322FC\ZUI_17.0.10.308_ST_250115\image\vendor_boot.img";
+        // 60 units: the four trailing components fill the field exactly.
+        let shown = elide_path_middle(path, 450.0);
+        assert_eq!(budget(450.0), 60);
+        assert_eq!(
+            shown,
+            r"D:\…\TB322FC\ZUI_17.0.10.308_ST_250115\image\vendor_boot.img"
+        );
+        // One unit less drops the outermost of them, never one in the middle.
+        assert_eq!(
+            elide_path_middle(path, 440.0),
+            r"D:\…\ZUI_17.0.10.308_ST_250115\image\vendor_boot.img"
+        );
+        // A smaller face fits more of the same path into the same width.
+        assert_eq!(
+            super::elide_path_middle_at(path, 440.0, crate::theme::text_size::LABEL_SMALL),
+            r"D:\…\TB322FC\ZUI_17.0.10.308_ST_250115\image\vendor_boot.img"
         );
     }
 
@@ -864,6 +892,9 @@ mod picker_path_tests {
             elide_path_middle(r"\\server\share\firmware\longbuild\image", 230.0)
                 .starts_with(r"\\server\share\")
         );
+        // An oversized root goes first; the folder right after it may stay.
+        assert_eq!(budget(45.0), 6);
+        assert_eq!(elide_path_middle(r"\\longserver\share\a\b", 45.0), r"…\a\b");
         let result = elide_path_middle("D:/펌웨어/아주긴폴더이름/이미지.img", 120.0);
         assert!(result.starts_with("D:/"));
         assert!(result.ends_with(".img"));
