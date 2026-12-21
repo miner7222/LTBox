@@ -605,18 +605,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64,  runner: macos-26,       target: aarch64-apple-darwin }
-          - { arch: x86_64, runner: macos-26-intel, target: x86_64-apple-darwin }
+          - { arch: arm64,  runner: macos-26 }
+          - { arch: x86_64, runner: macos-26-intel }
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Rust (toolchain pinned by rust-toolchain.toml)
         # rustup is preinstalled on the macOS runner; `rustup show` triggers the
-        # toml-driven 1.100.1 install. `rustup target add` is a no-op for the
-        # host arch but keeps the step identical across both legs.
-        run: |
-          rustup show
-          rustup target add ${{ matrix.target }}
+        # toml-driven 1.100.1 install. Both legs test their host target, so no
+        # `--target` is passed: clippy and tests then share one target/debug.
+        run: rustup show
 
       - name: Identify Apple toolchain for dependency cache
         run: |
@@ -630,7 +628,7 @@ jobs:
         id: macos-test-cache
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: macos-native-test-${{ matrix.arch }}-v1
+          shared-key: macos-native-test-${{ matrix.arch }}-v2
           key: ${{ env.APPLE_TOOLCHAIN_KEY }}
           cache-targets: true
           cache-workspace-crates: false
@@ -648,7 +646,7 @@ jobs:
         run: python3 .github/scripts/cache_metrics.py run clippy cargo clippy --workspace --all-targets --locked
 
       - name: cargo test --workspace
-        run: python3 .github/scripts/cache_metrics.py run workspace-tests cargo test --workspace --locked --target ${{ matrix.target }}
+        run: python3 .github/scripts/cache_metrics.py run workspace-tests cargo test --workspace --locked
 
       - name: Record macOS test cache metrics
         if: always()
