@@ -248,7 +248,7 @@ impl EdlSession {
             )
             .map_err(|error| PartitionFlashError {
                 partition: request.label.to_string(),
-                source: EdlError::Session(format!("Partition write failed: {error}")),
+                source: EdlError::Session(format!("Partition write failed: {error:#}")),
             })?;
             live_tr!("EDL", "log_edl_flashed", part = request.label);
         }

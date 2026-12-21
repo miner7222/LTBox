@@ -1478,7 +1478,7 @@ impl EdlSession {
             },
             || {},
         )
-        .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
+        .map_err(|e| EdlError::Session(format!("Partition write failed: {e:#}")))?;
         live_tr!("EDL", "log_edl_flashed", part = part_name);
         Ok(())
     }
@@ -1802,7 +1802,7 @@ impl EdlSession {
             },
             || {},
         )
-        .map_err(|e| EdlError::Session(format!("Partition write failed: {e}")))?;
+        .map_err(|e| EdlError::Session(format!("Partition write failed: {e:#}")))?;
         live_tr!("EDL", "log_edl_flashed", part = part_name);
         Ok(())
     }
