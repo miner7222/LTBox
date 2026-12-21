@@ -1121,6 +1121,15 @@ const APP_BAR_FLOWS: &[AppBarFlow] = &[
         subtitles: &["adv_image_info_desc", "adv_src_image_info", EXEC_SUBTITLE],
     },
     AppBarFlow {
+        title: "adv_abl_analysis",
+        writes_to_device: false,
+        subtitles: &[
+            "adv_abl_analysis_desc",
+            "adv_src_abl_analysis",
+            EXEC_SUBTITLE,
+        ],
+    },
+    AppBarFlow {
         title: "adv_patch_devinfo",
         writes_to_device: true,
         subtitles: &[

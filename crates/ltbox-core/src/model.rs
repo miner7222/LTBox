@@ -3,8 +3,9 @@
 mod capabilities;
 pub use capabilities::{
     ModelCapabilities, RollbackPolicy, SUPPORTED_MODELS, capabilities,
-    capabilities_from_fingerprint, fingerprint_capabilities, fingerprint_model_lacking,
-    fingerprint_models, fingerprint_names_known_model, known_model,
+    capabilities_from_fingerprint, codename_for_model, fingerprint_capabilities,
+    fingerprint_model_lacking, fingerprint_models, fingerprint_names_known_model, known_model,
+    model_codenames, model_for_codename,
 };
 
 /// Model token reported by Legion Tab Y700 (2023) firmware.

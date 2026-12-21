@@ -87,6 +87,10 @@ fn offline_advanced_phase_plans_match_each_action() {
         OperationPhaseKind::for_advanced_file(AdvAction::ImageInfo),
         None
     );
+    assert_eq!(
+        OperationPhaseKind::for_advanced_file(AdvAction::AblAnalysis),
+        None
+    );
 }
 
 #[test]
@@ -1112,7 +1116,7 @@ fn flash_confirm_requires_loader_when_folder_has_none() {
     let mut w = FlashWizard {
         firmware_folder: Some("firmware".to_string()),
         firmware_identity: Some(FirmwareIdentity {
-            efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
+            efisp_load: ltbox_patch::abl::EfispLoad::Undetermined,
             key_class: ltbox_patch::key_map::KeyClass::Testkey,
             fingerprint: None,
             model_token: None,
@@ -1272,6 +1276,25 @@ fn image_info_wizard_runs_after_multi_image_selection() {
 }
 
 #[test]
+fn abl_analysis_wizard_runs_after_multi_abl_selection() {
+    let mut w = AdvWizard::default();
+    w.open(AdvAction::AblAnalysis);
+
+    assert_eq!(w.steps(), &[AdvStep::Source, AdvStep::Info]);
+    assert!(!w.is_confirm_step());
+    assert!(!w.can_next());
+    assert_eq!(
+        w.accepted_exts(),
+        ("ABL image (*.elf, *.img)", &["elf", "img"][..])
+    );
+
+    w.file_paths = vec!["abl_a.elf".into(), "abl_b.img".into()];
+    assert!(w.can_next());
+    w.next();
+    assert!(w.is_in_exec());
+}
+
+#[test]
 fn rpmb_region_wizard_needs_only_a_target() {
     let mut w = AdvWizard::default();
     w.open(AdvAction::RpmbRegion);
@@ -1400,6 +1423,7 @@ fn advanced_menu_taxonomy_matches_avb_image_reclass() {
         section("adv_section_rollback"),
         &[
             AdvAction::ImageInfo,
+            AdvAction::AblAnalysis,
             AdvAction::DetectArb,
             AdvAction::PatchArb,
             AdvAction::RebuildVbmeta,

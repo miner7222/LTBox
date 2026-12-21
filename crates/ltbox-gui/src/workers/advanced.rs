@@ -2,7 +2,7 @@
 //! patch, ARB patch, vbmeta rebuild, xml convert. Each takes one input
 //! image and writes patched output.
 
-use crate::{AdvAction, DeviceRegion, PhaseReporter};
+use crate::{AblAnalysisReport, AblAnalysisRow, AdvAction, DeviceRegion, PhaseReporter};
 use ltbox_core::{live_tr, tr_args};
 
 /// Section separator `ltbox_patch::avb::image_info_report` puts between images.
@@ -97,6 +97,19 @@ File size:               0 bytes
 {}",
         sections.join(IMAGE_INFO_SEPARATOR)
     ))
+}
+
+/// Inspect local ABL files read-only. Per-file inspection failures become
+/// error rows so one bad file does not hide the other selected images.
+pub(crate) fn analyze_abl_paths(paths: &[std::path::PathBuf]) -> AblAnalysisReport {
+    let rows = paths
+        .iter()
+        .map(|path| AblAnalysisRow {
+            path: path.clone(),
+            result: ltbox_patch::abl::analyze_abl_file(path).map_err(|error| error.to_string()),
+        })
+        .collect();
+    AblAnalysisReport { rows }
 }
 
 /// Prepare both images before modifying firmware. Backups are never overwritten.
@@ -197,6 +210,9 @@ pub(crate) fn advanced_file_worker(
     match action {
         AdvAction::ImageInfo => {
             return Err(ltbox_core::i18n::tr("err_advanced_image_info_dedicated"));
+        }
+        AdvAction::AblAnalysis => {
+            return Err(ltbox_core::i18n::tr("err_advanced_abl_analysis_dedicated"));
         }
         AdvAction::ConvertXml => {
             ltbox_core::live!("[Crypto] {}", phases.marker(1));

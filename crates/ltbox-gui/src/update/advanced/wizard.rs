@@ -89,6 +89,10 @@ impl App {
                     self.adv_wizard.next();
                     return self.update(Message::Adv(AdvMsg::AdvImageInfoExecStart));
                 }
+                if self.adv_wizard.is_abl_analysis() && self.adv_wizard.step == AdvStep::Source {
+                    self.adv_wizard.next();
+                    return self.update(Message::Adv(AdvMsg::AdvAblAnalysisExecStart));
+                }
                 // DetectArb source step jumps straight to exec.
                 if matches!(self.adv_wizard.action, Some(AdvAction::DetectArb))
                     && self.adv_wizard.step == AdvStep::Source
@@ -260,9 +264,10 @@ impl App {
                 Task::none()
             }
             AdvMsg::AdvWizBrowse => {
-                if self.adv_wizard.is_image_info() {
-                    let spec = pickers::FilePickSpec::multi()
-                        .with_filter("Android image (*.img)", &["img"]);
+                if self.adv_wizard.is_image_info() || self.adv_wizard.is_abl_analysis() {
+                    let (filter_label, filter_exts) = self.adv_wizard.accepted_exts();
+                    let spec =
+                        pickers::FilePickSpec::multi().with_filter(filter_label, filter_exts);
                     return pickers::pick_files_for(spec, &self.recent_paths, |__v| {
                         Message::Adv(AdvMsg::AdvWizBrowseManyDone(__v))
                     })
@@ -320,15 +325,10 @@ impl App {
             }
             AdvMsg::AdvWizBrowseManyDone(paths) => {
                 if let Some(paths) = paths {
+                    let accepted = self.adv_wizard.accepted_exts().1;
                     let paths: Vec<String> = paths
                         .into_iter()
-                        .filter(|p| {
-                            std::path::Path::new(p)
-                                .extension()
-                                .and_then(|s| s.to_str())
-                                .map(|s| s.eq_ignore_ascii_case("img"))
-                                .unwrap_or(false)
-                        })
+                        .filter(|p| pickers::path_matches_extensions(p, accepted))
                         .collect();
                     for p in &paths {
                         if std::path::Path::new(p).exists() {
@@ -337,6 +337,8 @@ impl App {
                     }
                     self.adv_wizard.file_paths = paths;
                     self.adv_wizard.file_path = None;
+                    self.adv_wizard.abl_report = None;
+                    self.adv_wizard.abl_error = None;
                 }
                 Task::none()
             }
@@ -451,6 +453,84 @@ impl App {
                 }
                 Task::none()
             }
+            AdvMsg::AdvAblAnalysisExecStart => {
+                let paths: Vec<std::path::PathBuf> = self
+                    .adv_wizard
+                    .file_paths
+                    .iter()
+                    .map(std::path::PathBuf::from)
+                    .collect();
+                self.adv_wizard.abl_report = None;
+                self.adv_wizard.abl_error = None;
+                self.begin_silent_op(View::Advanced);
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            ltbox_core::runtime::run_heavy(move || analyze_abl_paths(&paths))
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(tr_args!("err_task_failed_with_error", error = e)))
+                    },
+                    |__v| Message::Adv(AdvMsg::AdvAblAnalysisExecDone(__v)),
+                )
+            }
+            AdvMsg::AdvAblAnalysisExecDone(result) => {
+                self.end_silent_op();
+                match result {
+                    Ok(report) => {
+                        self.error_msg = None;
+                        self.adv_wizard.abl_report = Some(report);
+                    }
+                    Err(e) => {
+                        self.error_msg = Some(e.clone());
+                        self.operation_error = Some(e.clone());
+                        self.adv_wizard.abl_error = Some(e);
+                    }
+                }
+                Task::none()
+            }
+            AdvMsg::AdvAblExportCsv => {
+                if self.adv_wizard.abl_report.is_none() {
+                    return Task::none();
+                }
+                let dialog = pickers::build_file_dialog(
+                    &pickers::FilePickSpec::single().with_filter("CSV", &["csv"]),
+                    &self.recent_paths,
+                )
+                .set_file_name("abl_analysis.csv");
+                Task::perform(
+                    async move { dialog.save_file().await.map(|h| h.path().to_path_buf()) },
+                    |path| Message::Adv(AdvMsg::AdvAblCsvPath(path)),
+                )
+            }
+            AdvMsg::AdvAblCsvPath(path) => {
+                let (Some(path), Some(csv)) = (
+                    path,
+                    self.adv_wizard
+                        .abl_report
+                        .as_ref()
+                        .map(AblAnalysisReport::csv),
+                ) else {
+                    return Task::none();
+                };
+                let output = path.clone();
+                task_heavy(
+                    move || std::fs::write(&output, csv).map_err(|e| e.to_string()),
+                    move |result| Message::Adv(AdvMsg::AdvAblCsvSaved(path, result)),
+                    Err,
+                )
+            }
+            AdvMsg::AdvAblCsvSaved(path, result) => match result {
+                Ok(()) => {
+                    self.remember_recent(pickers::PickerKind::File, &path.to_string_lossy());
+                    let toast = tr_args!("adv_abl_csv_saved", path = path.display().to_string());
+                    self.update(Message::ToastShow(toast))
+                }
+                Err(error) => {
+                    self.error_msg = Some(tr_args!("err_abl_csv_save_failed", error = error));
+                    Task::none()
+                }
+            },
             AdvMsg::AdvDetectArbExecStart => {
                 if !self.can_query_rollback() {
                     return Task::none();

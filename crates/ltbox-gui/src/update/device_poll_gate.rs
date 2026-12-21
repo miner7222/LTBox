@@ -318,6 +318,11 @@ impl Message {
                 | AdvMsg::AdvWizBrowseManyDone(..)
                 | AdvMsg::AdvImageInfoExecStart
                 | AdvMsg::AdvImageInfoExecDone(..)
+                | AdvMsg::AdvAblAnalysisExecStart
+                | AdvMsg::AdvAblAnalysisExecDone(..)
+                | AdvMsg::AdvAblExportCsv
+                | AdvMsg::AdvAblCsvPath(..)
+                | AdvMsg::AdvAblCsvSaved(..)
                 | AdvMsg::AdvDetectArbExecDone(..)
                 | AdvMsg::AdvWizOpenRegionTarget
                 | AdvMsg::AdvWizOpenOutputFolder,
@@ -617,6 +622,12 @@ mod tests {
             (Sys(SysMsg::SysExecStart), true, true),
             (Adv(AdvMsg::AdvWizNext), true, true),
             (Adv(AdvMsg::AdvImageInfoExecStart), false, true),
+            (Adv(AdvMsg::AdvAblAnalysisExecStart), false, true),
+            (
+                Adv(AdvMsg::AdvAblAnalysisExecDone(Ok(Default::default()))),
+                false,
+                false,
+            ),
             (Adv(AdvMsg::AdvDetectArbExecDone(Ok(()))), false, false),
             (KonaBess(KonaBessMsg::KonaBessNext), true, true),
             (KonaBess(KonaBessMsg::KonaBessCancelDone), false, false),

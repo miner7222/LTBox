@@ -1699,8 +1699,8 @@ impl App {
                 let mut details = column![].spacing(8);
                 if identity.is_some_and(FirmwareIdentity::uses_gbl) {
                     let efisp_key = match identity.map(|value| value.efisp_load) {
-                        Some(ltbox_patch::efisp_load::EfispLoad::Yes) => "common_yes",
-                        Some(ltbox_patch::efisp_load::EfispLoad::No) => "common_no",
+                        Some(ltbox_patch::abl::EfispLoad::Yes) => "common_yes",
+                        Some(ltbox_patch::abl::EfispLoad::No) => "common_no",
                         _ => "efisp_load_unknown",
                     };
                     details = details.push(info_kv_center(

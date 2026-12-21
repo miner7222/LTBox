@@ -1,64 +1,53 @@
 //! Extraction of the AVB public key embedded in Qualcomm ABL images.
 
-use std::{collections::HashSet, path::Path};
+use std::collections::HashSet;
 
-use ltbox_core::{LtboxError, tr_args};
+#[cfg(test)]
+use ltbox_core::LtboxError;
 use sha1::{Digest, Sha1};
 
-use crate::abl_pe::{self, Decoder, MAX_INPUT_SIZE, PeImage, TieBreak, read_u32_le, sign_extend};
+use super::lowercase_hex;
+#[cfg(test)]
+use super::pe::{self, Decoder, TieBreak};
+use super::pe::{PeImage, read_u32_le, sign_extend};
 
 const RSA_KEY_BITS: [u32; 3] = [2048, 4096, 8192];
 
 #[derive(Debug)]
-struct KeyBlob {
-    raw_offset: usize,
-    blob: Vec<u8>,
-    references: usize,
+pub(super) struct KeyBlob {
+    pub(super) raw_offset: usize,
+    pub(super) bits: u32,
+    pub(super) blob: Vec<u8>,
+    pub(super) references: usize,
 }
 
-/// Extract the AVB public-key SHA-1 (lowercase hex) embedded in an ABL ELF.
-pub fn extract_abl_avb_pubkey_sha1(path: &Path) -> Result<String, LtboxError> {
-    // An ABL image is a few hundred KiB. Refuse anything that could not hold a
-    // decodable payload anyway rather than reading it into memory first.
-    let size = fs_err::metadata(path)?.len();
-    if size > MAX_INPUT_SIZE as u64 {
-        return Err(LtboxError::Avb(format!(
-            "ABL image is too large to inspect ({size} bytes)"
-        )));
-    }
-    let raw = fs_err::read(path)?;
-    extract_from_bytes(&raw)
+pub(super) fn fingerprint(blob: &[u8]) -> String {
+    lowercase_hex(&Sha1::digest(blob))
 }
 
+/// Highest-reference key, breaking ties by the earliest raw offset.
+pub(super) fn select_key(keys: &[KeyBlob]) -> Option<&KeyBlob> {
+    let highest = keys.iter().map(|key| key.references).max()?;
+    keys.iter()
+        .filter(|key| key.references == highest)
+        .min_by_key(|key| key.raw_offset)
+}
+
+#[cfg(test)]
 fn extract_from_bytes(raw: &[u8]) -> Result<String, LtboxError> {
-    let pe = abl_pe::load_linuxloader(raw, Decoder::LzmaRust, TieBreak::Last)
+    let pe = pe::load_linuxloader(raw, Decoder::LzmaRust, TieBreak::Last)
         .map_err(|error| {
-            LtboxError::Avb(tr_args!(
+            LtboxError::Avb(ltbox_core::tr_args!(
                 "err_root_image_inspect_failed",
                 image = "ABL",
                 error = error
             ))
         })?
         .ok_or_else(|| LtboxError::Avb("ABL LinuxLoader EFI not found".to_string()))?;
-    let mut keys = find_key_blobs(&pe);
-    let highest = keys
-        .iter()
-        .map(|key| key.references)
-        .max()
-        .ok_or_else(|| LtboxError::Avb("ABL AVB public-key blob not found".to_string()))?;
-    keys.retain(|key| key.references == highest);
-    keys.sort_unstable_by_key(|key| key.raw_offset);
-    let key = keys
-        .first()
-        .ok_or_else(|| LtboxError::Avb("ABL AVB public-key blob not found".to_string()))?;
-    let digest = Sha1::digest(&key.blob);
-    let mut fingerprint = String::with_capacity(digest.len() * 2);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest {
-        fingerprint.push(char::from(HEX[usize::from(byte >> 4)]));
-        fingerprint.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    Ok(fingerprint)
+    let keys = find_key_blobs(&pe);
+    select_key(&keys)
+        .map(|key| fingerprint(&key.blob))
+        .ok_or_else(|| LtboxError::Avb("ABL AVB public-key blob not found".to_string()))
 }
 
 fn read_u32_be(data: &[u8], offset: usize) -> Option<u32> {
@@ -68,7 +57,7 @@ fn read_u32_be(data: &[u8], offset: usize) -> Option<u32> {
 
 #[cfg(test)]
 fn lzma_decode(stream: &[u8]) -> Option<Vec<u8>> {
-    abl_pe::lzma_decode(stream, Decoder::LzmaRust)
+    pe::lzma_decode(stream, Decoder::LzmaRust)
 }
 
 fn bit_length_be(value: &[u8]) -> usize {
@@ -224,7 +213,7 @@ fn instruction_references(pe: &PeImage, key_start: usize, key_size: usize) -> us
     references
 }
 
-fn find_key_blobs(pe: &PeImage) -> Vec<KeyBlob> {
+pub(super) fn find_key_blobs(pe: &PeImage) -> Vec<KeyBlob> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     for bits in RSA_KEY_BITS {
@@ -244,6 +233,7 @@ fn find_key_blobs(pe: &PeImage) -> Vec<KeyBlob> {
             let references = instruction_references(pe, offset, blob.len());
             found.push(KeyBlob {
                 raw_offset: offset,
+                bits,
                 blob,
                 references,
             });
@@ -258,7 +248,7 @@ mod tests {
 
     use lzma_rust2::{LzmaOptions, LzmaWriter};
 
-    use super::{extract_abl_avb_pubkey_sha1, extract_from_bytes, lzma_decode};
+    use super::{extract_from_bytes, lzma_decode};
 
     #[test]
     fn garbage_and_truncated_inputs_return_errors() {
@@ -327,7 +317,7 @@ mod tests {
 
         let mut fingerprints = std::collections::HashSet::new();
         for path in paths {
-            let fingerprint = extract_abl_avb_pubkey_sha1(&path)
+            let fingerprint = crate::abl::extract_avb_pubkey_sha1(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             println!(
                 "{} {fingerprint}",

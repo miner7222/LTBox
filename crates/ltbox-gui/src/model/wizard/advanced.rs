@@ -49,6 +49,10 @@ pub(crate) struct AdvWizard {
     pub(crate) arb_targets: Option<crate::ManualRollbackIndices>,
     /// PatchArb: `(boot, vbmeta_system)` rollback indices from the picked firmware.
     pub(crate) arb_inspect: Option<(u64, u64)>,
+    /// AblAnalysis: per-file results, filled by the local analysis worker.
+    pub(crate) abl_report: Option<crate::AblAnalysisReport>,
+    /// AblAnalysis: fatal worker error before any row was produced.
+    pub(crate) abl_error: Option<String>,
 }
 
 impl AdvWizard {
@@ -73,11 +77,14 @@ impl AdvWizard {
     pub(crate) fn is_image_info(&self) -> bool {
         matches!(self.action, Some(AdvAction::ImageInfo))
     }
+    pub(crate) fn is_abl_analysis(&self) -> bool {
+        matches!(self.action, Some(AdvAction::AblAnalysis))
+    }
     pub(crate) fn is_first_step(&self) -> bool {
         self.step_index() == 0
     }
     pub(crate) fn is_confirm_step(&self) -> bool {
-        !self.is_image_info() && self.is_on_confirm_step()
+        !self.is_image_info() && !self.is_abl_analysis() && self.is_on_confirm_step()
     }
 }
 
@@ -85,7 +92,7 @@ impl Wizard for AdvWizard {
     type Step = AdvStep;
 
     fn steps(&self) -> &'static [AdvStep] {
-        if self.is_image_info() {
+        if self.is_image_info() || self.is_abl_analysis() {
             return &[AdvStep::Source, AdvStep::Info];
         }
         if self.is_rpmb_region() {
@@ -132,7 +139,7 @@ impl Wizard for AdvWizard {
             return self.region_target.is_some();
         }
         if self.is_first_step() {
-            if self.is_image_info() {
+            if self.is_image_info() || self.is_abl_analysis() {
                 return !self.file_paths.is_empty();
             }
             return self.file_path.is_some();
@@ -163,6 +170,7 @@ impl AdvWizard {
             Some(AdvAction::RegionConvert)
             | Some(AdvAction::ImageInfo)
             | Some(AdvAction::RebuildVbmeta) => ("Android partition image (*.img)", &["img"]),
+            Some(AdvAction::AblAnalysis) => ("ABL image (*.elf, *.img)", &["elf", "img"]),
             Some(AdvAction::DetectArb) | Some(AdvAction::PatchDevinfo) => {
                 ("EDL loader (.melf / .xml / .x)", LOADER_PICKER_EXTS)
             }
@@ -182,6 +190,7 @@ impl AdvWizard {
             // File-picking actions - all share the unified File bucket.
             Some(AdvAction::RegionConvert)
             | Some(AdvAction::ImageInfo)
+            | Some(AdvAction::AblAnalysis)
             | Some(AdvAction::DetectArb)
             | Some(AdvAction::PatchDevinfo)
             | Some(AdvAction::RebuildVbmeta) => PickerKind::File,

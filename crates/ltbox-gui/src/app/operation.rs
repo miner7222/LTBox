@@ -147,7 +147,9 @@ impl App {
     }
 
     pub(crate) fn current_view_shows_shared_exec_surface(&self) -> bool {
-        self.current_view_has_inline_exec_surface() && !self.image_info_exec_active()
+        self.current_view_has_inline_exec_surface()
+            && !self.image_info_exec_active()
+            && !self.abl_analysis_exec_active()
     }
 
     pub(crate) fn should_show_error_banner(&self) -> bool {

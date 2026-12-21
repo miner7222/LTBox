@@ -723,9 +723,9 @@ impl App {
             "flash_bootloader_analyzing"
         } else if self.flash.uses_gbl() {
             match self.flash.user_abl_efisp_load {
-                ltbox_patch::efisp_load::EfispLoad::Yes => "common_yes",
-                ltbox_patch::efisp_load::EfispLoad::No => "err_abl_efisp_not_loaded",
-                ltbox_patch::efisp_load::EfispLoad::Undetermined => "err_abl_efisp_undetermined",
+                ltbox_patch::abl::EfispLoad::Yes => "common_yes",
+                ltbox_patch::abl::EfispLoad::No => "err_abl_efisp_not_loaded",
+                ltbox_patch::abl::EfispLoad::Undetermined => "err_abl_efisp_undetermined",
             }
         } else {
             match self.flash.user_abl_key_class {

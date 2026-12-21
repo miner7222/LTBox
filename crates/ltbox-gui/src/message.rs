@@ -2,11 +2,11 @@
 //! sub-message enums it wraps, dispatched by `App::update`.
 
 use crate::{
-    AdvAction, ConfirmField, ConnectionStatus, DataMode, DevicePollResult, DeviceRegion,
-    DumpPartsScanResult, Family, FirmwareIdentity, FlashPartsScanResult, FlashRowKey, FlashTarget,
-    GpuCellKey, Language, ManualRollbackEditor, NightlySource, PartsSortColumn, PickerTarget,
-    Provider, RebootTarget, RescueRegion, RollbackSetting, RootMode, SkrootFlavor, SysUpdateAction,
-    ThemeChoice, ThemeSeed, UnrootType, VerChoice, View,
+    AblAnalysisReport, AdvAction, ConfirmField, ConnectionStatus, DataMode, DevicePollResult,
+    DeviceRegion, DumpPartsScanResult, Family, FirmwareIdentity, FlashPartsScanResult, FlashRowKey,
+    FlashTarget, GpuCellKey, Language, ManualRollbackEditor, NightlySource, PartsSortColumn,
+    PickerTarget, Provider, RebootTarget, RescueRegion, RollbackSetting, RootMode, SkrootFlavor,
+    SysUpdateAction, ThemeChoice, ThemeSeed, UnrootType, VerChoice, View,
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -293,7 +293,7 @@ pub(crate) enum FlashMsg {
     FlashBootloaderAnalysed(
         String,
         ltbox_patch::key_map::KeyClass,
-        ltbox_patch::efisp_load::EfispLoad,
+        ltbox_patch::abl::EfispLoad,
     ),
     FlashClearBootloader,
     /// Confirm-step "hidden dropdown": open the option editor for a row.
@@ -407,6 +407,11 @@ pub(crate) enum AdvMsg {
     AdvWizBrowseManyDone(Option<Vec<String>>),
     AdvImageInfoExecStart,
     AdvImageInfoExecDone(Result<String, String>),
+    AdvAblAnalysisExecStart,
+    AdvAblAnalysisExecDone(Result<AblAnalysisReport, String>),
+    AdvAblExportCsv,
+    AdvAblCsvPath(Option<std::path::PathBuf>),
+    AdvAblCsvSaved(std::path::PathBuf, Result<(), String>),
     /// DetectArb: starts the fastboot+EDL anti-rollback probe on the heavy pool, from
     /// Next on the source step.
     AdvDetectArbExecStart,

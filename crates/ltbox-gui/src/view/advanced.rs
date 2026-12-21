@@ -194,8 +194,9 @@ impl App {
     /// Others: source/confirm/exec.
     pub(crate) fn view_adv_wizard(&self) -> Element<'_, Message> {
         let is_exec = self.adv_wizard.is_in_exec();
-        let shared_exec = is_exec && !self.adv_wizard.is_image_info();
-        if self.log_popup_open && is_exec && !self.adv_wizard.is_image_info() {
+        let local_analysis = self.adv_wizard.is_image_info() || self.adv_wizard.is_abl_analysis();
+        let shared_exec = is_exec && !local_analysis;
+        if self.log_popup_open && is_exec && !local_analysis {
             return self.log_popup_view();
         }
 
@@ -222,6 +223,8 @@ impl App {
             && self.rollback_query_needs_loader();
         let body: Element<'_, Message> = if is_exec && self.adv_wizard.is_image_info() {
             self.adv_image_info_exec_step()
+        } else if is_exec && self.adv_wizard.is_abl_analysis() {
+            self.adv_abl_analysis_exec_step()
         } else if is_exec {
             self.exec_step_view()
         } else if detect_arb_step0 {
@@ -380,17 +383,32 @@ impl App {
         let Some(_) = self.adv_wizard.action else {
             return container(text("")).into();
         };
-        let status = if self.adv_wizard.is_image_info() && !self.adv_wizard.file_paths.is_empty() {
-            Some(tr_args!(
-                "adv_image_info_selected_count",
-                count = self.adv_wizard.file_paths.len().to_string()
-            ))
+        let status = if (self.adv_wizard.is_image_info() || self.adv_wizard.is_abl_analysis())
+            && !self.adv_wizard.file_paths.is_empty()
+        {
+            Some(if self.adv_wizard.is_abl_analysis() {
+                tr_args!(
+                    "adv_abl_selected_count",
+                    count = self.adv_wizard.file_paths.len().to_string()
+                )
+            } else {
+                tr_args!(
+                    "adv_image_info_selected_count",
+                    count = self.adv_wizard.file_paths.len().to_string()
+                )
+            })
         } else {
             self.adv_wizard.file_path.clone()
         };
         let recents = if self.adv_wizard.is_image_info() {
             self.recent_file_chips(
                 &["img"],
+                |p| Message::Adv(AdvMsg::AdvWizBrowseManyDone(Some(vec![p]))),
+                "picker_recents",
+            )
+        } else if self.adv_wizard.is_abl_analysis() {
+            self.recent_file_chips(
+                &["elf", "img"],
                 |p| Message::Adv(AdvMsg::AdvWizBrowseManyDone(Some(vec![p]))),
                 "picker_recents",
             )

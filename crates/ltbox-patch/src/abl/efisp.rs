@@ -1,35 +1,29 @@
 //! Static efisp loader detection, ported from check_efisp_load.py.
 
-use crate::abl_pe::{self, Decoder, PeImage, TieBreak, read_u32_le, sign_extend};
+use super::EfispLoad;
+use super::pe::{self, Decoder, PeImage, TieBreak, read_u32_le, sign_extend};
 
 const LOAD: &[u8] = b"Loading GBL app";
 const START: &[u8] = b"Starting GBL app";
 const EFISP: &[u8] = b"e\0f\0i\0s\0p\0";
 const SECURE: &[u8] = b"S\0e\0c\0u\0r\0e\0B\0o\0o\0t\0";
 
-/// Whether the reference detector finds an ungated efisp execution chain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum EfispLoad {
-    Yes,
-    No,
-    #[default]
-    Undetermined,
-}
-
 /// Inspect a raw PE or an ABL containing an LZMA-compressed PE.
 /// Incomplete chains, authentication gates and unusable inputs are undetermined.
-#[must_use]
-pub fn detect(data: &[u8]) -> EfispLoad {
-    load_linuxloader(data).map_or(EfispLoad::Undetermined, |pe| check(&pe))
+pub(super) fn detect(raw: &[u8]) -> EfispLoad {
+    load_linuxloader(raw)
+        .and_then(|pe| check_inner(&pe))
+        .unwrap_or_default()
 }
+
 #[cfg(test)]
 fn lzma_decode(stream: &[u8]) -> Option<Vec<u8>> {
-    abl_pe::lzma_decode(stream, Decoder::LibLzma)
+    pe::lzma_decode(stream, Decoder::LibLzma)
 }
 
 fn load_linuxloader(raw: &[u8]) -> Option<PeImage> {
     // A scan limit leaves the chain unverified, so detect returns Undetermined.
-    abl_pe::load_linuxloader(raw, Decoder::LibLzma, TieBreak::First)
+    pe::load_linuxloader(raw, Decoder::LibLzma, TieBreak::First)
         .ok()
         .flatten()
 }
@@ -97,10 +91,6 @@ fn xrefs(pe: &PeImage, rvas: &[i64], margin: i64) -> Option<Vec<i64>> {
     Some(hits)
 }
 
-fn check(pe: &PeImage) -> EfispLoad {
-    check_inner(pe).unwrap_or_default()
-}
-
 fn check_inner(pe: &PeImage) -> Option<EfispLoad> {
     let loads = string_rvas(pe, LOAD);
     let starts = string_rvas(pe, START);
@@ -140,7 +130,7 @@ fn check_inner(pe: &PeImage) -> Option<EfispLoad> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abl_pe::LZMA_OFFSET;
+    use crate::abl::pe::LZMA_OFFSET;
     use lzma_rust2::{LzmaOptions, LzmaWriter};
     use std::io::Write;
 

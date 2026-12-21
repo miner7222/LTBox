@@ -159,7 +159,7 @@ fn copy_user_abl(
 fn stage_user_abl(
     source: &std::path::Path,
     gbl: bool,
-) -> Result<(tempfile::TempPath, ltbox_patch::efisp_load::EfispLoad), String> {
+) -> Result<(tempfile::TempPath, ltbox_patch::abl::EfispLoad), String> {
     let invalid = || {
         ltbox_core::i18n::tr(if gbl {
             "err_abl_efisp_undetermined"
@@ -168,14 +168,11 @@ fn stage_user_abl(
         })
     };
     let path = copy_user_abl(source, invalid)?;
+    let analysis = ltbox_patch::abl::analyze_abl_file(&path).map_err(|_| invalid())?;
     let load = if gbl {
-        ltbox_patch::efisp_load::detect(&std::fs::read(&path).map_err(|_| invalid())?)
+        analysis.efisp_load
     } else {
-        let sha1 =
-            ltbox_patch::abl_key::extract_abl_avb_pubkey_sha1(&path).map_err(|_| invalid())?;
-        if ltbox_patch::key_map::classify_pubkey(Some(&sha1))
-            != ltbox_patch::key_map::KeyClass::Testkey
-        {
+        if analysis.avb_key_class != ltbox_patch::key_map::KeyClass::Testkey {
             return Err(invalid());
         }
         Default::default()
@@ -200,7 +197,7 @@ struct FlashRun<'a> {
 
 // Keep the staged ABL and the Windows verification handle through abort recovery.
 struct PreparedFirmware {
-    user_abl: Option<(tempfile::TempPath, ltbox_patch::efisp_load::EfispLoad)>,
+    user_abl: Option<(tempfile::TempPath, ltbox_patch::abl::EfispLoad)>,
     firmware_fingerprint: Option<String>,
     fw_key_class: ltbox_patch::key_map::KeyClass,
     target_is_canoe: bool,
@@ -1315,9 +1312,9 @@ fn stage_overlays(
         // dump is overlaid onto abl_a after rawprogram like a user-picked ABL.
         let (lun, path) = backup_device_abl(session, active_slot, dir)?;
         let load = std::fs::read(&path)
-            .map(|data| ltbox_patch::efisp_load::detect(&data))
+            .map(|data| ltbox_patch::abl::detect_efisp(&data))
             .unwrap_or_default();
-        if load != ltbox_patch::efisp_load::EfispLoad::Yes {
+        if load != ltbox_patch::abl::EfispLoad::Yes {
             return Err(ltbox_core::i18n::tr("err_flash_device_abl_no_efisp"));
         }
         abl_restore = Some((lun, path));
@@ -2180,14 +2177,14 @@ fn requires_arb_efisp(
 /// only offered on a cross-region keep-data run. A no-load run cannot cross
 /// regions at all: the efisp GBL it leaves out is what applies the region.
 fn validate_canoe_efisp_choice(
-    firmware: ltbox_patch::efisp_load::EfispLoad,
-    replacement: Option<ltbox_patch::efisp_load::EfispLoad>,
+    firmware: ltbox_patch::abl::EfispLoad,
+    replacement: Option<ltbox_patch::abl::EfispLoad>,
     accepted_no_load: bool,
     device_abl: bool,
     cross_region: bool,
     wipe: bool,
 ) -> Result<(), String> {
-    use ltbox_patch::efisp_load::EfispLoad;
+    use ltbox_patch::abl::EfispLoad;
     let effective = replacement.unwrap_or(firmware);
     if effective == EfispLoad::Yes && !accepted_no_load && !device_abl {
         return Ok(());
@@ -2528,7 +2525,7 @@ mod tests {
         assert!(verified.check_vbmeta(other.path()).is_err());
         drop(verified);
         let mut stale = approved.clone();
-        stale.efisp_load = ltbox_patch::efisp_load::EfispLoad::Yes;
+        stale.efisp_load = ltbox_patch::abl::EfispLoad::Yes;
         assert!(super::verify_firmware(folder, &stale).is_err());
         write_image("brand/product/device:14/second/2:user/release-keys");
         assert!(super::verify_firmware(folder, &approved).is_err());
@@ -2587,7 +2584,7 @@ mod tests {
 
     #[test]
     fn testkey_gbl_firmware_requires_arb_efisp_without_index_changes() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Yes};
         use ltbox_patch::key_map::KeyClass::{Lenovo, Testkey, Unknown};
 
         for model in ["TB323FU", "TB324ZC"] {
@@ -2628,7 +2625,7 @@ mod tests {
 
     #[test]
     fn cross_region_never_runs_without_an_efisp_loading_abl() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         let check = super::validate_canoe_efisp_choice;
 
         // A no-load run leaves out the efisp GBL that applies the region.
@@ -2802,7 +2799,7 @@ mod tests {
 
     #[test]
     fn canoe_requires_verified_override_or_explicit_no_load_decision() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         // Same-region runs: the device ABL and the wipe flag play no part.
         let check = |firmware, replacement, no_load| {
             super::validate_canoe_efisp_choice(firmware, replacement, no_load, false, false, false)

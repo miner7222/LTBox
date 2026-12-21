@@ -298,20 +298,22 @@ impl App {
                 Task::perform(
                     async move {
                         tokio::task::spawn_blocking(move || {
-                            let key_class = ltbox_patch::abl_key::extract_abl_avb_pubkey_sha1(
-                                std::path::Path::new(&path),
+                            let analysis =
+                                ltbox_patch::abl::analyze_abl_file(std::path::Path::new(&path));
+                            (
+                                analysis
+                                    .as_ref()
+                                    .map(|info| info.avb_key_class)
+                                    .unwrap_or(ltbox_patch::key_map::KeyClass::Unknown),
+                                analysis
+                                    .map(|info| info.efisp_load)
+                                    .unwrap_or(ltbox_patch::abl::EfispLoad::Undetermined),
                             )
-                            .map(|sha1| ltbox_patch::key_map::classify_pubkey(Some(&sha1)))
-                            .unwrap_or(ltbox_patch::key_map::KeyClass::Unknown);
-                            let efisp_load = std::fs::read(&path)
-                                .map(|data| ltbox_patch::efisp_load::detect(&data))
-                                .unwrap_or(ltbox_patch::efisp_load::EfispLoad::Undetermined);
-                            (key_class, efisp_load)
                         })
                         .await
                         .unwrap_or((
                             ltbox_patch::key_map::KeyClass::Unknown,
-                            ltbox_patch::efisp_load::EfispLoad::Undetermined,
+                            ltbox_patch::abl::EfispLoad::Undetermined,
                         ))
                     },
                     move |(key_class, efisp_load)| {
@@ -739,7 +741,7 @@ mod tests {
         assert!(app.manual_rollback_buffers.is_some());
     }
 
-    fn canoe_app(efisp_load: ltbox_patch::efisp_load::EfispLoad) -> App {
+    fn canoe_app(efisp_load: ltbox_patch::abl::EfispLoad) -> App {
         let mut app = App::default();
         app.flash.firmware_identity = Some(FirmwareIdentity {
             efisp_load,
@@ -754,7 +756,7 @@ mod tests {
 
     #[test]
     fn stale_bootloader_actions_cannot_skip_required_or_invalid_abl() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined};
         for state in [No, Undetermined] {
             let mut app = canoe_app(state);
             if state == No {
@@ -776,7 +778,7 @@ mod tests {
 
     #[test]
     fn testkey_firmware_cannot_skip_the_required_efisp_bootloader() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         for candidate in [None, Some(No), Some(Undetermined)] {
             let mut app = canoe_app(No);
             app.flash.firmware_identity.as_mut().unwrap().key_class =
@@ -806,7 +808,7 @@ mod tests {
 
     #[test]
     fn no_efisp_decision_is_explicit_and_cleared_on_selection_changes() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         let mut app = canoe_app(No);
         let before = app.log_lines.clone();
         let _task = app.update_flash(FlashMsg::FlashExecStart);
@@ -874,7 +876,7 @@ mod tests {
         app.device.model = device_model.to_string();
         app.flash.firmware_folder = Some("/tmp/fw".to_string());
         app.flash.firmware_identity = Some(FirmwareIdentity {
-            efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
+            efisp_load: ltbox_patch::abl::EfispLoad::Undetermined,
             key_class: ltbox_patch::key_map::KeyClass::Testkey,
             fingerprint: fingerprint.map(str::to_string),
             model_token: fingerprint.map(|_| "TB520FU".to_string()),

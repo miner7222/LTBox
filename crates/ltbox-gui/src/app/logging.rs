@@ -54,6 +54,12 @@ impl App {
             && self.adv_wizard.is_in_exec()
     }
 
+    pub(crate) fn abl_analysis_exec_active(&self) -> bool {
+        self.current_view == View::Advanced
+            && self.adv_wizard.is_abl_analysis()
+            && self.adv_wizard.is_in_exec()
+    }
+
     pub(crate) fn active_log_save_source(&self) -> LogSaveSource {
         if self.image_info_exec_active() {
             LogSaveSource::ImageInfo

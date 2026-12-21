@@ -99,7 +99,7 @@ impl WizardStep for FlashStep {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FirmwareIdentity {
-    pub(crate) efisp_load: ltbox_patch::efisp_load::EfispLoad,
+    pub(crate) efisp_load: ltbox_patch::abl::EfispLoad,
     pub(crate) key_class: ltbox_patch::key_map::KeyClass,
     pub(crate) fingerprint: Option<String>,
     pub(crate) model_token: Option<String>,
@@ -110,7 +110,7 @@ impl FirmwareIdentity {
         let info = ltbox_patch::avb::extract_image_avb_info(&folder.join("vbmeta_system.img"))
             .map_err(|error| error.to_string())?;
         let mut identity = Self::from_avb_info(&info);
-        identity.efisp_load = abl.map(ltbox_patch::efisp_load::detect).unwrap_or_default();
+        identity.efisp_load = abl.map(ltbox_patch::abl::detect_efisp).unwrap_or_default();
         Ok(identity)
     }
 
@@ -125,7 +125,7 @@ impl FirmwareIdentity {
 
     pub(crate) fn needs_bootloader_step(&self) -> bool {
         if self.uses_gbl() {
-            self.efisp_load != ltbox_patch::efisp_load::EfispLoad::Yes
+            self.efisp_load != ltbox_patch::abl::EfispLoad::Yes
         } else {
             firmware_needs_bootloader_step(
                 self.key_class,
@@ -147,7 +147,7 @@ impl FirmwareIdentity {
         });
         Self {
             key_class: ltbox_patch::key_map::classify_pubkey(info.public_key_sha1.as_deref()),
-            efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
+            efisp_load: ltbox_patch::abl::EfispLoad::Undetermined,
             fingerprint,
             model_token,
         }
@@ -173,12 +173,12 @@ fn fingerprint_model_token(fingerprint: &str) -> Option<String> {
 pub(crate) fn firmware_needs_bootloader_step(
     key_class: ltbox_patch::key_map::KeyClass,
     fingerprint: Option<&str>,
-    efisp_load: ltbox_patch::efisp_load::EfispLoad,
+    efisp_load: ltbox_patch::abl::EfispLoad,
 ) -> bool {
     if fingerprint.is_some_and(|fp| {
         ltbox_core::model::fingerprint_capabilities(fp).any(|caps| caps.root_uses_gbl)
     }) {
-        return efisp_load != ltbox_patch::efisp_load::EfispLoad::Yes;
+        return efisp_load != ltbox_patch::abl::EfispLoad::Yes;
     }
     key_class == ltbox_patch::key_map::KeyClass::Lenovo
         && !fingerprint.is_some_and(|fp| {
@@ -240,7 +240,7 @@ pub(crate) struct FlashWizard {
     pub(crate) user_abl_path: Option<String>,
     pub(crate) user_abl_key_class: Option<ltbox_patch::key_map::KeyClass>,
     pub(crate) user_abl_analyzing: bool,
-    pub(crate) user_abl_efisp_load: ltbox_patch::efisp_load::EfispLoad,
+    pub(crate) user_abl_efisp_load: ltbox_patch::abl::EfispLoad,
     pub(crate) no_efisp_load: bool,
     /// Mirrors of the `WorkflowConfig` flags the Bootloader gate depends on,
     /// kept in step by `App::sync_bootloader_gate`. On a GBL firmware the
@@ -273,7 +273,7 @@ impl FlashWizard {
         self.user_abl_path = None;
         self.user_abl_key_class = None;
         self.user_abl_analyzing = false;
-        self.user_abl_efisp_load = ltbox_patch::efisp_load::EfispLoad::Undetermined;
+        self.user_abl_efisp_load = ltbox_patch::abl::EfispLoad::Undetermined;
         self.no_efisp_load = false;
     }
 
@@ -289,7 +289,7 @@ impl FlashWizard {
         }
         if self.uses_gbl() {
             match self.user_abl_path {
-                Some(_) => self.user_abl_efisp_load == ltbox_patch::efisp_load::EfispLoad::Yes,
+                Some(_) => self.user_abl_efisp_load == ltbox_patch::abl::EfispLoad::Yes,
                 None => self.firmware_abl_passes(),
             }
         } else {
@@ -304,8 +304,8 @@ impl FlashWizard {
     /// would leave the region unhandled, so it needs an efisp-loading ABL.
     fn firmware_abl_passes(&self) -> bool {
         self.firmware_identity.as_ref().is_some_and(|identity| {
-            identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::Yes
-                || (identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::No
+            identity.efisp_load == ltbox_patch::abl::EfispLoad::Yes
+                || (identity.efisp_load == ltbox_patch::abl::EfispLoad::No
                     && identity.key_class != ltbox_patch::key_map::KeyClass::Testkey
                     && !(self.cross_region && self.wipe))
         })
@@ -342,9 +342,10 @@ impl FlashWizard {
     pub(crate) fn record_bootloader_decision(&mut self) {
         self.no_efisp_load = self.uses_gbl()
             && self.user_abl_path.is_none()
-            && self.firmware_identity.as_ref().is_some_and(|identity| {
-                identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::No
-            });
+            && self
+                .firmware_identity
+                .as_ref()
+                .is_some_and(|identity| identity.efisp_load == ltbox_patch::abl::EfispLoad::No);
     }
 
     pub(crate) fn bootloader_execution_allowed(&self) -> bool {
@@ -352,8 +353,8 @@ impl FlashWizard {
             && (!self.uses_gbl()
                 || self.user_abl_path.is_some()
                 || self.firmware_identity.as_ref().is_some_and(|identity| {
-                    identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::Yes
-                        || (identity.efisp_load == ltbox_patch::efisp_load::EfispLoad::No
+                    identity.efisp_load == ltbox_patch::abl::EfispLoad::Yes
+                        || (identity.efisp_load == ltbox_patch::abl::EfispLoad::No
                             && self.no_efisp_load)
                 }))
     }
@@ -428,7 +429,7 @@ mod flash_tests {
     fn identity(key_class: KeyClass, fingerprint: &str) -> FirmwareIdentity {
         FirmwareIdentity {
             key_class,
-            efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
+            efisp_load: ltbox_patch::abl::EfispLoad::Undetermined,
             fingerprint: Some(fingerprint.to_string()),
             model_token: None,
         }
@@ -486,7 +487,7 @@ mod flash_tests {
 
     #[test]
     fn canoe_efisp_routes_and_candidate_gates() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         for model in ["TB323FU", "TB324ZC"] {
             for state in [Yes, No, Undetermined] {
                 let mut identity = identity(
@@ -529,7 +530,7 @@ mod flash_tests {
 
     #[test]
     fn canoe_testkey_without_efisp_requires_an_efisp_bootloader() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
         for model in ["TB323FU", "TB324ZC"] {
             for firmware_state in [No, Undetermined, Yes] {
                 for token_only in [false, true] {
@@ -567,7 +568,7 @@ mod flash_tests {
 
     #[test]
     fn other_models_still_require_testkey_candidates() {
-        use ltbox_patch::efisp_load::EfispLoad::Yes;
+        use ltbox_patch::abl::EfispLoad::Yes;
         let mut wizard = FlashWizard {
             firmware_identity: Some(identity(
                 KeyClass::Lenovo,
@@ -585,7 +586,7 @@ mod flash_tests {
 
     #[test]
     fn bootloader_step_is_skippable_only_without_a_picked_abl() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Yes};
 
         // Non-GBL firmware: nothing picked is skippable.
         let mut wizard = FlashWizard {
@@ -640,7 +641,7 @@ mod flash_tests {
 
     #[test]
     fn cross_region_gbl_skip_depends_on_the_data_mode() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Yes};
         let mut firmware = identity(
             KeyClass::Lenovo,
             "Lenovo/TB323FU/TB323FU:15/build:user/release-keys",
@@ -687,7 +688,7 @@ mod flash_tests {
 
     #[test]
     fn bootloader_block_reason_explains_each_disabled_next() {
-        use ltbox_patch::efisp_load::EfispLoad::{No, Undetermined, Yes};
+        use ltbox_patch::abl::EfispLoad::{No, Undetermined, Yes};
 
         // Non-GBL firmware with a non-testkey ABL picked.
         let mut wizard = FlashWizard {
@@ -766,7 +767,7 @@ mod flash_tests {
         assert!(firmware_needs_bootloader_step(
             KeyClass::Lenovo,
             Some(other),
-            ltbox_patch::efisp_load::EfispLoad::Undetermined
+            ltbox_patch::abl::EfispLoad::Undetermined
         ));
 
         for model in ["TB323FU", "TB376FC", "TB390FU", "TB391FC"] {
@@ -774,19 +775,19 @@ mod flash_tests {
             assert!(!firmware_needs_bootloader_step(
                 KeyClass::Lenovo,
                 Some(&fingerprint),
-                ltbox_patch::efisp_load::EfispLoad::Yes
+                ltbox_patch::abl::EfispLoad::Yes
             ));
         }
 
         assert!(!firmware_needs_bootloader_step(
             KeyClass::Testkey,
             Some(other),
-            ltbox_patch::efisp_load::EfispLoad::Undetermined
+            ltbox_patch::abl::EfispLoad::Undetermined
         ));
         assert!(!firmware_needs_bootloader_step(
             KeyClass::Unknown,
             Some(other),
-            ltbox_patch::efisp_load::EfispLoad::Undetermined
+            ltbox_patch::abl::EfispLoad::Undetermined
         ));
     }
 }

@@ -616,10 +616,10 @@ pub fn build_patched_artifacts(
     fs::create_dir_all(&cfg.output_dir)?;
 
     if uses_gbl {
-        use crate::efisp_load::{EfispLoad, detect};
+        use crate::abl::{EfispLoad, detect_efisp};
         let abl = fs::read(cfg.work_dir.join("abl.img"))
             .map_err(|_| LtboxError::Patch(tr("err_abl_efisp_undetermined")))?;
-        match detect(&abl) {
+        match detect_efisp(&abl) {
             EfispLoad::Yes => {}
             EfispLoad::No => return Err(LtboxError::Patch(tr("err_abl_efisp_not_loaded"))),
             EfispLoad::Undetermined => {

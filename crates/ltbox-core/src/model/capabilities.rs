@@ -187,6 +187,29 @@ const PROFILES: [(&str, &ModelCapabilities); 11] = [
     (LAVIE_TAB_9QHD1_MODEL, &TB320FC),
 ];
 
+/// Known codename for `model`, canonicalizing a case-insensitive model token.
+/// Returns `None` for models without a codename in the table.
+pub fn codename_for_model(model: &str) -> Option<&'static str> {
+    let canonical = known_model(model).unwrap_or(model);
+    CODENAMES
+        .iter()
+        .find(|(_, mapped)| *mapped == canonical)
+        .map(|(codename, _)| *codename)
+}
+
+/// Canonical model for a known device codename.
+pub fn model_for_codename(codename: &str) -> Option<&'static str> {
+    CODENAMES
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(codename))
+        .map(|(_, model)| *model)
+}
+
+/// Known `(codename, canonical model)` pairs.
+pub fn model_codenames() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CODENAMES.into_iter()
+}
+
 /// Whether a fingerprint names the codename of model `model`.
 pub(super) fn codename_names_model(fp: &str, model: &str) -> bool {
     CODENAMES
@@ -339,6 +362,8 @@ mod tests {
                 "{fp}"
             );
             assert_eq!(known_model(model), Some(model), "{model}");
+            assert_eq!(codename_for_model(model), Some(codename), "{model}");
+            assert_eq!(model_for_codename(codename), Some(model), "{codename}");
         }
     }
 

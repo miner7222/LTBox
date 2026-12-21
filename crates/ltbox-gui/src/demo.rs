@@ -64,6 +64,7 @@ pub(crate) const VALID_SCENES: &[&str] = &[
     "view:root-run-id",
     "view:root-kernel-version",
     "view:advanced-region-target",
+    "view:abl-analysis",
     "view:sysupdate-rescue-loader",
     "view:sysupdate-rescue-region",
     "view:sysupdate-rescue-confirm",
@@ -97,6 +98,9 @@ pub(crate) enum Scene {
     RebootWait,
     Root(RootScene),
     AdvancedRegionTarget,
+    /// Analyze bootloader results: issue chips, key classes, an unknown
+    /// model and a failed file.
+    AblAnalysis,
     SysUpdateRescue(SysUpdateRescueScene),
     PartitionTable(PartitionTableScene),
     /// The `same:confirm` review with no tablet polled: Start disabled with
@@ -176,6 +180,7 @@ impl Scene {
             "view:root-run-id" => Some(Self::Root(RootScene::RunIdPopup)),
             "view:root-kernel-version" => Some(Self::Root(RootScene::KernelVersionPopup)),
             "view:advanced-region-target" => Some(Self::AdvancedRegionTarget),
+            "view:abl-analysis" => Some(Self::AblAnalysis),
             "view:sysupdate-rescue-loader" => {
                 Some(Self::SysUpdateRescue(SysUpdateRescueScene::Loader))
             }
@@ -268,6 +273,7 @@ impl Scene {
             | Self::RebootWait
             | Self::Root(_)
             | Self::AdvancedRegionTarget
+            | Self::AblAnalysis
             | Self::SysUpdateRescue(_)
             | Self::PartitionTable(_) => {}
         }
@@ -356,6 +362,7 @@ pub(crate) fn initialize(app: &mut App) {
         Scene::RebootWait => apply_reboot_wait_scene(app),
         Scene::Root(root_scene) => apply_root_scene(app, root_scene),
         Scene::AdvancedRegionTarget => apply_advanced_region_target_scene(app),
+        Scene::AblAnalysis => apply_abl_analysis_scene(app),
         Scene::SysUpdateRescue(rescue_scene) => apply_sysupdate_rescue_scene(app, rescue_scene),
         Scene::PartitionTable(table) => apply_partition_table_scene(app, table),
         Scene::FlashConfirmNoDevice => apply_wizard_scene(app, Flow::Same, WizardStep::Confirm),
@@ -597,6 +604,105 @@ fn apply_advanced_region_target_scene(app: &mut App) {
     app.region_target_popup_open = true;
 }
 
+fn apply_abl_analysis_scene(app: &mut App) {
+    use ltbox_patch::abl::{AblAnalysis, AblAvbKey, AblVulnerabilities, EfispLoad, PatchState};
+    use ltbox_patch::key_map::KeyClass;
+
+    const TESTKEY: &str = "2597c218aae470a130f61162feaae70afd97f011";
+    const LENOVO: &str = "8fcb864f11f53ed11284615fb67685522085d3a2";
+    let analysis = |model: Option<&'static str>,
+                    codename: Option<&'static str>,
+                    efisp_load: EfispLoad,
+                    vulnerable: bool,
+                    key: Option<(&str, KeyClass)>| AblAnalysis {
+        file_size: 270_136,
+        sha256: "9646e56e4d5078d1149052f4c47b12b6d6274650a8a4cd3d9c0defac473ed080".into(),
+        device_model: model,
+        device_codename: codename,
+        efisp_load,
+        avb_key_sha1: key.map(|(sha1, _)| sha1.to_string()),
+        avb_key_bits: key.map(|_| 4096),
+        avb_key_references: key.map(|_| 1),
+        avb_key_class: key.map_or(KeyClass::Unknown, |(_, class)| class),
+        avb_keys: key
+            .map(|(sha1, _)| AblAvbKey {
+                sha1: sha1.to_string(),
+                bits: 4096,
+                references: 1,
+                raw_offset: 0x2_4000,
+            })
+            .into_iter()
+            .collect(),
+        vulnerabilities: if vulnerable {
+            AblVulnerabilities {
+                no_avb: PatchState::Vulnerable,
+                cmdline_gpu_preemption: PatchState::Vulnerable,
+                cmdline_hw_fence: PatchState::Vulnerable,
+            }
+        } else {
+            AblVulnerabilities {
+                no_avb: PatchState::Patched,
+                ..AblVulnerabilities::default()
+            }
+        },
+    };
+    let row = |path: &str, result| AblAnalysisRow {
+        path: std::path::PathBuf::from(path),
+        result,
+    };
+    let rows = vec![
+        row(
+            "/Users/ltbox/Firmware/TB323FU_ROW_OPEN_USER_Q00011.0_W_ZUI_17.0.10.187_ST_250718/abl.elf",
+            Ok(analysis(
+                Some("TB323FU"),
+                Some("baldur"),
+                EfispLoad::Yes,
+                true,
+                Some((LENOVO, KeyClass::Lenovo)),
+            )),
+        ),
+        row(
+            "/Users/ltbox/Firmware/abl_tb320.elf",
+            Ok(analysis(
+                Some("TB320FC"),
+                Some("asphalt"),
+                EfispLoad::No,
+                false,
+                Some((TESTKEY, KeyClass::Testkey)),
+            )),
+        ),
+        row(
+            "/Users/ltbox/Firmware/abl_tb710.elf",
+            Ok(analysis(
+                Some("TB710FU"),
+                Some("topaz"),
+                EfispLoad::No,
+                true,
+                Some((TESTKEY, KeyClass::Testkey)),
+            )),
+        ),
+        row(
+            "/Users/ltbox/Firmware/abl_unknown.img",
+            Ok(analysis(None, None, EfispLoad::Undetermined, false, None)),
+        ),
+        row(
+            "/Users/ltbox/Firmware/vendor_boot.img",
+            Err("ABL LinuxLoader EFI not found".to_string()),
+        ),
+    ];
+    app.current_view = View::Advanced;
+    app.adv_wizard = AdvWizard {
+        action: Some(AdvAction::AblAnalysis),
+        step: AdvStep::Info,
+        file_paths: rows
+            .iter()
+            .map(|row| row.path.display().to_string())
+            .collect(),
+        abl_report: Some(AblAnalysisReport { rows }),
+        ..AdvWizard::default()
+    };
+}
+
 fn apply_sysupdate_rescue_scene(app: &mut App, scene: SysUpdateRescueScene) {
     app.current_view = View::SystemUpdate;
     app.sysupdate = SysUpdateWizard {
@@ -746,7 +852,7 @@ fn apply_wizard_scene(app: &mut App, flow: Flow, step: WizardStep) {
         // Bootloader step out, so the step indices above stay valid.
         firmware_identity: matches!(step, WizardStep::Confirm | WizardStep::Flash).then(|| {
             FirmwareIdentity {
-                efisp_load: ltbox_patch::efisp_load::EfispLoad::Undetermined,
+                efisp_load: ltbox_patch::abl::EfispLoad::Undetermined,
                 key_class: ltbox_patch::key_map::KeyClass::Testkey,
                 fingerprint: Some(
                     "Lenovo/TB520FU_ROW/TB520FU:16/BP2A.250605.031/ZUI_17.5.10.096_ST_251127:user/release-keys"
@@ -990,6 +1096,7 @@ mod tests {
             ("view:root-run-id", View::Root),
             ("view:root-kernel-version", View::Root),
             ("view:advanced-region-target", View::Advanced),
+            ("view:abl-analysis", View::Advanced),
             ("view:sysupdate-rescue-loader", View::SystemUpdate),
             ("view:sysupdate-rescue-region", View::SystemUpdate),
             ("view:sysupdate-rescue-confirm", View::SystemUpdate),
@@ -1001,6 +1108,7 @@ mod tests {
             match scene {
                 Scene::Root(root_scene) => apply_root_scene(&mut app, root_scene),
                 Scene::AdvancedRegionTarget => apply_advanced_region_target_scene(&mut app),
+                Scene::AblAnalysis => apply_abl_analysis_scene(&mut app),
                 Scene::SysUpdateRescue(rescue_scene) => {
                     apply_sysupdate_rescue_scene(&mut app, rescue_scene)
                 }
@@ -1049,6 +1157,14 @@ mod tests {
                     assert_eq!(app.adv_wizard.region_target, None);
                     assert_eq!(app.adv_wizard.region_target_pending, None);
                     assert!(app.region_target_popup_open);
+                }
+                Scene::AblAnalysis => {
+                    assert!(app.adv_wizard.is_abl_analysis());
+                    assert!(app.adv_wizard.is_in_exec());
+                    let report = app.adv_wizard.abl_report.as_ref().unwrap();
+                    assert_eq!(report.rows.len(), app.adv_wizard.file_paths.len());
+                    assert_eq!(report.with_known_issues(), 2);
+                    assert!(report.rows.iter().any(|row| row.result.is_err()));
                 }
                 Scene::SysUpdateRescue(rescue_scene) => {
                     assert_eq!(app.sysupdate.action, Some(SysUpdateAction::Rescue));

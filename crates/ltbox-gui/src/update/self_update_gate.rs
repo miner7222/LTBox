@@ -247,9 +247,11 @@ impl Message {
                 | SysMsg::SysRescueRegionConfirm
                 | SysMsg::SysRescueRegionPopupDismiss,
             ) => UpdatePolicy::Block,
-            Self::Adv(AdvMsg::AdvImageInfoExecDone(..) | AdvMsg::AdvDetectArbExecDone(..)) => {
-                UpdatePolicy::Completion
-            }
+            Self::Adv(
+                AdvMsg::AdvImageInfoExecDone(..)
+                | AdvMsg::AdvAblAnalysisExecDone(..)
+                | AdvMsg::AdvDetectArbExecDone(..),
+            ) => UpdatePolicy::Completion,
             Self::Adv(
                 AdvMsg::AdvConfirm(..)
                 | AdvMsg::AdvExec(..)
@@ -261,6 +263,10 @@ impl Message {
                 | AdvMsg::AdvWizBrowseDone(..)
                 | AdvMsg::AdvWizBrowseManyDone(..)
                 | AdvMsg::AdvImageInfoExecStart
+                | AdvMsg::AdvAblAnalysisExecStart
+                | AdvMsg::AdvAblExportCsv
+                | AdvMsg::AdvAblCsvPath(..)
+                | AdvMsg::AdvAblCsvSaved(..)
                 | AdvMsg::AdvDetectArbExecStart
                 | AdvMsg::AdvWizOpenRegionTarget
                 | AdvMsg::AdvWizOpenOutputFolder,

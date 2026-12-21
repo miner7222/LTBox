@@ -59,9 +59,9 @@ pub(crate) fn efisp_suffix_for_vendor_boot(
 
 /// Require positive evidence that this ABL loads efisp.
 pub(crate) fn verify_abl_efisp(path: &std::path::Path, partition: &str) -> Result<(), String> {
-    use ltbox_patch::efisp_load::{EfispLoad, detect};
+    use ltbox_patch::abl::{EfispLoad, detect_efisp};
     let load = std::fs::read(path)
-        .map(|data| detect(&data))
+        .map(|data| detect_efisp(&data))
         .unwrap_or_default();
     match load {
         EfispLoad::Yes => Ok(()),
