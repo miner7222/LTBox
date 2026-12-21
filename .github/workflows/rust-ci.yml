@@ -148,6 +148,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: cross-clippy-cache-metrics
@@ -341,6 +342,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: windows-cross-${{ matrix.name }}-cache-metrics
@@ -474,6 +476,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: linux-release-${{ matrix.arch }}-cache-metrics
@@ -581,6 +584,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: macos-cache-metrics
@@ -657,6 +661,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: macos-test-${{ matrix.arch }}-cache-metrics
@@ -728,6 +733,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: windows-cache-metrics
@@ -804,6 +810,7 @@ jobs:
 
       - name: Upload cache measurements
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: linux-test-cache-metrics
