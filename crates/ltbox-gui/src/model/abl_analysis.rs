@@ -279,10 +279,11 @@ mod tests {
 
     #[test]
     fn csv_exports_analysis_and_error_rows_with_escaping() {
+        let path = PathBuf::from("firmware,test").join("abl.elf");
         let report = AblAnalysisReport {
             rows: vec![
                 AblAnalysisRow {
-                    path: PathBuf::from(r"C:\firmware,test\abl.elf"),
+                    path: path.clone(),
                     result: Ok(analysis(
                         EfispLoad::Yes,
                         PatchState::Vulnerable,
@@ -301,13 +302,11 @@ mod tests {
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 3);
         assert!(lines[0].starts_with("file,path,model,codename,size,sha256"));
-        assert!(
-            lines[1].starts_with(
-                r#"abl.elf,"C:\firmware,test\abl.elf",TB323FU,baldur,123,abc123,yes,vulnerable,vulnerable,vulnerable,patched,testkey,2597c218aae470a130f61162feaae70afd97f011,4096,2,2597c218aae470a130f61162feaae70afd97f011;cdbb77177f731920bbe0a0f94f84d9038ae0617d,"#
-            ),
-            "{}",
-            lines[1]
+        let expected = format!(
+            r#"abl.elf,"{}",TB323FU,baldur,123,abc123,yes,vulnerable,vulnerable,vulnerable,patched,testkey,2597c218aae470a130f61162feaae70afd97f011,4096,2,2597c218aae470a130f61162feaae70afd97f011;cdbb77177f731920bbe0a0f94f84d9038ae0617d,"#,
+            path.display()
         );
+        assert!(lines[1].starts_with(&expected), "{}", lines[1]);
         assert_eq!(
             lines[2],
             r#""bad""file.elf","bad""file.elf",,,,,,,,,,,,,,,not an ABL image"#
