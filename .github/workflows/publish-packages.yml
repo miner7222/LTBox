@@ -108,8 +108,16 @@ jobs:
           printf 'rpm\n' > packaging-stage/ltbox.install-source
           rpm_signing_key_file=""
           rpm_signing_key_id=""
+          signing_key="packaging-stage/repository-signing-key.asc"
+          signing_home=""
+          # Remove the private key and keyring on every exit, not only after
+          # a successful RPM build.
+          cleanup_signing() {
+            rm -f "${signing_key}"
+            if [[ -n "${signing_home}" ]]; then rm -rf "${signing_home}"; fi
+          }
+          trap cleanup_signing EXIT
           if [[ -n "${REPO_GPG_PRIVATE_KEY}" && -n "${REPO_GPG_PASSPHRASE}" ]]; then
-            signing_key="packaging-stage/repository-signing-key.asc"
             printf '%s\n' "${REPO_GPG_PRIVATE_KEY}" > "${signing_key}"
             chmod 0600 "${signing_key}"
 
@@ -149,7 +157,7 @@ jobs:
             --config packaging/linux/nfpm.yaml \
             --packager rpm \
             --target "/work/dist/ltbox-${version}-1.${RPM_ARCH}.rpm"
-          rm -f packaging-stage/repository-signing-key.asc
+          cleanup_signing
 
           (
             cd dist
