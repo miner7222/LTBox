@@ -123,7 +123,7 @@ impl App {
     ///
     /// Floors are only populated by a bootloader-mode poll, so their presence
     /// is the "in bootloader" test. The model check keeps rollback-unprotected
-    /// models (TB322FC, TB324ZC) from offering a breakdown behind a cell that
+    /// models (TB322FC) from offering a breakdown behind a cell that
     /// reads "No".
     #[cfg(test)]
     pub(crate) fn rollback_detail_available(&self) -> bool {

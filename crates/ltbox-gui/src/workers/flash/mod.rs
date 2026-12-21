@@ -188,7 +188,7 @@ struct EdlStartProbe {
     /// when no supported SKU token matched.
     model_token: String,
     /// Component-wise device rollback floors `(boot, vbmeta_system)` (the MAX of each location
-    /// across both slots), or `None` for a model without rollback protection (TB322FC, TB324ZC).
+    /// across both slots), or `None` for a model without rollback protection (TB322FC).
     rollback_floors: Option<(u64, u64)>,
 }
 
@@ -301,7 +301,7 @@ fn read_edl_start_device(
         live_tr!("Flash", "live_rescue_model_check_ok");
     }
 
-    // Models without rollback protection (TB322FC, TB324ZC) have no index to read.
+    // Models without rollback protection (TB322FC) have no index to read.
     if !capabilities(&model_token).rollback.is_protected() {
         return Ok(EdlStartProbe {
             model_token,

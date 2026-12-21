@@ -215,7 +215,7 @@ pub(crate) fn current_unix_timestamp() -> Option<u64> {
 /// unknown.
 ///
 /// `is_rollback_protected_model` treats every model except the unprotected
-/// ones (TB322FC, TB324ZC) as protected, so an empty model would read "Yes"
+/// TB322FC as protected, so an empty model would read "Yes"
 /// instead of the em dash other fields show.
 pub(crate) fn arb_from_model(model: &str) -> &'static str {
     if model.trim().is_empty() {

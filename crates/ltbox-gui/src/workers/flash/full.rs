@@ -617,10 +617,8 @@ fn build_flash_plan(
             .into_iter()
             .flat_map(fingerprint_capabilities)
     };
-    // The efisp GBL route, not rollback policy: TB324ZC takes the same route
-    // as TB323FU without enforcing rollback protection.
-    let canoe_skip_region =
-        device_caps.root_uses_gbl || firmware_caps().any(|caps| caps.root_uses_gbl);
+    let canoe_skip_region = device_caps.rollback == RollbackPolicy::Gbl
+        || firmware_caps().any(|caps| caps.rollback == RollbackPolicy::Gbl);
 
     // `target_is_canoe` (GBL provisioning) follows only the target firmware, never device
     // identity; it was resolved before device access for ABL validation.
@@ -1148,7 +1146,7 @@ fn stage_overlays(
                 }
                 match probe.rollback_floors {
                     None => {
-                        // Rollback-unprotected models (TB322FC, TB324ZC) are PRC-only. The pre-EDL UI gates on
+                        // Rollback-unprotected models (TB322FC) are PRC-only. The pre-EDL UI gates on
                         // cross-region / non-CN country never fired (the model was unknown), so enforce them here,
                         // before any region or country write.
                         let non_cn_country = cfg
@@ -1462,24 +1460,18 @@ fn stage_overlays(
         // device probes are necessary to discover a downgrade, but no program
         // or erase command may precede this check, including with mode Off.
         let firmware = firmware_rollback_indices(fw_dir)?;
-        let floors = if !is_rollback_protected_model(&run.device_model) {
-            // Unprotected model: no floor; only Manual targets still need the testkey/_arb chain this
-            // path cannot run.
-            RollbackIndices {
-                boot: 0,
-                vbmeta_system: 0,
-            }
-        } else if let Some(floors) = device_rollback_floors(edl_floors, fastboot_rollback_floors) {
-            floors
-        } else {
-            let stage =
-                tempfile::tempdir().map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
-            let device = read_device_vbmeta(session, active_slot, stage.path())?;
-            RollbackIndices {
-                boot: device.boot_floor,
-                vbmeta_system: device.vbs_floor,
-            }
-        };
+        let floors =
+            if let Some(floors) = device_rollback_floors(edl_floors, fastboot_rollback_floors) {
+                floors
+            } else {
+                let stage = tempfile::tempdir()
+                    .map_err(|e| tr_args!("err_arb_work_dir_failed", error = e))?;
+                let device = read_device_vbmeta(session, active_slot, stage.path())?;
+                RollbackIndices {
+                    boot: device.boot_floor,
+                    vbmeta_system: device.vbs_floor,
+                }
+            };
         validate_no_efisp_rollback(firmware, floors, manual_plan.map(|p| p.targets))?;
     } else if rb_mode == ltbox_patch::rollback::RollbackMode::Manual {
         let staged = (|| {
@@ -1510,15 +1502,8 @@ fn stage_overlays(
             }
         })();
         (arb_patched, canoe_arb_need) = staged?;
-    } else if rb_mode != ltbox_patch::rollback::RollbackMode::Off
-        && target_is_canoe
-        && !is_rollback_protected_model(&run.device_model)
-    {
-        // GBL route without rollback protection (TB324ZC): no device index read, no testkey re-sign,
-        // no `_arb` GBL. Manual targets were handled above.
-        live_tr!("ARB", "arb_detect_no_anti_rollback");
     } else if rb_mode != ltbox_patch::rollback::RollbackMode::Off && target_is_canoe {
-        // Protected GBL models (TB323FU) stage the testkey chain whenever the install is a downgrade,
+        // Protected GBL models (TB323FU, TB324ZC) stage the testkey chain whenever the install is a downgrade,
         // independent of region/wipe: the matching `_arb` GBL is flashed to efisp in the same `need`
         // cases, keeping the chain and its root of trust paired. Fastboot normally does not expose the
         // index, so the floor follows the single rollback floor rule: a Fastboot stored floor, else the
