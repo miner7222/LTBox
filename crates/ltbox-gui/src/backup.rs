@@ -215,11 +215,7 @@ pub(crate) fn write_backup_manifest(
                 .to_string_lossy()
                 .into_owned(),
             size_bytes,
-            sha256: hash
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha256: base16ct::lower::encode_string(&hash.finalize()),
             fingerprint: avb.as_ref().and_then(ltbox_patch::avb::build_fingerprint),
             rollback_index: avb.as_ref().map(|info| info.rollback_index),
         });

@@ -278,7 +278,7 @@ fn sha1_hash(data: &[u8]) -> String {
     use digest::Digest;
     let mut h = sha1::Sha1::new();
     h.update(data);
-    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    base16ct::lower::encode_string(&h.finalize())
 }
 
 #[cfg(test)]

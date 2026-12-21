@@ -122,11 +122,7 @@ pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(base16ct::lower::encode_string(&hasher.finalize()))
 }
 
 /// The 64 hex digits of a GitHub `sha256:<hex>` digest, or `None` when it is

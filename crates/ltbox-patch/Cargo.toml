@@ -20,6 +20,7 @@ getrandom = { workspace = true }
 zip = { workspace = true }
 flate2 = { workspace = true }
 base64 = { workspace = true }
+base16ct = { workspace = true }
 fs-err = { workspace = true }
 lzma-rust2 = { workspace = true }
 # The ABL detector matches Python/liblzma's strict stream-end validation.

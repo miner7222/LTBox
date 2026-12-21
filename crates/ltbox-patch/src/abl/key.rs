@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use ltbox_core::LtboxError;
 use sha1::{Digest, Sha1};
 
-use super::lowercase_hex;
 #[cfg(test)]
 use super::pe::{self, Decoder, TieBreak};
 use super::pe::{PeImage, read_u32_le, sign_extend};
@@ -22,7 +21,7 @@ pub(super) struct KeyBlob {
 }
 
 pub(super) fn fingerprint(blob: &[u8]) -> String {
-    lowercase_hex(&Sha1::digest(blob))
+    base16ct::lower::encode_string(&Sha1::digest(blob))
 }
 
 /// Highest-reference key, breaking ties by the earliest raw offset.

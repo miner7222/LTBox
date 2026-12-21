@@ -125,7 +125,7 @@ pub fn analyze_abl_bytes(raw: &[u8]) -> Result<AblAnalysis, LtboxError> {
 
     Ok(AblAnalysis {
         file_size: raw.len() as u64,
-        sha256: lowercase_hex(&Sha256::digest(raw)),
+        sha256: base16ct::lower::encode_string(&Sha256::digest(raw)),
         device_model,
         device_codename,
         efisp_load,
@@ -152,24 +152,9 @@ pub fn extract_avb_pubkey_sha1(path: &Path) -> Result<String, LtboxError> {
         .ok_or_else(|| LtboxError::Avb("ABL AVB public-key blob not found".to_string()))
 }
 
-fn lowercase_hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(char::from(HEX[usize::from(byte >> 4)]));
-        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn lowercase_hex_pads_bytes() {
-        assert_eq!(lowercase_hex(&[0, 1, 0xab, 0xff]), "0001abff");
-    }
 
     #[test]
     #[ignore = "needs LTBOX_TEST_ABL_DIR=/path/to/abl/fixtures"]
