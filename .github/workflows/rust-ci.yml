@@ -1,9 +1,12 @@
 name: Rust CI
 
 # Windows binaries are cross-built; Windows, Linux, and macOS tests run natively.
+# Only pull requests cancel a running run. A started push run on main or a tag
+# finishes, so its main caches get saved; a newer push still replaces a run
+# that is only pending.
 concurrency:
-  group: rust-ci-${{ github.ref_name }}
-  cancel-in-progress: true
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   push:

@@ -10,9 +10,11 @@ on:
 permissions:
   contents: read
 
+# Only pull requests cancel a running run; a newer push still replaces a
+# pending one.
 concurrency:
   group: ci-validation-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   validate:
