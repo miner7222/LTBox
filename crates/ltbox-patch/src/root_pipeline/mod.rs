@@ -354,17 +354,18 @@ fn nightly_artifact_url(repo: &str, artifact_id: u64) -> String {
     format!("https://nightly.link/{repo}/actions/artifacts/{artifact_id}.zip")
 }
 
-/// `gh-proxy.com` URL for the same artifact ZIP. It is a closed third-party
-/// relay, so it is used only through [`download_nightly_artifact`], which
-/// requires the bytes to match the digest GitHub reports.
-fn nightly_fallback_url(repo: &str, artifact_id: u64) -> String {
-    format!(
-        "https://gh-proxy.com/https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip"
-    )
+/// Relay URLs for the same artifact ZIP, in the order they are tried. The
+/// relays are closed third-party services, so they are used only through
+/// [`download_nightly_artifact`], which requires the bytes to match the
+/// digest GitHub reports.
+fn nightly_fallback_urls(repo: &str, artifact_id: u64) -> Vec<String> {
+    ltbox_core::github_relay::relay_urls(&format!(
+        "https://api.github.com/repos/{repo}/actions/artifacts/{artifact_id}/zip"
+    ))
 }
 
 /// Download a workflow artifact ZIP to `out_path`: `nightly.link` first, then
-/// `gh-proxy.com` when the mirror fails.
+/// each GitHub relay in turn when the mirror fails.
 ///
 /// The fallback is never trusted on its own. It is tried only when the
 /// artifact metadata carries a well-formed SHA-256 digest, and its bytes reach
@@ -398,29 +399,38 @@ fn download_nightly_artifact_with(
     let digest = artifact.digest.as_deref();
     if ltbox_core::crypto::github_sha256_hex(digest).is_none() {
         return Err(LtboxError::Download(format!(
-            "{mirror_error}; gh-proxy.com fallback not tried: GitHub reports no SHA-256 digest for artifact `{name}`"
+            "{mirror_error}; relay fallback not tried: GitHub reports no SHA-256 digest for artifact `{name}`"
         )));
     }
-    live_tr!(
-        "Nightly",
-        "log_nightly_mirror_fallback",
-        artifact = name,
-        error = mirror_error
-    );
+    let relays = nightly_fallback_urls(repo, artifact.id);
+    if let Some(first) = relays.first() {
+        live_tr!(
+            "Nightly",
+            "log_nightly_mirror_fallback",
+            artifact = name,
+            error = mirror_error,
+            relay = ltbox_core::github_relay::relay_host(first)
+        );
+    }
     // Verify in a sibling nobody reads, so unverified bytes never sit at
     // `out_path` even if the cleanup below fails.
     let mut unverified = out_path.as_os_str().to_owned();
     unverified.push(".unverified");
     let unverified = PathBuf::from(unverified);
-    fetch(&nightly_fallback_url(repo, artifact.id), &unverified)
-        .and_then(|()| ltbox_core::crypto::verify_github_sha256_digest(&unverified, digest))
-        .and_then(|()| Ok(fs::rename(&unverified, out_path)?))
-        .map_err(|fallback_error| {
-            let _ = fs::remove_file(&unverified);
-            LtboxError::Download(format!(
-                "{mirror_error}; gh-proxy.com fallback for artifact `{name}`: {fallback_error}"
-            ))
-        })?;
+    ltbox_core::github_relay::first_relay(&relays, |relayed| {
+        fetch(relayed, &unverified)
+            .and_then(|()| ltbox_core::crypto::verify_github_sha256_digest(&unverified, digest))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&unverified);
+            })
+    })
+    .and_then(|()| Ok(fs::rename(&unverified, out_path)?))
+    .map_err(|fallback_error| {
+        let _ = fs::remove_file(&unverified);
+        LtboxError::Download(format!(
+            "{mirror_error}; relay fallback for artifact `{name}`: {fallback_error}"
+        ))
+    })?;
     live_tr!("Nightly", "log_nightly_fallback_verified", artifact = name);
     Ok(())
 }
@@ -922,11 +932,21 @@ mod root_target_tests {
     }
 
     /// Run the artifact download against a fake transport: `nightly.link`
-    /// fails with a 500 and `gh-proxy.com` serves `proxied`. Returns the
+    /// fails with a 500 and every relay serves `proxied`. Returns the
     /// result, the URLs requested, and whether a download was left behind.
     fn fallback_download(
         digest: Option<String>,
         proxied: &[u8],
+    ) -> (Result<()>, Vec<String>, bool) {
+        fallback_download_via(digest, proxied, "https://")
+    }
+
+    /// [`fallback_download`] where only relay URLs starting with `serving`
+    /// answer; the others are unreachable.
+    fn fallback_download_via(
+        digest: Option<String>,
+        proxied: &[u8],
+        serving: &str,
     ) -> (Result<()>, Vec<String>, bool) {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("artifact.zip");
@@ -944,34 +964,75 @@ mod root_target_tests {
             if url.starts_with("https://nightly.link/") {
                 return Err(LtboxError::Download("http status: 500".into()));
             }
+            if !url.starts_with(serving) {
+                return Err(LtboxError::Unreachable(format!("{url}: refused")));
+            }
             fs::write(path, proxied)?;
             Ok(())
         });
+        // Whatever the outcome, no unverified bytes stay behind.
+        assert!(!temp.path().join("artifact.zip.unverified").exists());
         (result, requested.into_inner(), out.exists())
+    }
+
+    const ARTIFACT_API_URL: &str = "https://api.github.com/repos/o/r/actions/artifacts/7/zip";
+
+    fn sha256_digest(payload: &[u8]) -> String {
+        let hashed = tempfile::NamedTempFile::new().unwrap();
+        fs::write(hashed.path(), payload).unwrap();
+        format!(
+            "sha256:{}",
+            ltbox_core::crypto::sha256_file_hex(hashed.path()).unwrap()
+        )
+    }
+
+    #[test]
+    fn nightly_fallback_tries_the_next_relay() {
+        let payload = b"artifact zip bytes";
+        let (result, requested, kept) = fallback_download_via(
+            Some(sha256_digest(payload)),
+            payload,
+            "https://gh-proxy.org/",
+        );
+        result.unwrap();
+        assert_eq!(
+            requested[1..],
+            [
+                format!("https://gh-proxy.com/{ARTIFACT_API_URL}"),
+                format!("https://gh-proxy.org/{ARTIFACT_API_URL}"),
+            ]
+        );
+        assert!(kept);
     }
 
     #[test]
     fn nightly_fallback_requires_a_matching_github_digest() {
-        const PROXY_URL: &str =
-            "https://gh-proxy.com/https://api.github.com/repos/o/r/actions/artifacts/7/zip";
+        let proxy_url = format!("https://gh-proxy.com/{ARTIFACT_API_URL}");
         let payload = b"artifact zip bytes";
-        let hashed = tempfile::NamedTempFile::new().unwrap();
-        fs::write(hashed.path(), payload).unwrap();
-        let good = format!(
-            "sha256:{}",
-            ltbox_core::crypto::sha256_file_hex(hashed.path()).unwrap()
-        );
+        let good = sha256_digest(payload);
 
         let (result, requested, kept) = fallback_download(Some(good.clone()), payload);
         result.unwrap();
         assert_eq!(requested.len(), 2);
-        assert_eq!(requested[1], PROXY_URL);
+        assert_eq!(requested[1], proxy_url);
         assert!(kept);
 
-        // Bytes that do not match the digest are rejected and deleted.
-        let (result, _, kept) = fallback_download(Some(good), b"tampered");
+        // Bytes that do not match the digest are rejected and deleted, from
+        // every relay in turn.
+        let (result, requested, kept) = fallback_download(Some(good), b"tampered");
         let err = result.unwrap_err().to_string();
         assert!(err.contains("http status: 500") && err.contains("SHA-256 mismatch"));
+        assert_eq!(requested.len(), 3);
+        assert!(!kept);
+
+        // The first relay serves bad bytes and the next is unreachable.
+        let (result, requested, kept) = fallback_download_via(
+            Some(sha256_digest(payload)),
+            b"tampered",
+            "https://gh-proxy.com/",
+        );
+        assert!(result.unwrap_err().to_string().contains("refused"));
+        assert_eq!(requested.len(), 3);
         assert!(!kept);
 
         // No usable digest: the proxy is never contacted.
@@ -987,27 +1048,31 @@ mod root_target_tests {
         }
     }
 
-    /// Live contract for the fallback leg alone: with `nightly.link` forced to
-    /// fail, `gh-proxy.com` must serve bytes matching GitHub's digest.
+    /// Live contract for the fallback leg alone: with `nightly.link` and the
+    /// other relays forced to fail, each relay must serve bytes matching
+    /// GitHub's digest.
     #[test]
-    #[ignore = "hits the GitHub API + gh-proxy.com; run manually"]
-    fn gh_proxy_fallback_serves_the_digest_github_reports() {
+    #[ignore = "hits the GitHub API, gh-proxy.com and gh-proxy.org; run manually"]
+    fn each_relay_fallback_serves_the_digest_github_reports() {
         let (repo, run_id) = resolve_nightly_run(RootProvider::KernelSU, None).unwrap();
         let artifacts = GitHubClient::new(repo)
             .unwrap()
             .workflow_artifact_details(run_id)
             .unwrap();
         let artifact = nightly_artifact(&artifacts, repo, run_id, "manager").unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let out = temp.path().join("manager.zip");
-        download_nightly_artifact_with(repo, artifact, &out, |url, path| {
-            if url.starts_with("https://nightly.link/") {
-                return Err(LtboxError::Download("forced mirror failure".into()));
-            }
-            ltbox_core::downloader::download_to_file(url, path)
-        })
-        .unwrap();
-        ltbox_core::crypto::verify_github_sha256_digest(&out, artifact.digest.as_deref()).unwrap();
+        for relay in ["https://gh-proxy.com/", "https://gh-proxy.org/"] {
+            let temp = tempfile::tempdir().unwrap();
+            let out = temp.path().join("manager.zip");
+            download_nightly_artifact_with(repo, artifact, &out, |url, path| {
+                if !url.starts_with(relay) {
+                    return Err(LtboxError::Download("forced failure".into()));
+                }
+                ltbox_core::downloader::download_to_file(url, path)
+            })
+            .unwrap();
+            ltbox_core::crypto::verify_github_sha256_digest(&out, artifact.digest.as_deref())
+                .unwrap();
+        }
     }
 
     #[test]

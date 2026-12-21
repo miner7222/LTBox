@@ -571,7 +571,7 @@ pub(crate) enum SettingsMsg {
     /// remembered and reused on its next loader step.
     SetRememberEdlLoader(bool),
     SetSkipModelCheck(bool),
-    /// Grant or withdraw consent to the `gh-proxy.com` relay used when
+    /// Grant or withdraw consent to the GitHub relays (`gh-proxy.com`, `gh-proxy.org`) used when
     /// GitHub is unreachable.
     SetGithubRelay(bool),
     /// Create and open the persistent device-backup directory.

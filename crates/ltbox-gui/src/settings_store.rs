@@ -180,7 +180,7 @@ pub struct PersistedSettings {
     /// automatically. On by default.
     #[serde(default = "default_remember_edl_loader")]
     pub remember_edl_loader: bool,
-    /// The user's consent to fetch root files through `gh-proxy.com` when
+    /// The user's consent to fetch root files through the GitHub relays when
     /// GitHub is unreachable. Off by default: nothing the relay serves can be
     /// verified against GitHub.
     #[serde(default)]

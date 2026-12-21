@@ -202,7 +202,7 @@ pub(crate) struct App {
     /// Reuse the loader a model last uploaded successfully, skipping its loader
     /// step. Off means every loader prompt shows its picker.
     pub(crate) remember_edl_loader: bool,
-    /// Consent to the `gh-proxy.com` relay; mirrored into
+    /// Consent to the GitHub relays; mirrored into
     /// `ltbox_core::github_relay`, which the download paths read.
     pub(crate) github_relay_allowed: bool,
     /// "Skip model check"; mirrored into `ltbox_core::model`, which the

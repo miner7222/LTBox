@@ -212,13 +212,16 @@ impl GitHubClient {
         if !self.relay {
             return direct;
         }
-        let Some(relayed) = crate::github_relay::retry_url(&url, error) else {
+        let relays = crate::github_relay::retry_urls(&url, error);
+        if relays.is_empty() {
             return direct;
-        };
+        }
         // Cached under the relay URL, so a relayed body is never served to a
         // client that did not opt into the relay.
-        cached_json(&RESPONSE_CACHE, &relayed, self.bypass_cache, || {
-            self.fetch_json(&relayed)
+        crate::github_relay::first_relay(&relays, |relayed| {
+            cached_json(&RESPONSE_CACHE, relayed, self.bypass_cache, || {
+                self.fetch_json(relayed)
+            })
         })
     }
 
