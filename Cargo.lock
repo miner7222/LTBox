@@ -3293,6 +3293,7 @@ dependencies = [
  "ltbox-core",
  "lzma-rust2 0.26.1",
  "magiskboot",
+ "memchr",
  "serde",
  "serde_json",
  "sha1",

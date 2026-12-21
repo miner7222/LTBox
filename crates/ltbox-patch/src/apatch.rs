@@ -43,9 +43,7 @@ pub fn patch_boot(work_dir: &Path, kpm_paths: &[PathBuf], superkey: &str) -> Res
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 /// The kernel's own `.config` (`CONFIG_IKCONFIG`): a gzip stream between the

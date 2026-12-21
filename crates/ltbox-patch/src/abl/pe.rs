@@ -225,7 +225,7 @@ pub(super) fn find_pe_candidates(data: &[u8]) -> Vec<PeCandidate> {
     while cursor < data.len() && images.len() < MAX_PE_CANDIDATES {
         let Some(relative_mz) = data
             .get(cursor..)
-            .and_then(|tail| tail.windows(2).position(|window| window == b"MZ"))
+            .and_then(|tail| memchr::memmem::find(tail, b"MZ"))
         else {
             break;
         };

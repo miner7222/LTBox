@@ -124,7 +124,7 @@ pub fn patch_boot(work_dir: &Path, kernel_src: &Path) -> Result<PathBuf> {
 fn extract_linux_version(kernel_path: &Path) -> Option<String> {
     let data = fs::read(kernel_path).ok()?;
     const MARKER: &[u8] = b"Linux version ";
-    let idx = data.windows(MARKER.len()).position(|w| w == MARKER)?;
+    let idx = memchr::memmem::find(&data, MARKER)?;
     let rest = &data[idx + MARKER.len()..];
     // Stop at first non-digit/dot to avoid trailing `(builder@host) #...` cruft.
     let mut out = String::new();

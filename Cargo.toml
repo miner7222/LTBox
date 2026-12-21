@@ -48,6 +48,9 @@ flate2 = "1"
 base64 = "0.23"
 # Lowercase hex for digests. Already built through the RustCrypto stack.
 base16ct = { version = "1", features = ["alloc"] }
+# Substring search in kernel and bootloader images. Already built through
+# serde_json and roxmltree.
+memchr = "2"
 tar = { version = "0.4", default-features = false }
 # Zstd (decompress ported-ROM `*.img.zst` payloads, e.g. `super.img.zst`).
 # Already linked transitively via kptools, so this adds no new C build surface.

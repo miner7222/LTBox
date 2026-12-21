@@ -70,7 +70,7 @@ fn get_cap_cnt(buf: &[u8]) -> i32 {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
+    memchr::memmem::find(haystack, needle).is_some()
 }
 
 /// Build every candidate credential pattern for a given usage width, in the

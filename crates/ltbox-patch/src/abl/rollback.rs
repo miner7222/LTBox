@@ -70,7 +70,7 @@ fn classify(evidence: Evidence) -> RollbackProtection {
 }
 
 fn contains(pe: &PeImage, needle: &[u8]) -> bool {
-    !needle.is_empty() && pe.data.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty() && memchr::memmem::find(&pe.data, needle).is_some()
 }
 
 /// TB320's rollback strings put the ADD further from its ADRP than the four

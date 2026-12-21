@@ -70,7 +70,7 @@ fn cmdline_state(data: &[u8], anchor: &[u8], patch: &[u8]) -> PatchState {
 }
 
 fn contains(data: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && data.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty() && memchr::memmem::find(data, needle).is_some()
 }
 
 fn contains_wide_utf16(data: &[u8], text: &str) -> bool {
