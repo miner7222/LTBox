@@ -9,6 +9,7 @@ mod device;
 mod efisp;
 mod key;
 mod pe;
+mod rollback;
 mod vulns;
 
 use std::path::Path;
@@ -18,6 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::key_map::{self, KeyClass};
 use pe::{Decoder, MAX_INPUT_SIZE, TieBreak};
+pub use rollback::RollbackProtection;
 pub use vulns::AblVulnerabilities;
 
 /// Whether the reference detector finds an ungated efisp execution chain.
@@ -57,6 +59,8 @@ pub struct AblAnalysis {
     /// Primary device codename found in the LinuxLoader.
     pub device_codename: Option<&'static str>,
     pub efisp_load: EfispLoad,
+    /// Static AVB rollback protection found in the ABL file itself.
+    pub rollback_protection: RollbackProtection,
     pub avb_key_sha1: Option<String>,
     pub avb_key_bits: Option<u32>,
     pub avb_key_references: Option<usize>,
@@ -98,6 +102,7 @@ pub fn analyze_abl_bytes(raw: &[u8]) -> Result<AblAnalysis, LtboxError> {
 
     let keys = key::find_key_blobs(&pe);
     let (device_model, device_codename) = device::detect(&pe);
+    let rollback_protection = rollback::inspect(&pe);
     let mut avb_keys: Vec<AblAvbKey> = keys
         .iter()
         .map(|found| AblAvbKey {
@@ -124,6 +129,7 @@ pub fn analyze_abl_bytes(raw: &[u8]) -> Result<AblAnalysis, LtboxError> {
         device_model,
         device_codename,
         efisp_load,
+        rollback_protection,
         avb_key_sha1,
         avb_key_bits,
         avb_key_references,
@@ -185,13 +191,14 @@ mod tests {
             let info = analyze_abl_file(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             println!(
-                "{} size={} sha256={} model={:?} codename={:?} efisp={:?} vulnerabilities={:?} key={:?} bits={:?} class={:?} keys={}",
+                "{} size={} sha256={} model={:?} codename={:?} efisp={:?} rollback={:?} vulnerabilities={:?} key={:?} bits={:?} class={:?} keys={}",
                 path.file_name().unwrap().to_string_lossy(),
                 info.file_size,
                 info.sha256,
                 info.device_model,
                 info.device_codename,
                 info.efisp_load,
+                info.rollback_protection,
                 info.vulnerabilities,
                 info.avb_key_sha1,
                 info.avb_key_bits,

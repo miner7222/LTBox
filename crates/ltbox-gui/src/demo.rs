@@ -605,7 +605,9 @@ fn apply_advanced_region_target_scene(app: &mut App) {
 }
 
 fn apply_abl_analysis_scene(app: &mut App) {
-    use ltbox_patch::abl::{AblAnalysis, AblAvbKey, AblVulnerabilities, EfispLoad, PatchState};
+    use ltbox_patch::abl::{
+        AblAnalysis, AblAvbKey, AblVulnerabilities, EfispLoad, PatchState, RollbackProtection,
+    };
     use ltbox_patch::key_map::KeyClass;
 
     const TESTKEY: &str = "2597c218aae470a130f61162feaae70afd97f011";
@@ -619,6 +621,12 @@ fn apply_abl_analysis_scene(app: &mut App) {
         sha256: "9646e56e4d5078d1149052f4c47b12b6d6274650a8a4cd3d9c0defac473ed080".into(),
         device_model: model,
         device_codename: codename,
+        // Matches the fixtures: every identified model checks rollback.
+        rollback_protection: if model.is_some() {
+            RollbackProtection::Yes
+        } else {
+            RollbackProtection::Undetermined
+        },
         efisp_load,
         avb_key_sha1: key.map(|(sha1, _)| sha1.to_string()),
         avb_key_bits: key.map(|_| 4096),

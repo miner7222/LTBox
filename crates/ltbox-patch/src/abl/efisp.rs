@@ -28,7 +28,7 @@ fn load_linuxloader(raw: &[u8]) -> Option<PeImage> {
         .flatten()
 }
 
-fn string_rvas(pe: &PeImage, needle: &[u8]) -> Vec<i64> {
+pub(super) fn string_rvas(pe: &PeImage, needle: &[u8]) -> Vec<i64> {
     pe.data
         .windows(needle.len())
         .enumerate()
@@ -38,6 +38,18 @@ fn string_rvas(pe: &PeImage, needle: &[u8]) -> Vec<i64> {
 }
 
 fn code_xrefs_to(pe: &PeImage, target_rva: i64, margin: i64) -> Option<Vec<i64>> {
+    code_xrefs_within(pe, target_rva, margin, 4)
+}
+
+/// RVAs of the ADR, or of the ADD completing an ADRP, that address
+/// `target_rva..target_rva + margin`. The ADD must follow its ADRP within
+/// `add_lookahead` instructions. `None` when a read runs past the data.
+pub(super) fn code_xrefs_within(
+    pe: &PeImage,
+    target_rva: i64,
+    margin: i64,
+    add_lookahead: usize,
+) -> Option<Vec<i64>> {
     let mut hits = Vec::new();
     for (raw_start, raw_end, section_rva) in pe.text_ranges() {
         let first = raw_start + ((4 - (raw_start & 3)) & 3);
@@ -51,8 +63,9 @@ fn code_xrefs_to(pe: &PeImage, target_rva: i64, margin: i64) -> Option<Vec<i64>>
                 0x9000_0000 => {
                     let page = (pc & !0xfff) + (immediate << 12);
                     let mut target = None;
-                    for add_offset in
-                        ((instruction + 4)..(instruction + 20).min(raw_end)).step_by(4)
+                    for add_offset in ((instruction + 4)
+                        ..(instruction + 4 + 4 * add_lookahead).min(raw_end))
+                        .step_by(4)
                     {
                         let add = read_u32_le(&pe.data, add_offset)?;
                         if add & 0x7f00_0000 != 0x1100_0000

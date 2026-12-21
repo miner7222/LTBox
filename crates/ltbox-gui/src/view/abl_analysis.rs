@@ -5,6 +5,7 @@ use crate::*;
 use iced::widget::{self, Space, column, container, row, scrollable, text};
 use iced::{Element, Length, Theme};
 use ltbox_core::tr_args;
+use ltbox_patch::abl::RollbackProtection;
 use ltbox_patch::key_map::KeyClass;
 
 impl App {
@@ -101,10 +102,15 @@ impl App {
         );
         let header = container(
             row![
-                abl_header_cell(self.t("adv_abl_col_file").to_string(), 26),
-                abl_header_cell(self.t("adv_abl_col_model").to_string(), 22),
-                abl_header_cell(self.t("adv_abl_col_issues").to_string(), 30),
-                abl_header_cell(self.t("adv_abl_col_key").to_string(), 22),
+                abl_header_cell(self.t("adv_abl_col_file").to_string(), 21),
+                abl_header_cell(self.t("adv_abl_col_model").to_string(), 20),
+                abl_header_with_tip(
+                    self.t("adv_abl_col_rollback").to_string(),
+                    self.t("adv_abl_rollback_tip").to_string(),
+                    16,
+                ),
+                abl_header_cell(self.t("adv_abl_col_issues").to_string(), 27),
+                abl_header_cell(self.t("adv_abl_col_key").to_string(), 16),
             ]
             .width(Length::Fill),
         )
@@ -125,6 +131,7 @@ impl App {
                     row![
                         self.abl_file_cell(analysis_row),
                         self.abl_model_cell(analysis_row),
+                        self.abl_rollback_cell(analysis_row),
                         self.abl_issues_cell(analysis_row),
                         self.abl_key_cell(analysis_row),
                     ]
@@ -204,7 +211,7 @@ impl App {
         ]
         .spacing(2);
         container(abl_tooltip(target.into(), tip.into()))
-            .width(Length::FillPortion(26))
+            .width(Length::FillPortion(21))
             .into()
     }
 
@@ -223,7 +230,22 @@ impl App {
                 .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                 .into()
         };
-        abl_text_cell(content, 22)
+        abl_text_cell(content, 20)
+    }
+
+    fn abl_rollback_cell(&self, analysis_row: &AblAnalysisRow) -> Element<'static, Message> {
+        let content: Element<'static, Message> = match analysis_row.rollback_protection() {
+            Some(RollbackProtection::Yes) => text(self.t("common_yes").to_string()).size(12).into(),
+            Some(RollbackProtection::No) => text(self.t("common_no").to_string()).size(12).into(),
+            Some(RollbackProtection::Undetermined) => {
+                text(self.t("adv_abl_rollback_undetermined").to_string())
+                    .size(12)
+                    .style(muted_style)
+                    .into()
+            }
+            None => Space::new().into(),
+        };
+        abl_text_cell(content, 16)
     }
 
     fn abl_issues_cell(&self, analysis_row: &AblAnalysisRow) -> Element<'static, Message> {
@@ -245,7 +267,7 @@ impl App {
                 iced::widget::tooltip(failed, tip, iced::widget::tooltip::Position::Top)
                     .gap(4)
                     .into(),
-                30,
+                27,
             );
         }
 
@@ -286,12 +308,12 @@ impl App {
                 .wrap()
                 .into()
         };
-        abl_text_cell(content, 30)
+        abl_text_cell(content, 27)
     }
 
     fn abl_key_cell(&self, analysis_row: &AblAnalysisRow) -> Element<'static, Message> {
         let Ok(analysis) = &analysis_row.result else {
-            return Space::new().width(Length::FillPortion(22)).into();
+            return Space::new().width(Length::FillPortion(16)).into();
         };
         let key_name = self
             .t(key_class_label_key(analysis.avb_key_class))
@@ -307,7 +329,7 @@ impl App {
                 iced::widget::tooltip(key_label, tip, iced::widget::tooltip::Position::Top)
                     .gap(4)
                     .into(),
-                22,
+                16,
             );
         };
         let target = button(
@@ -331,7 +353,7 @@ impl App {
         ]
         .spacing(2);
         container(abl_tooltip(target.into(), tip.into()))
-            .width(Length::FillPortion(22))
+            .width(Length::FillPortion(16))
             .into()
     }
 }
@@ -351,6 +373,19 @@ fn abl_header_cell(label: String, portion: u16) -> Element<'static, Message> {
             .into(),
         portion,
     )
+}
+
+fn abl_header_with_tip(label: String, tip: String, portion: u16) -> Element<'static, Message> {
+    let label: Element<'static, Message> = text(label)
+        .size(11)
+        .style(muted_style)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .into();
+    let tip: Element<'static, Message> = text(tip)
+        .size(10.5)
+        .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+        .into();
+    abl_text_cell(abl_tooltip(label, tip), portion)
 }
 
 /// Column cell whose content is not a copy button, inset to match one.

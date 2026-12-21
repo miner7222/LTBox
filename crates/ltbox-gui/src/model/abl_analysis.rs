@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ltbox_patch::abl::{AblAnalysis, AblVulnerabilities, EfispLoad, PatchState};
+use ltbox_patch::abl::{
+    AblAnalysis, AblVulnerabilities, EfispLoad, PatchState, RollbackProtection,
+};
 use ltbox_patch::key_map::KeyClass;
 
 /// Known issues shown in the bootloader analysis result, in the displayed
@@ -48,6 +50,13 @@ impl AblAnalysisRow {
         self.result.as_ref().map(row_issues).unwrap_or_default()
     }
 
+    pub(crate) fn rollback_protection(&self) -> Option<RollbackProtection> {
+        self.result
+            .as_ref()
+            .ok()
+            .map(|analysis| analysis.rollback_protection)
+    }
+
     /// `Model (codename)` when the ABL names either identity.
     pub(crate) fn device_label(&self) -> Option<String> {
         let analysis = self.result.as_ref().ok()?;
@@ -76,7 +85,7 @@ impl AblAnalysisReport {
     /// Stable English CSV used by the Export CSV action. Error rows keep the
     /// file and path columns and fill the rest with empty values plus `error`.
     pub(crate) fn csv(&self) -> String {
-        const HEADER: &str = "file,path,model,codename,size,sha256,efisp_load,no_avb,cmdline_injection,cmdline_gpu_preemption,cmdline_hw_fence,avb_key_name,avb_key_sha1,avb_key_bits,avb_key_references,all_valid_avb_key_sha1,error";
+        const HEADER: &str = "file,path,model,codename,rollback_protection,size,sha256,efisp_load,no_avb,cmdline_injection,cmdline_gpu_preemption,cmdline_hw_fence,avb_key_name,avb_key_sha1,avb_key_bits,avb_key_references,all_valid_avb_key_sha1,error";
         let mut output = String::from(HEADER);
         output.push('\n');
         for row in &self.rows {
@@ -105,6 +114,7 @@ impl AblAnalysisReport {
                         path,
                         analysis.device_model.unwrap_or_default().to_string(),
                         analysis.device_codename.unwrap_or_default().to_string(),
+                        rollback_protection_value(analysis.rollback_protection).to_string(),
                         analysis.file_size.to_string(),
                         analysis.sha256.clone(),
                         efisp_load_value(analysis.efisp_load).to_string(),
@@ -169,6 +179,14 @@ fn cmdline_injection_value(vulnerabilities: &AblVulnerabilities) -> &'static str
     }
 }
 
+fn rollback_protection_value(value: RollbackProtection) -> &'static str {
+    match value {
+        RollbackProtection::Yes => "yes",
+        RollbackProtection::No => "no",
+        RollbackProtection::Undetermined => "undetermined",
+    }
+}
+
 fn efisp_load_value(value: EfispLoad) -> &'static str {
     match value {
         EfispLoad::Yes => "yes",
@@ -218,6 +236,7 @@ mod tests {
             device_model: Some("TB323FU"),
             device_codename: Some("baldur"),
             efisp_load,
+            rollback_protection: RollbackProtection::Yes,
             avb_key_sha1: Some("2597c218aae470a130f61162feaae70afd97f011".into()),
             avb_key_bits: Some(4096),
             avb_key_references: Some(2),
@@ -301,15 +320,15 @@ mod tests {
         let csv = report.csv();
         let lines: Vec<&str> = csv.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert!(lines[0].starts_with("file,path,model,codename,size,sha256"));
+        assert!(lines[0].starts_with("file,path,model,codename,rollback_protection,size,sha256"));
         let expected = format!(
-            r#"abl.elf,"{}",TB323FU,baldur,123,abc123,yes,vulnerable,vulnerable,vulnerable,patched,testkey,2597c218aae470a130f61162feaae70afd97f011,4096,2,2597c218aae470a130f61162feaae70afd97f011;cdbb77177f731920bbe0a0f94f84d9038ae0617d,"#,
+            r#"abl.elf,"{}",TB323FU,baldur,yes,123,abc123,yes,vulnerable,vulnerable,vulnerable,patched,testkey,2597c218aae470a130f61162feaae70afd97f011,4096,2,2597c218aae470a130f61162feaae70afd97f011;cdbb77177f731920bbe0a0f94f84d9038ae0617d,"#,
             path.display()
         );
         assert!(lines[1].starts_with(&expected), "{}", lines[1]);
         assert_eq!(
             lines[2],
-            r#""bad""file.elf","bad""file.elf",,,,,,,,,,,,,,,not an ABL image"#
+            r#""bad""file.elf","bad""file.elf",,,,,,,,,,,,,,,,not an ABL image"#
         );
     }
 }
