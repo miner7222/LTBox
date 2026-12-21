@@ -155,12 +155,17 @@ carrying the minimal patches we need.
 - **Match linux-msm/qdl on the EDL interface and Sahara endings**
   (`src/usb.rs`, `src/serial.rs`, `src/sahara.rs`). Accept interface
   protocol 0x13 and skip bulk endpoints whose max packet size is 0
-  (nusb divides by it), as `src/usb.c` does. Each USB write waits for its
-  transfer, so an OUT stall fails the write that caused it; the ZLP rule is
-  unchanged. On Windows serial, assert DTR and RTS after raw mode, as
+  (nusb divides by it), as `src/usb.c` does. On Windows serial, assert DTR and RTS after raw mode, as
   `src/qud.c` does, but only warn if the driver refuses. Accept a Sahara
   RESET_RESP only after a reset was sent (we never send one), and a
   DONE_RESP only at its 12-byte length.
+- **Return from a USB write without waiting for its transfer**
+  (`src/usb.rs`). A write submits its data and its closing short packet or
+  ZLP, then returns, as LTBox 3.3.8 did. Waiting for completion made the
+  second `<program>` of one session fail on a TB321FU loader over macOS,
+  every time, right after the first partition's final ACK; 3.3.8 never
+  failed there. A failed transfer now surfaces at the next write or the
+  next response read, and `raw_transfer` still marks the session broken.
 - **Wait as long as linux-msm/qdl for slow Firehose replies** (`src/lib.rs`,
   `src/parsers.rs`, `src/types.rs`). Upstream failed on the first 10 s
   transport timeout, so a silent erase or a late final program ACK failed.

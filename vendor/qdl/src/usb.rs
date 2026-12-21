@@ -27,8 +27,10 @@ pub struct QdlUsbConfig {
 impl Write for QdlUsbConfig {
     fn write(&mut self, buf: &[u8]) -> Result<usize, std::io::Error> {
         self.writer.write_all(buf)?;
-        // Terminate once per payload (including any ZLP) and wait for completion.
-        self.writer.flush_end()?;
+        // Terminate once per payload (including any ZLP) but do not wait for
+        // completion: a loader may hold OUT until the host reads its reply.
+        // A failed transfer surfaces at the next write or response read.
+        self.writer.submit_end();
         Ok(buf.len())
     }
 
