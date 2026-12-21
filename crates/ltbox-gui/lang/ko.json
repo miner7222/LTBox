@@ -1183,6 +1183,8 @@
   "root_kpm_title": "KPM 모듈 추가",
   "root_ksu_apk_subtitle": "매니저 APK를 선택하세요.",
   "root_ksu_module_hint": "모듈은 기기 커널 버전과 일치해야 합니다.",
+  "root_manager_warning_body": "매니저 앱에서 루팅 설치, 업데이트, 제거를 하면 기기가 부팅되지 않습니다. 이 작업은 LTBox로 하세요.",
+  "root_manager_warning_title": "루팅 작업은 LTBox로만 진행",
   "root_mode_title_tmpl": "모드 선택: {family}",
   "root_nightly_subtitle": "이용 가능한 최신 빌드 5개 중에서 선택하세요.",
   "root_provider_title_tmpl": "제공자 선택: {family}",

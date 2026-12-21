@@ -1183,6 +1183,8 @@
   "root_kpm_title": "Thêm module KPM",
   "root_ksu_apk_subtitle": "Chọn APK trình quản lý.",
   "root_ksu_module_hint": "Module phải khớp với phiên bản kernel của thiết bị.",
+  "root_manager_warning_body": "Cài, cập nhật hay gỡ root trong ứng dụng quản lý sẽ khiến thiết bị không khởi động được. Hãy dùng LTBox cho các việc này.",
+  "root_manager_warning_title": "Chỉ dùng LTBox cho việc root",
   "root_mode_title_tmpl": "Chọn chế độ ({family})",
   "root_nightly_subtitle": "Chọn trong năm bản build gần nhất hiện có.",
   "root_provider_title_tmpl": "Chọn trình root ({family})",

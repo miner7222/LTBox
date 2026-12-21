@@ -15,6 +15,9 @@ use ltbox_core::{i18n::tr, live, live_tr, tr_args};
 #[derive(Clone)]
 pub(crate) struct RootWorkerResult {
     pub(crate) skroot_root_key: Option<String>,
+    /// The run logged `log_root_manager_app_flash_warning`; the result screen
+    /// repeats it as a banner.
+    pub(crate) manager_flash_warning: bool,
 }
 
 impl std::fmt::Debug for RootWorkerResult {
@@ -24,6 +27,7 @@ impl std::fmt::Debug for RootWorkerResult {
                 "skroot_root_key",
                 &self.skroot_root_key.as_ref().map(|_| "[REDACTED]"),
             )
+            .field("manager_flash_warning", &self.manager_flash_warning)
             .finish()
     }
 }
@@ -467,6 +471,7 @@ pub(crate) fn root_worker(
     // `keep_staging` keeps the work dir only in the latter case, the user's last resort.
     let mut manager_install_failed_path: Option<std::path::PathBuf> = None;
     let mut skroot_root_key = None;
+    let mut manager_flash_warning = false;
     let mut keep_staging = false;
     let manager_installed_pre_edl = if adb_ready_at_start && detected.is_some() {
         if let Some(path) = manager_apk.as_ref() {
@@ -845,6 +850,7 @@ pub(crate) fn root_worker(
             // safe there; SKRoot has no manager that rewrites boot.
             if !uses_gbl && !is_skroot_route {
                 live_tr!("Root", "log_root_manager_app_flash_warning");
+                manager_flash_warning = true;
             }
             Ok(())
         })();
@@ -856,7 +862,10 @@ pub(crate) fn root_worker(
             if !keep_staging {
                 let _ = std::fs::remove_dir_all(&base);
             }
-            Ok(RootWorkerResult { skroot_root_key })
+            Ok(RootWorkerResult {
+                skroot_root_key,
+                manager_flash_warning,
+            })
         }
         Err(e) => {
             if !should_reset_after_root_device_error(writes_started) {
@@ -917,6 +926,7 @@ mod tests {
         let key = "test-secret-key";
         let result = RootWorkerResult {
             skroot_root_key: Some(key.into()),
+            manager_flash_warning: false,
         };
         assert!(!format!("{result:?}").contains(key));
         let dir = tempfile::tempdir().unwrap();

@@ -1183,6 +1183,8 @@
   "root_kpm_title": "添加 KPM 模块",
   "root_ksu_apk_subtitle": "请选择管理器 APK。",
   "root_ksu_module_hint": "模块必须与设备内核版本匹配。",
+  "root_manager_warning_body": "在管理器应用中安装、更新或卸载 Root 会导致设备无法启动。请改用 LTBox 执行这些操作。",
+  "root_manager_warning_title": "仅使用 LTBox 执行 Root 操作",
   "root_mode_title_tmpl": "选择 {family} 模式",
   "root_nightly_subtitle": "请从最近可用的 5 个构建中选择。",
   "root_provider_title_tmpl": "选择 {family} 方案",

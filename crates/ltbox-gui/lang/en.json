@@ -1183,6 +1183,8 @@
   "root_kpm_title": "Add KPM modules",
   "root_ksu_apk_subtitle": "Choose a manager APK.",
   "root_ksu_module_hint": "The module must match the device's kernel version.",
+  "root_manager_warning_body": "Installing, updating, or removing root in the manager app will leave the device unable to boot. Use LTBox for these instead.",
+  "root_manager_warning_title": "Use only LTBox for root tasks",
   "root_mode_title_tmpl": "Select mode: {family}",
   "root_nightly_subtitle": "Choose from the five most recent available builds.",
   "root_provider_title_tmpl": "Select provider: {family}",

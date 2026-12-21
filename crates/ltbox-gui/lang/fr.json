@@ -1183,6 +1183,8 @@
   "root_kpm_title": "Ajouter des modules KPM",
   "root_ksu_apk_subtitle": "Choisissez un APK de gestionnaire.",
   "root_ksu_module_hint": "Le module doit correspondre à la version du noyau de l’appareil.",
+  "root_manager_warning_body": "Installer, mettre à jour ou désinstaller le root depuis l’application du gestionnaire empêchera l’appareil de démarrer. Utilisez LTBox pour ces opérations.",
+  "root_manager_warning_title": "N’utilisez que LTBox pour le root",
   "root_mode_title_tmpl": "Sélectionner le mode ({family})",
   "root_nightly_subtitle": "Choisissez parmi les cinq builds disponibles les plus récents.",
   "root_provider_title_tmpl": "Sélectionner la solution ({family})",

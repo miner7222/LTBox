@@ -345,6 +345,20 @@ impl App {
         self.exec_step_view_layout()
     }
 
+    fn root_manager_warning_banner(&self) -> Element<'_, Message> {
+        self.message_banner(
+            BannerSeverity::Warning,
+            icon::banner_warning(),
+            self.t("root_manager_warning_title").to_string(),
+            text(self.t("root_manager_warning_body").to_string())
+                .size(theme::text_size::BODY_MEDIUM)
+                .line_height(iced::widget::text::LineHeight::Absolute(20.0.into()))
+                .style(warning_container_text_style)
+                .width(Length::Fill)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
+        )
+    }
+
     fn exec_step_view_layout(&self) -> Element<'_, Message> {
         let (_, detail) = self.exec_status_copy();
         let is_error = self.operation_error.is_some();
@@ -742,7 +756,15 @@ impl App {
             };
         }
 
+        // The root warning sits below the log, above the action buttons, where
+        // the run ends; the log keeps its own copy of the line.
+        let manager_warning = (self.current_view == View::Root
+            && !is_busy
+            && !is_error
+            && self.root.manager_flash_warning)
+            .then(|| self.root_manager_warning_banner());
         let content = column![step_card, details]
+            .push(manager_warning)
             .spacing(16.0)
             .padding(16.0)
             .width(Length::Fill)

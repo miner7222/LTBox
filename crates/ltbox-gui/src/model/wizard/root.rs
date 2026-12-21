@@ -73,6 +73,8 @@ pub(crate) struct RootWizard {
     pub(crate) kernel_version_manual: bool,
     /// SKRoot key shown only after a successful run; never added to logs.
     pub(crate) skroot_root_key: Option<String>,
+    /// Show the manager-app warning banner on the result screen.
+    pub(crate) manager_flash_warning: bool,
 }
 
 impl RootWizard {

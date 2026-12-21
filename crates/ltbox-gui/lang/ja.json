@@ -1183,6 +1183,8 @@
   "root_kpm_title": "KPM モジュールを追加",
   "root_ksu_apk_subtitle": "マネージャー APK を選択してください。",
   "root_ksu_module_hint": "モジュールはデバイスのカーネルバージョンと一致している必要があります。",
+  "root_manager_warning_body": "マネージャーアプリで root のインストール、更新、アンインストールを行うと、デバイスが起動しなくなります。これらの操作は LTBox で行ってください。",
+  "root_manager_warning_title": "root 操作は LTBox のみを使用",
   "root_mode_title_tmpl": "モードを選択：{family}",
   "root_nightly_subtitle": "利用可能な最新ビルド5件から選択してください。",
   "root_provider_title_tmpl": "プロバイダーを選択：{family}",

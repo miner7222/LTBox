@@ -1183,6 +1183,8 @@
   "root_kpm_title": "Добавление модулей KPM",
   "root_ksu_apk_subtitle": "Выберите APK менеджера.",
   "root_ksu_module_hint": "Модуль должен соответствовать версии ядра устройства.",
+  "root_manager_warning_body": "Если установить, обновить или удалить root в приложении менеджера, устройство не загрузится. Используйте для этого LTBox.",
+  "root_manager_warning_title": "Работа с root только в LTBox",
   "root_mode_title_tmpl": "Выбор режима {family}",
   "root_nightly_subtitle": "Выберите одну из пяти последних доступных сборок.",
   "root_provider_title_tmpl": "Выбор провайдера {family}",

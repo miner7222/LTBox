@@ -91,6 +91,7 @@ impl App {
         let phases = self.begin_phased_op(View::Root, OperationPhaseKind::Root);
         self.error_msg = None;
         self.root.skroot_root_key = None;
+        self.root.manager_flash_warning = false;
 
         self.log_push(format!(
             "[Root] {}",
@@ -573,6 +574,7 @@ impl App {
                 .unwrap_or_else(Task::none),
             RootMsg::RootExecDone(result) => {
                 self.root.skroot_root_key = result.skroot_root_key;
+                self.root.manager_flash_warning = result.manager_flash_warning;
                 self.flush_exec_done_log();
                 self.end_op();
                 Task::none()
@@ -626,6 +628,29 @@ mod tests {
         assert_eq!(app.root.provider, None);
         let _ = app.update_root(RootMsg::RootNext);
         assert_eq!(app.root.step, RootStep::Provider);
+    }
+
+    #[test]
+    fn root_result_carries_the_manager_warning_until_replaced() {
+        let mut app = App {
+            current_view: View::Root,
+            ..App::default()
+        };
+        drop(app.begin_phased_op(View::Root, OperationPhaseKind::Root));
+        let _ = app.update_root(RootMsg::RootExecDone(
+            crate::workers::root::RootWorkerResult {
+                skroot_root_key: None,
+                manager_flash_warning: true,
+            },
+        ));
+        assert!(app.root.manager_flash_warning);
+        drop(app.update(Message::StartOver));
+        assert!(!app.root.manager_flash_warning);
+
+        // Another operation replaces the result the Root screen shows.
+        app.root.manager_flash_warning = true;
+        drop(app.begin_phased_op(View::Flash, OperationPhaseKind::Flash));
+        assert!(!app.root.manager_flash_warning);
     }
 
     #[test]

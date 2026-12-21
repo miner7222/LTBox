@@ -558,6 +558,7 @@ mod tests {
         drop(app.update(Message::Root(RootMsg::RootExecDone(
             crate::workers::root::RootWorkerResult {
                 skroot_root_key: None,
+                manager_flash_warning: false,
             },
         ))));
         assert!(!app.operation.is_running());
