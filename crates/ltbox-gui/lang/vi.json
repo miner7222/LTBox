@@ -930,7 +930,7 @@
   "log_root_manager_apk_manual_reminder": "APK trình quản lý chưa được cài trong lúc chạy; hãy tự cài ngay bây giờ: {path}",
   "log_root_manager_apk_push_failed": "Không chép được APK trình quản lý vào thiết bị; hãy tự cài từ file cục bộ bên dưới",
   "log_root_manager_apk_pushed": "Đã chép APK trình quản lý vào {path} trên thiết bị. Mở file đó trên thiết bị để cài.",
-  "log_root_manager_app_flash_warning": "Đừng cài, cập nhật hay gỡ root từ ứng dụng quản lý: nó flash boot image mà không ký lại AVB như LTBox, nên thiết bị có thể không khởi động được. Hãy dùng LTBox cho các việc này.",
+  "log_root_manager_app_flash_warning": "Đừng cài, cập nhật hay gỡ root từ ứng dụng quản lý: nó flash boot image mà không ký lại AVB như LTBox, nên thiết bị sẽ không khởi động được. Hãy dùng LTBox cho các việc này.",
   "log_root_patched": "Image đã vá sẵn sàng: {image} → {path}",
   "log_root_repack_image": "magiskboot repack {image}",
   "log_root_unpack_image": "magiskboot unpack {image}",
