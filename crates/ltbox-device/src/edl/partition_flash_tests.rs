@@ -1243,3 +1243,273 @@ fn rawprogram_refuses_to_pad_an_image_truncated_after_preflight() {
     );
     assert_eq!(*fixture.events.lock().unwrap(), [Event::Erase(160, 1)]);
 }
+
+// --- Issue repro: root batch writes init_boot (LUN 4), then vbmeta_system (LUN 0) ---
+
+/// A loader that answers like a real Qualcomm Firehose programmer: one GPT
+/// per physical LUN, `<log>` documents ahead of every response, and
+/// `rawmode` on the ACKs that open and close a raw transfer. With `usb`, every
+/// document and every raw read block arrives as its own IN packet, the way
+/// `QdlUsbConfig::fill_buf` hands them out; otherwise one serial byte stream.
+struct LoaderModel {
+    now: std::time::Instant,
+    sector_size: usize,
+    luns: std::collections::BTreeMap<u8, Vec<u8>>,
+    packets: std::collections::VecDeque<Vec<u8>>,
+    usb: bool,
+    programs: Arc<Mutex<Vec<(u8, u64, usize)>>>,
+    write_to: Option<(u8, usize, usize)>,
+}
+
+impl LoaderModel {
+    fn doc(body: &str) -> Vec<u8> {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n<data>\n{body}</data>").into_bytes()
+    }
+
+    fn reply(&mut self, docs: Vec<Vec<u8>>) {
+        if self.usb {
+            self.packets.extend(docs);
+        } else {
+            self.packets.push_back(docs.concat());
+        }
+    }
+}
+
+impl Read for LoaderModel {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        let n = available.len().min(buf.len());
+        buf[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for LoaderModel {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        match self.packets.front() {
+            Some(_) => Ok(self.packets.front().unwrap()),
+            None => {
+                self.now += std::time::Duration::from_secs(10);
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+    }
+
+    fn consume(&mut self, amount: usize) {
+        if amount == 0 {
+            return;
+        }
+        let front = self.packets.front_mut().unwrap();
+        front.drain(..amount);
+        if front.is_empty() {
+            self.packets.pop_front();
+        }
+    }
+}
+
+impl Write for LoaderModel {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if let Some((lun, offset, remaining)) = self.write_to.take() {
+            assert!(bytes.len() <= remaining, "payload overran the program");
+            let disk = self.luns.get_mut(&lun).unwrap();
+            disk[offset..offset + bytes.len()].copy_from_slice(bytes);
+            let remaining = remaining - bytes.len();
+            if remaining == 0 {
+                self.reply(vec![
+                    Self::doc("<log value=\"Finished sector address 0\" />"),
+                    Self::doc("<response value=\"ACK\" rawmode=\"false\" />"),
+                ]);
+            } else {
+                self.write_to = Some((lun, offset + bytes.len(), remaining));
+            }
+            return Ok(bytes.len());
+        }
+        assert!(
+            self.packets.is_empty(),
+            "host sent a command with unread loader output: {:?}",
+            self.packets
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect::<Vec<_>>()
+        );
+        let xml = std::str::from_utf8(bytes).unwrap();
+        let document = roxmltree::Document::parse(xml).unwrap();
+        let command = document.root_element().first_element_child().unwrap();
+        let attr = |name: &str| command.attribute(name).unwrap().to_owned();
+        match command.tag_name().name() {
+            "read" | "program" => {
+                let lun: u8 = attr("physical_partition_number").parse().unwrap();
+                let start: usize = attr("start_sector").parse().unwrap();
+                let sectors: usize = attr("num_partition_sectors").parse().unwrap();
+                let Some(disk) = self.luns.get(&lun) else {
+                    self.reply(vec![
+                        Self::doc("<log value=\"ERROR: Invalid LUN\" />"),
+                        Self::doc("<response value=\"NAK\" rawmode=\"false\" />"),
+                    ]);
+                    return Ok(bytes.len());
+                };
+                let range = start * self.sector_size..(start + sectors) * self.sector_size;
+                assert!(range.end <= disk.len(), "LUN {lun}: {range:?} past the end");
+                let open = vec![
+                    Self::doc("<log value=\"INFO: start\" />"),
+                    Self::doc("<response value=\"ACK\" rawmode=\"true\" />"),
+                ];
+                if command.tag_name().name() == "read" {
+                    let data = disk[range].to_vec();
+                    self.reply(open);
+                    if self.usb {
+                        self.packets
+                            .extend(data.chunks(self.sector_size).map(<[u8]>::to_vec));
+                    } else {
+                        self.packets.back_mut().unwrap().extend_from_slice(&data);
+                    }
+                    self.reply(vec![Self::doc(
+                        "<response value=\"ACK\" rawmode=\"false\" />",
+                    )]);
+                    if !self.usb {
+                        // Serial: keep the whole exchange one byte stream.
+                        let merged: Vec<u8> = self.packets.drain(..).flatten().collect();
+                        self.packets.push_back(merged);
+                    }
+                } else {
+                    self.programs
+                        .lock()
+                        .unwrap()
+                        .push((lun, start as u64, sectors));
+                    self.reply(open);
+                    self.write_to = Some((lun, range.start, range.len()));
+                }
+            }
+            "power" => self.reply(vec![Self::doc("<response value=\"ACK\" />")]),
+            other => panic!("unexpected Firehose command: {other}"),
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl QdlReadWrite for LoaderModel {
+    fn transport_now(&self) -> std::time::Instant {
+        self.now
+    }
+}
+
+fn lun_disk(sector_size: usize, sectors: u64, parts: &[(&str, u64, u64)]) -> Vec<u8> {
+    let mut disk = Cursor::new(vec![0; sector_size * sectors as usize]);
+    let mut gpt = gptman::GPT::new_from(&mut disk, sector_size as u64, [0x11; 16]).unwrap();
+    for (index, &(name, start, len)) in parts.iter().enumerate() {
+        gpt[index as u32 + 1] = gptman::GPTPartitionEntry {
+            partition_type_guid: [0x22; 16],
+            unique_partition_guid: [index as u8 + 1; 16],
+            starting_lba: start,
+            ending_lba: start + len - 1,
+            attribute_bits: 0,
+            partition_name: name.into(),
+        };
+    }
+    gpt.write_into(&mut disk).unwrap();
+    disk.into_inner()
+}
+
+/// Root's Phase 6 batch on a UFS layout: `init_boot_a` on LUN 4, then the
+/// rebuilt `vbmeta_system_a` on LUN 0, through one session.
+#[test]
+fn root_batch_writes_vbmeta_system_on_lun0_after_init_boot_on_lun4() {
+    const SS: usize = 4096;
+    for usb in [false, true] {
+        // vbmeta_system dumped from the device (partition size) and an
+        // avbtool-sized image that is not sector aligned.
+        for vbs_len in [64 * 1024usize, 4416] {
+            let dir = std::env::temp_dir().join(format!(
+                "ltbox-root-batch-{}-{usb}-{vbs_len}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let init_boot = dir.join("init_boot.img");
+            let vbmeta_system = dir.join("vbmeta_system.img");
+            let init_bytes: Vec<u8> = (0..8 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+            let vbs_bytes: Vec<u8> = (0..vbs_len).map(|i| (i % 241) as u8 ^ 0x5a).collect();
+            std::fs::write(&init_boot, &init_bytes).unwrap();
+            std::fs::write(&vbmeta_system, &vbs_bytes).unwrap();
+
+            let lun4 = lun_disk(
+                SS,
+                6144,
+                &[
+                    ("init_boot_a", 64, 2048),
+                    ("init_boot_b", 2112, 2048),
+                    ("vbmeta_a", 4160, 16),
+                ],
+            );
+            let lun0 = lun_disk(
+                SS,
+                512,
+                &[
+                    ("vbmeta_system_a", 64, 16),
+                    ("vbmeta_system_b", 80, 16),
+                    ("super", 96, 256),
+                ],
+            );
+            let programs = Arc::new(Mutex::new(Vec::new()));
+            let model = LoaderModel {
+                now: std::time::Instant::now(),
+                sector_size: SS,
+                luns: [(0u8, lun0), (4u8, lun4)].into_iter().collect(),
+                packets: Default::default(),
+                usb,
+                programs: Arc::clone(&programs),
+                write_to: None,
+            };
+            let mut session = EdlSession {
+                dev: QdlDevice {
+                    rw: Box::new(model),
+                    fh_cfg: FirehoseConfiguration {
+                        storage_sector_size: SS,
+                        send_buffer_size: 1024 * 1024,
+                        backend: if usb {
+                            QdlBackend::Usb
+                        } else {
+                            QdlBackend::Serial
+                        },
+                        skip_firehose_log: true,
+                        ..FirehoseConfiguration::default()
+                    },
+                    reset_on_drop: false,
+                },
+                lun_sectors: std::collections::BTreeMap::new(),
+                exited: false,
+            };
+            let requests = [
+                PartitionFlash {
+                    label: "init_boot_a",
+                    image: &init_boot,
+                    slot: 0,
+                    lun: 4,
+                },
+                PartitionFlash {
+                    label: "vbmeta_system_a",
+                    image: &vbmeta_system,
+                    slot: 0,
+                    lun: 0,
+                },
+            ];
+            let result = session.flash_partition_batch(&requests, |_, _| {}, || {});
+            let _ = std::fs::remove_dir_all(&dir);
+            if let Err(error) = &result {
+                panic!(
+                    "usb={usb} vbmeta_system={vbs_len}B: batch failed at {}: {}",
+                    error.partition, error.source
+                );
+            }
+            assert_eq!(
+                *programs.lock().unwrap(),
+                vec![(4, 64, 2048), (0, 64, vbs_len.div_ceil(SS))],
+                "usb={usb} vbmeta_system={vbs_len}B"
+            );
+        }
+    }
+}
