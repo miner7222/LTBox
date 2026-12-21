@@ -167,17 +167,21 @@ jobs:
         with:
           tool: cargo-deny@0.22.3
 
-      - name: Cache cargo-deny advisory DB
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/advisory-dbs
-          key: cargo-deny-advisory-db-${{ runner.os }}-v1
-          restore-keys: |
-            cargo-deny-advisory-db-${{ runner.os }}-
+      - name: cargo deny check bans licenses sources
+        # Decided by Cargo.lock and deny.toml alone, so it gates every run.
+        run: cargo deny --locked check bans licenses sources
 
-      - name: cargo deny --locked check
-        # Advisories, license policy, banned crates, and dependency sources.
-        run: cargo deny --locked check
+      - name: cargo deny check advisories
+        # A new upstream advisory must not fail unrelated pushes. Release
+        # tags still gate on it (the release job needs this job), and the
+        # weekly dependency policy run fails red until it is handled.
+        id: advisories
+        continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: cargo deny --locked check advisories
+
+      - name: Flag advisory findings
+        if: ${{ !cancelled() && steps.advisories.outcome == 'failure' }}
+        run: echo "::warning title=cargo-deny advisories::New advisories or yanked crates found. Release tags fail until they are fixed or ignored in deny.toml."
 
   build-windows:
     needs: release-version
