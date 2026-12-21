@@ -1,10 +1,19 @@
+# `pre-commit install` sets up both stages. File hooks run on commit only, so
+# autofixers never rewrite files in the middle of a push. The upstream
+# manifest opts three hooks into pre-push itself, so they pin `stages` here.
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
+        stages: [pre-commit]
       - id: end-of-file-fixer
+        stages: [pre-commit]
       - id: check-added-large-files
+        stages: [pre-commit]
       - id: check-toml
       - id: check-yaml
       - id: check-merge-conflict
@@ -25,18 +34,73 @@ repos:
         types: [rust]
         pass_filenames: false
 
+      - id: ci-helper-tests
+        name: CI helper unittests
+        entry: python -B -m unittest discover -s .github/scripts
+        language: python
+        files: ^\.github/scripts/
+        pass_filenames: false
+
+      - id: packaging-policy-tests
+        name: packaging policy unittests
+        entry: python -B -m unittest discover -s packaging
+        language: python
+        files: ^packaging/
+        pass_filenames: false
+
+      # The push hooks mirror the Rust CI gates that run on a Windows host.
+      # Tests read locale JSON, fonts and other assets, so any change under
+      # crates/ or vendor/ triggers them, not only `.rs` files. The demo
+      # hooks share that filter: a field added in another crate breaks the
+      # demo scenes too. A push that only deletes files triggers nothing.
       - id: cargo-clippy
         name: cargo clippy -D warnings
-        entry: cargo clippy --workspace --all-targets -- -D warnings
+        entry: cargo clippy --workspace --all-targets --locked -- -D warnings
         language: system
-        types: [rust]
+        files: ^(crates/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)
         pass_filenames: false
         stages: [pre-push]
 
       - id: cargo-test
         name: cargo test --workspace
-        entry: cargo test --workspace --quiet
+        entry: cargo test --workspace --locked --quiet
         language: system
-        types: [rust]
+        files: ^(crates/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: cargo-clippy-demo
+        name: cargo clippy ltbox-gui demo
+        entry: cargo clippy -p ltbox-gui --features demo --all-targets --locked -- -D warnings
+        language: system
+        files: ^(crates/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: cargo-test-demo
+        name: cargo test ltbox-gui demo
+        entry: cargo test -p ltbox-gui --features demo --locked --quiet
+        language: system
+        files: ^(crates/|vendor/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)
+        pass_filenames: false
+        stages: [pre-push]
+
+      # qdl is excluded from the workspace, so `--workspace` never tests it.
+      - id: cargo-test-qdl
+        name: cargo test vendored qdl
+        entry: cargo test -p qdl --lib --locked --quiet
+        language: system
+        files: ^(vendor/qdl/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)
+        pass_filenames: false
+        stages: [pre-push]
+
+      # Policy checks from the lockfile alone, run offline (`--frozen`).
+      # Advisories need the network and are gated in CI on release tags and
+      # by the weekly dependency policy run.
+      - id: cargo-deny-policy
+        name: cargo deny bans licenses sources
+        entry: cargo deny --frozen check bans licenses sources
+        language: system
+        files: ((^|/)Cargo\.(toml|lock)|^deny\.toml)$
         pass_filenames: false
         stages: [pre-push]
