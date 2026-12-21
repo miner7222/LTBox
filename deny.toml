@@ -8,11 +8,6 @@ yanked = "deny"
 # agrees with CI. Vulnerabilities are still checked across the whole graph.
 unmaintained = "workspace"
 ignore = [
-    # `rsa` Marvin timing side-channel (no fixed release yet). LTBox does AVB /
-    # key work locally on the user's own machine; the attack needs an attacker
-    # observing many timed signing operations, which this offline desktop flow
-    # does not expose. Revisit when a fixed `rsa` ships.
-    "RUSTSEC-2023-0071", # rsa Marvin timing side channel via adb_client; no fixed 0.9 release
     # `chrono` unmaintained, no known vulnerability and "No safe upgrade is
     # available". adb_client 4 depends on it unconditionally, so moving LTBox's
     # own timestamps to jiff/time would not remove it. Revisit when adb_client
