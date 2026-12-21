@@ -219,25 +219,25 @@ pub(crate) fn fetch_efisp_asset(
 }
 
 /// Pinned gbl_root_baldur release used for efisp GBL images.
-pub(crate) const EFISP_GBL_RELEASE_TAG: &str = "6.3.226-mod";
+pub(crate) const EFISP_GBL_RELEASE_TAG: &str = "6.3.226-mod2";
 
 /// Exact asset names accepted for the pinned efisp release.
 pub(crate) const EFISP_EXPECTED_ASSETS: &[(&str, &str)] = &[
     (
         "generic_superfastboot_prc.efi",
-        "a45379c02589788d39dc254bba8386b30f071967b48735b608f29e59cc6e809a",
+        "5bd7d7401883bde6dff0ca775b82a91769096d07aad877aa2ff2265d906e9ee0",
     ),
     (
         "generic_superfastboot_prc_arb.efi",
-        "e4af43bdaf7fb90345fc174da73fc57c3d929851f856d09924abf91b5034751c",
+        "97d110a4be54638687a0b9208df4f2b972bc227126b3901de10c2235036beef0",
     ),
     (
         "generic_superfastboot_row.efi",
-        "1729333e871226d480cfbc4cb3844a50312c9d94a56be3dc3a4fdb0c91b6979c",
+        "7d0ae389d4bf17555d3ea85729b1f465341034ab99d78ea562a0567f1e583656",
     ),
     (
         "generic_superfastboot_row_arb.efi",
-        "3260127fdd22d5927901e2f6a4ead23bfbe5d3a3bebce400cb06af3ec04b75b2",
+        "0b743096ee9fef9a7f60657f44b3dfa08a0cf86ee7dcdd7db7c9af2263035992",
     ),
 ];
 

@@ -2885,7 +2885,7 @@ mod tests {
 
     #[test]
     fn expected_hashes_cover_all_accepted_assets() {
-        assert_eq!(EFISP_GBL_RELEASE_TAG, "6.3.226-mod");
+        assert_eq!(EFISP_GBL_RELEASE_TAG, "6.3.226-mod2");
         assert_eq!(EFISP_EXPECTED_ASSETS.len(), 4);
         for (name, hash) in EFISP_EXPECTED_ASSETS {
             assert_eq!(hash.len(), 64, "{name} hash length");
